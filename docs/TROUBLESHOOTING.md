@@ -1543,11 +1543,12 @@ the engine's audit stream — the operator follows the container logs of the
 engine's agent pods and of the Loop's own proxy pods (`pods/log`), so the agent
 can never forge the number.
 
-Three states, three different meanings:
+Four states, four different meanings:
 
 | `status.policy.blockedCount` | `PolicyBlocked` | Means |
 |---|---|---|
-| a number | `True`, reason `BlocksObserved` | the stream was healthy; the message names the latest blocked target |
+| a number above 0 | `True`, reason `BlocksObserved` | the stream was healthy; the message names the latest blocked target |
+| `0` | `False`, reason `NoBlocksObserved` | the stream was healthy and nothing has been blocked for this Loop |
 | absent | `Unknown` | there is **no trustworthy number** — never read this as "nothing was blocked" (I32) |
 | absent | no condition | the relay has no news for this Loop yet (no sandbox pod, or no stream attached yet) |
 

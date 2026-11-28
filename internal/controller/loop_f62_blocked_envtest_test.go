@@ -309,4 +309,40 @@ var _ = Describe("F62: the blocked-action count is relayed into status", func() 
 		Expect(*loop.Status.Policy.BlockedCount).To(Equal(int64(0)),
 			"0 is publishable here: the stream is healthy and the engine reported no block")
 	})
+
+	It("writes False/NoBlocksObserved, not True, when a healthy stream saw no block, and True once one arrives", func() {
+		ns := f62Ns("f62-zero")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "f62zero"
+		audit := newF62Audit()
+		uid := f62NewLoop(ns, name)
+		r := f62Reconciler(audit)
+
+		audit.Set(uid, alerts.Snapshot{Count: 0, Health: alerts.HealthHealthy})
+		loop := s5aReconcile(r, ns, name)
+		Expect(loop.Status.Policy).NotTo(BeNil())
+		Expect(loop.Status.Policy.BlockedCount).NotTo(BeNil())
+		Expect(*loop.Status.Policy.BlockedCount).To(Equal(int64(0)),
+			"a healthy stream with no block is a trustworthy 0")
+		cond := f62Blocks(loop)
+		Expect(cond).NotTo(BeNil(), "a healthy stream is news: the condition is written")
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse),
+			"PolicyBlocked=True with 0 blocks reads as a block that did not happen")
+		Expect(cond.Reason).To(Equal(policyNoBlocksObservedReason))
+		Expect(cond.Message).NotTo(ContainSubstring("0 action(s) blocked"))
+		Expect(cond.Message).To(ContainSubstring("no action has been blocked"))
+
+		By("the first block flips it to True/BlocksObserved")
+		audit.Set(uid, alerts.Snapshot{
+			Count: 1, Health: alerts.HealthHealthy,
+			LatestTarget: "/etc/shadow", LatestAt: time.Now().UTC(),
+		})
+		loop = s5aReconcile(r, ns, name)
+		Expect(*loop.Status.Policy.BlockedCount).To(Equal(int64(1)))
+		cond = f62Blocks(loop)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		Expect(cond.Reason).To(Equal(policyBlocksObservedReason))
+		Expect(cond.Message).To(ContainSubstring("1 action(s) blocked"))
+	})
 })

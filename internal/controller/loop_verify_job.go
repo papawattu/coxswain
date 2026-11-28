@@ -2759,6 +2759,16 @@ func (r *LoopReconciler) applyVerifyInfraFailure(ctx context.Context, loop *coxv
 	}
 	attempt := loop.Status.Verify.InfraAttempts
 	msg := verifyInfraFailureMessage(pod, job, failedCheck, checkExitCode, deadlineExceeded)
+	if deadlineExceeded {
+		// A deadline kill whose pod could not mount its volumes names the mount
+		// failure, not a hung check. The lookup only improves the message: a
+		// failed Events read keeps the deadline message (never a decision).
+		if ev, err := r.verifyMountFailureEvent(ctx, job); err != nil {
+			logf.FromContext(ctx).Error(err, "verify mount-failure Events read failed; keeping the deadline message", "loop", loop.Name)
+		} else if ev != nil {
+			msg = verifyDeadlineMountFailureMessage(job, ev)
+		}
+	}
 	if attempt > verifyInfraRetries {
 		// Exhausted: fail the Loop with the distinct reason. The bound is
 		// verifyInfraRetries RECREATIONS (the original attempt is attempt 1),

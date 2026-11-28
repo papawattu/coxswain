@@ -1248,7 +1248,7 @@ func (r *LoopReconciler) sandboxMountFailureEvent(ctx context.Context, loop *cox
 	var mount, progress *corev1.Event
 	for i := range events.Items {
 		ev := &events.Items[i]
-		if ev.InvolvedObject.Kind != "Pod" || ev.InvolvedObject.Name != pod.Name || ev.InvolvedObject.UID != pod.UID {
+		if ev.InvolvedObject.Kind != eventKindPod || ev.InvolvedObject.Name != pod.Name || ev.InvolvedObject.UID != pod.UID {
 			continue
 		}
 		switch {

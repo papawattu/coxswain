@@ -225,7 +225,9 @@ func CompactFileTargets(files map[string]int) map[string]int {
 // shallow tree — many small subdirectories each with a few files —
 // collapses the parent, not just a directory full of file entries). The
 // root "/" is never collapsed itself: a parent of "/" stays as distinct
-// entries (D112).
+// entries (D112). A bare "/" target (an agent that opened the root
+// directory) is the root directory only (I287): it stays one entry and
+// covers nothing below it.
 func collapseFileDirs(files map[string]int) map[string]int {
 	entries := map[string]int{}
 	maps.Copy(entries, files)
@@ -241,6 +243,11 @@ func collapseFileDirs(files map[string]int) map[string]int {
 			// Walk up from entry's parent to the root (exclusive).
 			// For each ancestor dir, record the first segment of entry
 			// below dir as a child, and add entry's count to cover[dir].
+			// A bare "/" (I287) has no ancestor below the root: it is
+			// nobody's child and never a busy directory.
+			if entry == "/" {
+				continue
+			}
 			trimmed := strings.TrimSuffix(entry, "/")
 			for dir := path.Dir(trimmed); dir != "/"; dir = path.Dir(dir) {
 				if children[dir] == nil {
@@ -322,7 +329,9 @@ func collapseFileDirs(files map[string]int) map[string]int {
 	for _, e := range keys {
 		ancestor := ""
 		for _, a := range keys {
-			if a == e || !strings.HasSuffix(a, "/") || !strings.HasPrefix(e, a) {
+			// "/" is the root directory itself, not a recursive entry
+			// (I287): it covers nothing, so it never absorbs another entry.
+			if a == e || a == "/" || !strings.HasSuffix(a, "/") || !strings.HasPrefix(e, a) {
 				continue
 			}
 			if ancestor == "" || len(a) < len(ancestor) {

@@ -133,6 +133,7 @@ The next free IDs are I287 and D150. D146 is used below, and D147–D149 by `doc
     - This keeps ADR-0007's claim true for everything except DNS, and makes DNS auditable.
   - **(b) Document the routes as accepted.** Change `ADR-0007:649-651` to name DNS and the repo host as audited only at the connect level. No code change. That is cheaper, but DNS stays an unrecorded way to move data out.
   - **(c) Route both through proxies.** Send DNS through a per-Loop DNS proxy, and the clone through the egress proxy. That is the strongest option, but it is the most work, and it changes how every Loop starts.
+  - **Owner answer (11-29): (a).**
 
 ## What I did not verify
 

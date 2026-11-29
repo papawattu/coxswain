@@ -11,4 +11,5 @@ resources:
 - policies/agent-codex.yaml
 - policies/agent-claude-code.yaml
 - policies/agent-hermes.yaml
+- policies/agent-standard-agent.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

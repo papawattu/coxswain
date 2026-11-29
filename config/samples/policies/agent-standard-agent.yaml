@@ -1,0 +1,44 @@
+# SA2 (docs/PLAN-STANDARD-AGENT-RUNTIME.md, Q12): an exec allowlist for the standard-agent
+# harness (the Standard Agent runtime and its baked agent package, run by the CLI engine:
+# agents/standard-agent/engine.json). Reference it with spec.policyRefs: [agent-standard-agent].
+#
+# With a non-empty exec list the Loop's KubeArmorPolicy is an allowlist under Block for the
+# WHOLE sandbox pod, init containers included, so the list holds:
+#   - the platform: the adapter (/usr/local/bin/runner) and fence-wait's python3 (the
+#     pinned python:3.13-alpine probe image);
+#   - the init containers' tools (cat, cp, mkdir, base64, rm) and the runner's git;
+#   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
+#     learn run do not show it (they show the runner's git); why is not known. The
+#     enforced O3 run is what shows the list is enough;
+#   - the shell. The plan says "no shell", and the standard-agent harness runs none (no
+#     sh exec in its learn run on kind-ref, 11-29), but the controller rejects an agent
+#     exec list without /bin/sh (D46, ExecListMissingShell), so the shell is listed.
+#     Dropping it needs D46's check to know which harnesses run no shell (a question for
+#     the owner, not this sample).
+#
+# No files list: an enforced files list is an allowlist too, and it would also have to
+# hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is
+# blocked), and /opt/coxswain/ (the runtime and the package). The other agent samples
+# ship no files list either.
+apiVersion: coxswain.wattu.com/v1alpha1
+kind: AgentPolicy
+metadata:
+  name: agent-standard-agent
+spec:
+  exec:
+    - /usr/local/bin/runner
+    - /usr/local/bin/python3
+    - /usr/local/bin/python3.13
+    - /bin/sh
+    - /usr/bin/sh
+    - /usr/bin/dash
+    - /bin/base64
+    - /bin/cat
+    - /bin/cp
+    - /bin/mkdir
+    - /bin/rm
+    - /usr/bin/git
+    - /usr/lib/git-core/git
+    - /usr/libexec/git-core/git
+    - /usr/libexec/git-core/git-remote-http
+    - /usr/local/bin/node

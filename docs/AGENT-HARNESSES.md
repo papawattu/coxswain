@@ -248,7 +248,7 @@ The audit line has no path, so which requests these were is not shown.
 - KubeArmor blocked `/usr/bin/mawk`, awk's resolved binary. It is now in the sample.
 - It then blocked the native codex binary exec'ing itself, under its `@openai` path, which the CRD's exec rule cannot list. Every shell-tool call failed (`Failed to create unified exec process: Permission denied`).
 - On a scratch CRD that accepts `@`, with `codex.js`, the native binary and `/usr/bin/env` listed, codex Succeeded under the enforced policy.
-- Allowing `@` is an owner decision.
+- The owner allowed `@` (11-29, #552). With main + #552 + this sample, codex PASSed O3: 0 unified-exec failures and 17 commands succeeded (`.samples/s10b/s10b-e-codex/`).
 
 **X.** Every agent's own log shows `curl: (6) Could not resolve host: example.com`. That includes Claude Code and opencode, which R6 could not show: R6's poll saved no log for opencode, and the new script streams every container's log.
 

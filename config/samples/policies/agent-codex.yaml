@@ -13,9 +13,14 @@
 # so the agent's own `go test` cannot run its test binary in the sandbox (the verify Job
 # runs the checks). A command the agent tries that is not listed is denied and recorded.
 #
-# NOT ALLOWABLE (S10 finding): the CRD's exec rule rejects '@', and the codex CLI's
-# real binary is under an npm scope, so it cannot be listed and is denied under this policy:
+# NOT ALLOWABLE, so codex FAILS O3 under this policy (S10, kind-ref 11-29): the CRD's exec
+# rule rejects '@', and the codex CLI's own files are under an npm scope:
+#   /usr/local/lib/node_modules/@openai/codex/bin/codex.js   (what /usr/local/bin/codex links to)
 #   /usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex
+# Under this list KubeArmor Blocks the native binary exec'ing itself, and every shell-tool
+# call fails ("Failed to create unified exec process: Permission denied (os error 13)").
+# On a scratch CRD that accepts '@', the same list plus those two paths and /usr/bin/env
+# Succeeded. Allowing '@' is an owner decision (#532).
 apiVersion: coxswain.wattu.com/v1alpha1
 kind: AgentPolicy
 metadata:

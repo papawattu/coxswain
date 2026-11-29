@@ -1,0 +1,2 @@
+{ "compilerOptions": { "target": "es2023", "module": "nodenext", "moduleResolution": "nodenext", "strict": true, "noEmit": true, "skipLibCheck": true, "types": ["node"] },
+  "include": ["hello/src", "runtime"] }

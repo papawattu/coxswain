@@ -1,0 +1,2 @@
+{ "name": "sa0-spike", "private": true, "type": "module",
+  "dependencies": { "@standardagents/spec": "0.45.13", "zod": "4.6.7", "esbuild": "0.28.2", "typescript": "5.9.3", "@types/node": "24.19.4" } }

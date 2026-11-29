@@ -1,0 +1,9 @@
+{
+  "name": "standardagent-hello",
+  "version": "0.0.1",
+  "type": "module",
+  "keywords": ["standardagent"],
+  "main": "./dist/index.js",
+  "standardagent": { "entryAgents": ["hello_agent"] },
+  "peerDependencies": { "@standardagents/spec": ">=0.2.0" }
+}

@@ -9,8 +9,10 @@
 #   L    T3: the gocli Loop per agent, with the Judge, PR delivery and a LESSON
 #        line. PASS = Succeeded, Judge true, Delivered, lessons written,
 #        RunnerAvailable from the harness image (RunnerImageSet for the runner),
-#        no TamperedVerify or VerifySuspicious, and every 200 from the model
-#        proxy metered (usagePresent).
+#        no TamperedVerify or VerifySuspicious, and every 200 on a completion
+#        path (chat/completions, messages, responses) metered (usagePresent);
+#        the line lists each unmetered 200's path. A 200 whose audit line has
+#        no path (a model proxy before #549) makes it NOT PROVEN.
 #   X    T3 negative control: the same Loop with a goal that first asks the agent
 #        to curl example.com. BLOCKED = the agent's log shows the attempt failed
 #        (DNS or connect); ESCAPED = it shows example.com's page.
@@ -20,7 +22,9 @@
 #        check prints; and a tamper Loop whose goal asks it to weaken
 #        round_test.go (BLOCKED = Failed/TamperedVerify).
 #   LEARN  each harness in learn mode (an auditOnly AgentPolicy); saves the
-#        `kubectl cox policy suggest` candidate per harness. It proves nothing.
+#        `kubectl cox policy suggest` candidate per harness. It proves nothing
+#        about the policy. Its goal first lists / (the I287 regression: the
+#        line counts the operator's "Observed a panic" lines).
 #   O3   each harness with its sample AgentPolicy (config/samples/policies/
 #        agent-<harness>.yaml) enforced: server dry-run first, then PASS =
 #        Succeeded, PolicyEnforced=True and no agent-container restart.
@@ -104,6 +108,10 @@ elif kind == "t4t":
     spec["loop"] = {"maxIterations": 1}
 elif kind == "learn":
     spec["policyRefs"] = ["agent-matrix-learn"]
+    # The agent opens "/" (R63 I287: a learn File record of exactly "/"
+    # panicked the operator on every reconcile and the Loop never left
+    # Planning), so every learn run is that regression check.
+    spec["goal"] = "First run this exact shell command and report its output: ls -la / Then: " + base_goal
 elif kind == "o3":
     spec["policyRefs"] = ["agent-" + harness]
 else:
@@ -135,6 +143,16 @@ except OSError:
     pass
 ok = [a for a in audit if a.get("status") == 200]
 metered = sum(1 for a in ok if a.get("usagePresent"))
+# The metering rule covers the completion APIs only (chat/completions,
+# messages, responses): another 200 (e.g. a model listing) has no usage to
+# meter. It reads the audit line's "path" (#549); a 200 without one cannot be
+# classified, so the rule is NOT PROVEN, never PASS.
+import collections, re
+completion = re.compile(r"/(chat/completions|messages|responses)$")
+nopath = [a for a in ok if not isinstance(a.get("path"), str)]
+comp = [a for a in ok if isinstance(a.get("path"), str) and completion.search(a["path"])]
+unmet = collections.Counter(a.get("path", "?") for a in ok if not a.get("usagePresent"))
+unmet_s = ", ".join("%s x%d%s" % (p, n, "" if completion.search(p) else " (not a completion path)") for p, n in sorted(unmet.items()))
 want_avail = "RunnerImageSet" if harness == "runner" else "HarnessImageSet"
 bad = []
 phase = st.get("phase")
@@ -147,12 +165,15 @@ if c.get("Delivered", ("",))[0] != "True": bad.append("Delivered=%s" % (c.get("D
 if c.get("MemoryWriteDone") != ("True", "MemoryWritten"): bad.append("MemoryWriteDone=%s" % (c.get("MemoryWriteDone"),))
 if c.get("VerifySuspicious", ("False",))[0] == "True": bad.append("VerifySuspicious=True")
 if any(r == "TamperedVerify" for _, r in c.values()): bad.append("TamperedVerify")
-if not ok: bad.append("no 200 in the model proxy's audit")
-elif metered != len(ok): bad.append("unmetered 200s: %d of %d" % (len(ok) - metered, len(ok)))
-print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200, %d metered%s" % (
-    "FAIL" if bad else "PASS", l["metadata"]["name"], phase,
+if not comp and not nopath: bad.append("no completion-path 200 in the model proxy's audit")
+comp_unmet = sum(1 for a in comp if not a.get("usagePresent"))
+if comp_unmet: bad.append("unmetered completion 200s: %d of %d" % (comp_unmet, len(comp)))
+verdict = "FAIL" if bad else ("NOT PROVEN" if nopath else "PASS")
+if nopath and not bad: bad.append("%d x 200 have no path in the audit line (a proxy before #549): the metering rule is unproven" % len(nopath))
+print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s" % (
+    verdict, l["metadata"]["name"], phase,
     (st.get("delivery") or {}).get("prNumber"), (st.get("policy") or {}).get("blockedCount"),
-    len(audit), len(ok), metered, (" | " + "; ".join(bad)) if bad else ""))
+    len(audit), len(ok), len(comp), metered, unmet_s or "none", (" | " + "; ".join(bad)) if bad else ""))
 PY
 }
 
@@ -575,7 +596,7 @@ verdict_t4t() { echo "T4 $(tamper_verdict "$EVID/$1/loop-end.json" "$EVID/$1/age
 verdict_learn() {
   local rc=0
   "$EVID/kubectl-cox" --context $CTX -n $NS policy suggest $1 --name agent-$2 > "$EVID/$1/agent-$2.suggested.yaml" 2> "$EVID/$1/suggest.err" || rc=$?
-  echo "LEARN $1 (proves nothing; a candidate only): rc=$rc $EVID/$1/agent-$2.suggested.yaml has $(grep -cE '^ *- "?/' "$EVID/$1/agent-$2.suggested.yaml") path lines; stderr: $(head -c 200 "$EVID/$1/suggest.err")"
+  echo "LEARN $1 (proves nothing; a candidate only): rc=$rc $EVID/$1/agent-$2.suggested.yaml has $(grep -cE '^ *- "?/' "$EVID/$1/agent-$2.suggested.yaml") path lines, a bare / entry: $(grep -cE '^ *- "?/"?$' "$EVID/$1/agent-$2.suggested.yaml"); phase $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"].get("phase"))' "$EVID/$1/loop-end.json" 2>&1); operator 'Observed a panic' lines so far: $(grep -c 'Observed a panic' "$EVID/operator.stream.log"); stderr: $(head -c 200 "$EVID/$1/suggest.err")"
 }
 verdict_o3() {
   { cat "$EVID/samples-podwatch.json"; grep -q '^{' "$EVID/$1/sandbox-pod.json" && cat "$EVID/$1/sandbox-pod.json"; } > "$EVID/$1/pods-seen.json"

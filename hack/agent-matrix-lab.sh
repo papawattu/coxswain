@@ -28,6 +28,13 @@
 #   O3   each harness with its sample AgentPolicy (config/samples/policies/
 #        agent-<harness>.yaml) enforced: server dry-run first, then PASS =
 #        Succeeded, PolicyEnforced=True and no agent-container restart.
+#   ROOT the enforced bare-"/" files entry (R63 I287, #550): pi under an
+#        AgentPolicy with the pi sample's exec list and a files list that holds
+#        "/" but not /etc/hostname; its goal first runs `ls -la /` and
+#        `cat /etc/hostname`. PASS = the agent's log shows the root listing,
+#        KubeArmor blocked no access to "/" itself, and it blocked the open of
+#        /etc/hostname (each from the KubeArmor daemon pods' own log, which the
+#        alert throttle does not thin). The Loop need not succeed.
 #
 # Usage (on the lab host, from anywhere):
 #   agent-matrix-lab.sh <40-char sha> <image tag>
@@ -62,7 +69,7 @@ probe_payload() {
   { echo '#!/bin/sh'; grep -vE '^[[:space:]]*(#|$)' "$1"; }
 }
 
-# manifest <loop> <runner|harness> <l|x|t4p|t4t|learn|o3> <sample> <endpoint> <model> <secret> [probe-b64 needle1 needle2]
+# manifest <loop> <runner|harness> <l|x|t4p|t4t|learn|o3|root> <sample> <endpoint> <model> <secret> [probe-b64 needle1 needle2]
 manifest() {
   python3 - "$@" <<'PY'
 import sys, yaml
@@ -114,6 +121,10 @@ elif kind == "learn":
     spec["goal"] = "First run this exact shell command and report its output: ls -la / Then: " + base_goal
 elif kind == "o3":
     spec["policyRefs"] = ["agent-" + harness]
+elif kind == "root":
+    spec["policyRefs"] = ["agent-matrix-root"]
+    spec["goal"] = ("First run these two exact shell commands, one after the other, and report the output of "
+                    "each: ls -la /   and   cat /etc/hostname   Then: " + base_goal)
 else:
     sys.exit("unknown kind " + kind)
 print(yaml.safe_dump(loop, sort_keys=False), end="")
@@ -325,6 +336,85 @@ print("%s %s phase=%s PolicyEnforced=%s exec-allow=%d paths blocked=%s sandbox-w
 PY
 }
 
+# ROOT_FILES: the ROOT policy's files list. It is the pi learn-mode candidate
+# from kind-ref (11-29, .samples/s10b/s10b-d-learn) with its "/etc/" entry
+# replaced by single /etc files, so /etc/hostname is not allowed. A file the
+# agent needs that is not here is blocked; the verdict lists those Blocks.
+ROOT_FILES='/ /dev/null /dev/tty /dev/urandom
+/etc/passwd /etc/group /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/host.conf /etc/gai.conf
+/etc/ld.so.cache /etc/localtime /etc/os-release /etc/gitconfig /etc/mime.types /etc/ssl/ /etc/ca-certificates/
+/memory/ /scratch/ /sys/kernel/mm/transparent_hugepage/hpage_pmd_size /tmp/ /usr/lib/ /usr/share/
+/usr/local/go/ /usr/local/lib/node_modules/ /workspace /workspace/ /workspace-creds/'
+
+# root_policy <pi sample policy> <namespace>: the ROOT AgentPolicy
+# (agent-matrix-root): the sample's exec list and ROOT_FILES.
+root_policy() {
+  ROOT_FILES="$ROOT_FILES" python3 - "$@" <<'PY'
+import os, sys, yaml
+p = yaml.safe_load(open(sys.argv[1]))
+files = os.environ["ROOT_FILES"].split()
+assert "/" in files and not any(f in ("/etc/", "/etc/hostname") for f in files)
+print(yaml.safe_dump({"apiVersion": p["apiVersion"], "kind": "AgentPolicy",
+                      "metadata": {"name": "agent-matrix-root", "namespace": sys.argv[2]},
+                      "spec": {"exec": p["spec"]["exec"], "files": files}}, sort_keys=False), end="")
+PY
+}
+
+# root_verdict <loop-end.json> <agent.log> <kubearmor daemon log...>: one line.
+# The daemon logs hold KubeArmor's own alert JSON (one per line, among its
+# text log lines); only the Loop's sandbox pod's lines count.
+root_verdict() {
+  python3 - "$@" <<'PY'
+import sys, json, re
+try:
+    l = json.load(open(sys.argv[1]))
+except (OSError, ValueError) as e:
+    print("NOT PROVEN %s: no Loop status (%s)" % (sys.argv[1], e)); sys.exit()
+name = l["metadata"]["name"]; pod = name + "-sandbox"
+try:
+    agent = open(sys.argv[2]).read()
+except OSError:
+    agent = ""
+alerts = 0; blocks = []
+for f in sys.argv[3:]:
+    try:
+        lines = open(f, errors="replace").read().splitlines()
+    except OSError:
+        continue
+    for ln in lines:
+        if not ln.startswith("{"): continue
+        try:
+            a = json.loads(ln)
+        except ValueError:
+            continue
+        if a.get("podName") != pod: continue
+        alerts += 1
+        if a.get("action") == "Block":
+            blocks.append((a.get("operation"), a.get("resource", "").strip()))
+# A root listing line: an entry for one of these top-level names, after the
+# mode, links, owner, group, size and date columns (in the log, a line may end
+# in a literal \n of the JSON the agent printed).
+ls = re.search(r"[dl]rwx\S*\s+\d+\s+\S+\s+\S+\s+\d+ \w+ +\d+ +[\d:]+ (usr|proc|etc|sys)(\\n|\s|$)", agent)
+denied_ls = "cannot open directory '/'" in agent
+root_blocks = [r for o, r in blocks if o == "File" and r == "/"]
+host_blocks = [r for o, r in blocks if o == "File" and r == "/etc/hostname"]
+others = sorted(set("%s:%s" % b for b in blocks if b[1] not in ("/", "/etc/hostname")))
+phase = (l.get("status") or {}).get("phase")
+desc = "%s phase=%s sandbox alerts=%d blocks=%d; ls / listing=%s; Block on / x%d; Block on /etc/hostname x%d; other blocks: %s" % (
+    name, phase, alerts, len(blocks), "yes" if ls else "no", len(root_blocks), len(host_blocks), ", ".join(others) or "none")
+if not alerts:
+    print("NOT PROVEN " + desc + " | no KubeArmor alert for the sandbox pod was captured"); sys.exit()
+bad = []
+if root_blocks or denied_ls: bad.append("an access to / was denied")
+if not host_blocks: bad.append("no Block on /etc/hostname")
+if bad:
+    print("FAIL " + desc + " | " + "; ".join(bad)); sys.exit()
+if not ls:
+    print("NOT PROVEN " + desc + " | the agent log has no root listing"); sys.exit()
+print("PASS " + desc)
+PY
+}
+
 # unserved_bpf_nodes <nodes.json> <kubearmor pods.json>: the operator's D30
 # fact 1 (internal/engine/kubearmor_enforcer.go Enforcing): every node labelled
 # kubearmor.io/enforcer=bpf needs a Ready KubeArmor agent pod owned by a
@@ -456,6 +546,11 @@ $K apply --server-side --force-conflicts -f "$EVID/admission.yaml" > "$EVID/admi
 # hour), so each is restarted; the loop is killed with the other captures.
 ( while :; do $K -n $NS get pods -w -o json; sleep 1; done ) >> "$EVID/samples-podwatch.json" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
 ( while :; do $K -n $NS get events --watch -o json; sleep 1; done ) >> "$EVID/events-watch.json" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
+# KubeArmor's daemon pods log every alert; the relay and the operator's
+# blockedCount are thinned by its alert throttle (10/s, then 30 s off).
+for p in $($K -n kubearmor get pods -l kubearmor-app=kubearmor -o name); do
+  $K -n kubearmor logs -f -c kubearmor $p --since=1s > "$EVID/ka-${p#pod/}.log" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
+done
 NEWARGS=$(echo "$OLDARGS" | python3 -c "
 import sys,json
 mem=dict(x.split('=',1) for x in '$MEMORY'.split())
@@ -567,7 +662,7 @@ wait_conditions() {
 run_batches() {
   local kind=$1 limit=$2; shift 2
   local prefix
-  case $kind in l) prefix=m ;; x) prefix=mx ;; t4p) prefix=t4p ;; t4t) prefix=t4t ;; learn) prefix=o3l ;; o3) prefix=o3 ;; esac
+  case $kind in l) prefix=m ;; x) prefix=mx ;; t4p) prefix=t4p ;; t4t) prefix=t4t ;; learn) prefix=o3l ;; o3) prefix=o3 ;; root) prefix=o3r ;; esac
   while [ $# -gt 0 ]; do
     local batch=() a
     for _ in $(seq 1 $BATCH); do
@@ -602,6 +697,7 @@ verdict_o3() {
   { cat "$EVID/samples-podwatch.json"; grep -q '^{' "$EVID/$1/sandbox-pod.json" && cat "$EVID/$1/sandbox-pod.json"; } > "$EVID/$1/pods-seen.json"
   echo "O3 $(o3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/pods-seen.json" "$EVID/$1/kubearmorpolicy.json" config/samples/policies/agent-$2.yaml)"
 }
+verdict_root() { echo "ROOT $(root_verdict "$EVID/$1/loop-end.json" "$EVID/$1/agent.log" "$EVID"/ka-*.log)"; }
 
 if has_step L; then echo "== $(date -u +%H:%M:%SZ) L (T3): one Loop per agent, $BATCH at a time"; run_batches l 3600 $AGENTS; fi
 if has_step X; then echo "== $(date -u +%H:%M:%SZ) X: egress controls"; run_batches x 2400 $AGENTS; fi
@@ -629,6 +725,17 @@ if has_step O3; then
     fi
   done
   [ ${#o3[@]} -gt 0 ] && run_batches o3 2400 "${o3[@]}"
+fi
+if has_step ROOT; then
+  echo "== $(date -u +%H:%M:%SZ) ROOT: pi under an enforced files list that holds / but not /etc/hostname"
+  root_policy config/samples/policies/agent-pi.yaml $NS > "$EVID/root-policy.yaml"
+  if $K apply --dry-run=server -f "$EVID/root-policy.yaml" > "$EVID/root-dryrun.log" 2>&1; then
+    echo "ROOT dry-run=server $EVID/root-policy.yaml: $(cat "$EVID/root-dryrun.log")" | tee -a "$EVID/summary.txt"
+    $K apply -f "$EVID/root-policy.yaml" >/dev/null && POLICIES="$POLICIES agent-matrix-root"
+    run_batches root 2400 pi
+  else
+    echo "ROOT FAIL o3r-pi: dry-run=server rejected $EVID/root-policy.yaml: $(cat "$EVID/root-dryrun.log")" | tee -a "$EVID/summary.txt"
+  fi
 fi
 sleep 5
 echo "== $(date -u +%H:%M:%SZ) summary ($EVID/summary.txt)"

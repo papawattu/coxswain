@@ -1,0 +1,10 @@
+{
+  "name": "standard-agent",
+  "command": [
+    "node",
+    "/opt/coxswain/runtime.mjs",
+    "/opt/coxswain/agent.mjs",
+    "${HOME}/thread",
+    "${COX_PROMPT}"
+  ]
+}

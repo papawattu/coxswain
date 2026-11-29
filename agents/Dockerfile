@@ -13,7 +13,7 @@
 #
 # Build one agent (from the repo root):
 #   docker build -f agents/Dockerfile --target pi -t local/coxswain/agent-pi:dev .
-# Targets: pi, opencode, codex, claude-code, hermes.
+# Targets: pi, opencode, codex, claude-code, hermes, standard-agent.
 #
 # D149 (a): the claude-code target is a build recipe only; its image is not
 # published (Claude Code's licence). The other four are open source.
@@ -71,6 +71,31 @@ FROM agent-base AS claude-code
 ARG CLAUDE_CODE_VERSION=2.1.331
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
 COPY agents/claude-code/engine.json /etc/coxswain/engine.json
+USER 65532:65532
+
+# standard-agent (docs/PLAN-STANDARD-AGENT-RUNTIME.md, D152 (a)): coxswain's
+# Standard Agent runtime and ONE agent package, baked in (the image digest pins
+# the package; a different package is a different image). The runtime and the
+# package are each one esbuild ESM file; the only node_modules are
+# isolated-vm's (a native addon, so it cannot be bundled; its prebuilds cover
+# linux x64 and arm64, so no toolchain runs at build or run time). Everything
+# comes from the committed lockfile (npm ci). The runtime keeps the thread on
+# /scratch, outside the workspace (agents/standard-agent/engine.json).
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS standard-agent-build
+WORKDIR /src
+COPY agents/standard-agent/runtime/package.json agents/standard-agent/runtime/package-lock.json ./
+RUN npm ci --no-audit --no-fund --ignore-scripts
+COPY agents/standard-agent/runtime/src ./src
+COPY agents/standard-agent/runtime/test/fixtures/hello ./test/fixtures/hello
+COPY agents/standard-agent/runtime/tsconfig.json ./
+RUN npm run build && node src/pack.ts test/fixtures/hello dist/agent.mjs \
+ && npm prune --omit=dev --no-audit --no-fund --ignore-scripts
+
+FROM agent-base AS standard-agent
+COPY --from=standard-agent-build /src/dist/runtime.mjs /src/dist/agent.mjs /opt/coxswain/
+COPY --from=standard-agent-build /src/node_modules/isolated-vm /opt/coxswain/node_modules/isolated-vm
+COPY --from=standard-agent-build /src/node_modules/node-gyp-build /opt/coxswain/node_modules/node-gyp-build
+COPY agents/standard-agent/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 # Hermes Agent does not support building from source (its wheel build refuses,

@@ -38,8 +38,13 @@
 # Implementing commit must contain (default NOTES.md). The real gocli task is
 #   T2_GOAL="Fix Round in round.go so it rounds half away from zero. ..." T2_EXPECT=round.go
 # and then the script also runs `go test ./...` on the committed result.
+# T2_EXPECT=- expects no commit (an agent package with no file tools, e.g.
+# standard-agent's hello calculator): the Implementing claim is checked and
+# the commit check prints NOT RUN. SA2 runs standard-agent as
+#   T2_CPUS=1 T2_EXPECT=- T2_GOAL="What is 17 times 23? ..." hack/agent-images-test.sh standard-agent
+# (D153: the standard-agent harness gets 1 CPU).
 #
-# Usage: hack/agent-images-test.sh [agent ...]   (default: all five)
+# Usage: hack/agent-images-test.sh [agent ...]   (default: all six)
 # Env: AGENT_IMAGE_PREFIX (local/coxswain/agent-), AGENT_TAG (dev),
 #      PROXY_IMAGE (local/coxswain/main-model-proxy:t2), MODEL_ENDPOINT
 #      (http://192.168.1.20:8000), MODEL (qwen3.8-27b), EVIDENCE (a new dir under
@@ -47,7 +52,7 @@
 set -u -o pipefail
 
 AGENTS=("$@")
-[ ${#AGENTS[@]} -eq 0 ] && AGENTS=(pi opencode codex claude-code hermes)
+[ ${#AGENTS[@]} -eq 0 ] && AGENTS=(pi opencode codex claude-code hermes standard-agent)
 PREFIX=${AGENT_IMAGE_PREFIX:-local/coxswain/agent-}
 TAG=${AGENT_TAG:-dev}
 PROXY_IMAGE=${PROXY_IMAGE:-local/coxswain/main-model-proxy:t2}
@@ -226,7 +231,16 @@ for agent in "${AGENTS[@]}"; do
   mid=$(docker logs "$RUN-proxy" 2>/dev/null | grep -c '"source":"model-proxy"' || true)
   run_phase "$agent" Implementing "$WS" "$SCRATCH" "$GOAL"
   committed=$(cd "$WS" && git log -1 --name-only --format= 2>/dev/null | tr '\n' ' ')
-  if r=$(result_ok "$WS" Implementing) && echo " $committed" | grep -qF " $T2_EXPECT "; then
+  if [ "$T2_EXPECT" = - ]; then
+    # An agent with no file tools (the standard-agent hello package) commits
+    # nothing; only the claim is checked, and the commit check is not run.
+    if r=$(result_ok "$WS" Implementing); then
+      pass "$agent phases: Implementing claimed success ($r); $(cat "$OUT/Implementing.exit")"
+    else
+      fail "$agent phases: Implementing: $r; $(cat "$OUT/Implementing.exit")"
+    fi
+    say "NOT RUN $agent phases: the commit check (T2_EXPECT=-: the task expects no file change); HEAD files: '$committed'"
+  elif r=$(result_ok "$WS" Implementing) && echo " $committed" | grep -qF " $T2_EXPECT "; then
     pass "$agent phases: Implementing claimed success and committed: $committed; $(cat "$OUT/Implementing.exit")"
   else
     fail "$agent phases: Implementing: $r; HEAD files: '$committed'; $(cat "$OUT/Implementing.exit")"

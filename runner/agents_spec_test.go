@@ -12,7 +12,8 @@ func TestAgentEngineSpecsLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"pi": true, "opencode": true, "codex": true, "claude-code": true, "hermes": true}
+	want := map[string]bool{"pi": true, "opencode": true, "codex": true, "claude-code": true, "hermes": true,
+		"standard-agent": true}
 	if len(paths) != len(want) {
 		t.Fatalf("found %d engine specs %v; want %d", len(paths), paths, len(want))
 	}

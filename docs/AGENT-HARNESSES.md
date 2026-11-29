@@ -37,6 +37,7 @@ They are built from one file, `agents/Dockerfile`, with one target per agent (`m
 | codex | `@openai/codex@0.171.0` | `agent-base` | OpenAI Responses (`/v1/responses`) | 1.48 GB |
 | claude-code | `@anthropic-ai/claude-code@2.1.331` | `agent-base` | Anthropic Messages (`/v1/messages`) | 1.43 GB |
 | hermes | `nousresearch/hermes-agent:v0.23.3` (digest-pinned) | the official image, plus Go and the adapter | OpenAI chat completions | 3.47 GB |
+| standard-agent | coxswain's Standard Agent runtime (`agents/standard-agent/runtime`, `@standardagents/spec@0.45.13`) with one agent package baked in (SA2: the hello calculator), `isolated-vm@7.0.2` | `agent-base` | OpenAI chat completions | 1.05 GB |
 
 **What every image has in common:**
 - uid and gid 65532, and `HOME=/scratch`;
@@ -58,6 +59,7 @@ Each CLI was run hardened: uid 65532, a read-only root, and tmpfs `/scratch` and
 | codex | `ab.chatgpt.com` (analytics); `github.com` (2,556 packets: plugins and skills) | `[analytics] enabled = false`, `check_for_update_on_startup = false`, and `--disable` for plugins, remote plugins, apps, browser and computer use, image generation, skill and workspace dependency installs, in-app updates |
 | opencode | `models.opencode.ai` (model catalogue); `registry.npmjs.org` (it installs `@opencode-ai/plugin` into its config dir on every tool-using run) | the `OPENCODE_DISABLE_*` switches (models fetch, autoupdate, default plugins, LSP download, external skills, Claude Code compatibility, project config), and the npm and Bun registry pointed at `http://127.0.0.1:9/` so the plugin install fails inside the container |
 | hermes | `hermes-agent.nousresearch.com` and `nousresearch.github.io` (the plugin catalogue: a fresh home installs its default plugins); on longer tasks also `proxy.golang.org` (it runs `go install gopls` for its LSP), the model catalogue (`hermes-agent.nousresearch.com`, with a fallback on `raw.githubusercontent.com`), and `openrouter.ai` (a reasoning-capabilities cache it warms in the background) | `HERMES_DISABLE_LAZY_INSTALLS=1`, `security.allow_lazy_installs: false`, `plugins.auto_update_check_hours: 0`, `lsp.enabled: false`, `model_catalog.enabled: false`, `curator.enabled: false`, `_config_version: 54` (without it Hermes treats the config as old and migrates it), `HERMES_DISABLE_MODEL_METADATA_FETCH`, `HERMES_DISABLE_TELEMETRY`, `HERMES_DISABLE_PLUGINS`. Two caches are pre-seeded: an empty plugin catalogue, and the OpenRouter reasoning-capabilities cache with a timestamp in 2100, because that cache has no switch. The toolsets are limited to `terminal,file,code_execution,todo`, so there are no web, browser, image or skills-hub tools |
+| standard-agent | none beyond the model (SA2 T2: `.samples/sa2/t2/`, on the devbox) | nothing to turn off: the runtime's only network client is the provider, which calls `COX_MODEL_BASE_URL` |
 
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` also stops a repo from shipping its own opencode config, such as providers or permissions.
 

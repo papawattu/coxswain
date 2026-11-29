@@ -26,3 +26,13 @@
 # Agent adapter images (agents/Dockerfile): the engine specs
 !agents
 !agents/*/engine.json
+
+# standard-agent (agents/Dockerfile): the runtime's source, lockfile and the
+# baked agent package; never a local node_modules or dist.
+!agents/standard-agent/runtime/package.json
+!agents/standard-agent/runtime/package-lock.json
+!agents/standard-agent/runtime/tsconfig.json
+!agents/standard-agent/runtime/src/**
+!agents/standard-agent/runtime/test/fixtures/hello/**
+agents/standard-agent/runtime/**/node_modules
+agents/standard-agent/runtime/dist

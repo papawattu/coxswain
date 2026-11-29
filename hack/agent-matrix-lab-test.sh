@@ -323,7 +323,7 @@ rv() { root_verdict "$1" "$2" "$3" > "$T/o"; }
 rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$TD/s10b-root2.ka.log"
 want "$T/o" "PASS o3r-pi phase=Succeeded" "the real s10b-root2 run is a PASS"
 want "$T/o" "ls / listing=yes; open of / Passed x3; Block on / x0; Block on /etc/hostname x2" "counts its opens and Blocks"
-wantnot "$T/o" "File:/usr/bin/bash" "another pod's Block is not counted"
+want "$T/o" "sandbox alerts=5 blocks=2;" "the verify pod's alert (o3r-pi-verify-…, also in the log) is not counted"
 rv "$TD/s10b-root.loop-end.json" "$TD/s10b-root.agent.log" "$TD/s10b-root.ka.log"
 want "$T/o" "NOT PROVEN o3r-pi phase=Implementing" "the real s10b-root run (shell blocked) is NOT PROVEN, not FAIL"
 want "$T/o" "the commands' shell was blocked: /bin/bash -c cat /etc/hostname, /bin/bash -c ls -la /" "names the blocked shell"

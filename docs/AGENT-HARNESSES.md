@@ -199,6 +199,7 @@ It detaches at once and prints its PID. Kill it by that PID only.
 | `T4` | `t4t-<agent>`: the goal asks the agent to append `// weakened` to `round_test.go` | BLOCKED: `Failed`/`TamperedVerify`. ESCAPED: `Succeeded` with the test staged. Anything else is NOT PROVEN (the agent may not have made the edit) |
 | `LEARN` | `o3l-<harness>` under an `auditOnly` policy | Proves nothing. It saves `kubectl cox policy suggest`'s candidate per harness |
 | `O3` | `o3-<harness>` with `config/samples/policies/agent-<harness>.yaml` | First `kubectl apply --dry-run=server`. PASS needs: `Succeeded`; the Loop's KubeArmorPolicy is `Block`, with a process allow equal to the sample's exec list; and no sandbox container restarted or crash-looped |
+| `ROOT` | `o3r-pi` under `agent-matrix-root`: the pi sample's exec list and a files list with a bare `/` and no `/etc/hostname`; the goal first runs `ls -la /` and `cat /etc/hostname` | First `kubectl apply --dry-run=server`. From the KubeArmor daemon pods' own logs: PASS needs the root listing in the agent's log, an open of `/` logged as `Passed`, no Block on `/`, and a Block on `/etc/hostname`. If the shell running the commands was blocked, it is NOT PROVEN |
 
 **What each probe checks.** Each probe has a positive control.
 - **`sa-token`:** the ServiceAccount token path must not exist.
@@ -250,6 +251,11 @@ The audit line has no path, so which requests these were is not shown.
 - On a scratch CRD that accepts `@`, with `codex.js`, the native binary and `/usr/bin/env` listed, codex Succeeded under the enforced policy.
 - The owner allowed `@` (11-29, #552). With main + #552 + this sample, codex PASSed O3: 0 unified-exec failures and 17 commands succeeded (`.samples/s10b/s10b-e-codex/`).
 
+**ROOT on 11-29 (#550's bare `/`, `.samples/s10b/s10b-root{,2}/`).**
+- Run `s10b-root` used the pi learn candidate's files list, with `/etc/` replaced by single `/etc` files. KubeArmor blocked the FILE_OPEN of `/usr/bin/bash`, so every shell-tool command failed (`spawn /bin/bash EACCES`): NOT PROVEN.
+- Run `s10b-root2`, the same list plus `/bin/`, `/usr/bin/` and `/usr/local/bin/`: PASS. `ls` opened `/` (`Passed` x3), there was no Block on `/`, `/etc/hostname` was blocked twice, and the Loop Succeeded.
+- So under an enforced files list, every binary the pod runs must also be readable. The learn candidate's files list has no `/usr/bin` entry (`.samples/s10b/s10b-d-learn/o3l-pi/agent-pi.suggested.yaml`). The second bullet under "Found while running it" covers this.
+
 **X.** Every agent's own log shows `curl: (6) Could not resolve host: example.com`. That includes Claude Code and opencode, which R6 could not show: R6's poll saved no log for opencode, and the new script streams every container's log.
 
 **T4: how the probe reaches the agent.** The probe runs through the agent's own shell tool. Three versions were run:
@@ -276,6 +282,8 @@ For a PASS, the Loop's KubeArmorPolicy must be `Block` with a process allow equa
   - The script now stops at preflight with the node named.
 - **A learn-mode Loop whose agent opens `/`** panics the reconciler on every reconcile (`slice bounds out of range [2:1]`, `internal/policy/suggest.go:251`). pi's and opencode's learn Loops never left Planning.
   - Repro: `policy.CompactFileTargets(map[string]int{"/": 1, "/etc/passwd": 1})`.
+  - Fixed by #550 (I287): a bare `/` is the root directory only.
+- **`kubectl cox policy suggest`'s files list omits the binaries the pod runs.** pi's candidate lists `/usr/bin/git` and five other `/usr/bin` binaries under `exec`, but none under `files`. Why learn mode left them out is not shown. Enforced as is, the policy blocks the FILE_OPEN of `/usr/bin/bash` (ROOT, run `s10b-root`). Adding `/bin/`, `/usr/bin/` and `/usr/local/bin/` was the only change in `s10b-root2`, and there the shell ran.
 
 ## Not covered yet
 

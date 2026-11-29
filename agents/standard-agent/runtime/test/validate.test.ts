@@ -234,6 +234,7 @@ test('Tools / Packaging (PK2): a uses target the package does not include is rej
 
 test('Tools: uses must be an array of names', async () => {
   assert.deepEqual(at(await issuesOf(tool({ uses: 'p' }))), ['error tool_uses_invalid @ tools.t.uses']);
+  assert.deepEqual(at(await issuesOf(tool({ uses: ['p', 42] }))), ['error tool_uses_invalid @ tools.t.uses']);
 });
 
 test("Tools: a tool name with '/' is rejected", async () => {

@@ -1,0 +1,9 @@
+{
+  "name": "standardagent-hello",
+  "version": "0.0.1",
+  "description": "SA1a fixture: one model, one prompt, one function tool, one agent.",
+  "type": "module",
+  "keywords": ["standardagent"],
+  "standardagent": { "entryAgents": ["hello_agent"] },
+  "peerDependencies": { "@standardagents/spec": ">=0.2.0" }
+}

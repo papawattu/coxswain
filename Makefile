@@ -93,12 +93,30 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout 20m $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
+	$(MAKE) standard-agent-runtime-test
 
 # I3: the runner is a separate Go module (runner/go.mod); the root `go list ./...`
 # skips it. Test it explicitly so `make test` covers both modules.
 .PHONY: runner-test
 runner-test: ## Run the runner module's tests (separate go.mod).
 	cd runner && go vet ./... && go test ./... -coverprofile cover-runner.out
+
+# SA1a (docs/PLAN-STANDARD-AGENT-RUNTIME.md): the Standard Agent runtime is a
+# TypeScript project. Its specs and type-check run in the pinned Node 24 image
+# (the agents/Dockerfile NODE_IMAGE), so CI and a laptop run the same Node
+# without a workflow change. npm ci installs exactly the committed lockfile.
+SA_RUNTIME_DIR := agents/standard-agent/runtime
+SA_NODE_IMAGE ?= node:24-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
+SA_NODE_RUN = $(CONTAINER_TOOL) run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_update_notifier=false \
+	-v "$(CURDIR)/$(SA_RUNTIME_DIR)":/w -w /w $(SA_NODE_IMAGE)
+
+.PHONY: standard-agent-runtime-test
+standard-agent-runtime-test: ## SA1a: the Standard Agent runtime's specs (node:test, in the pinned Node 24 image)
+	$(SA_NODE_RUN) sh -c 'npm ci --no-audit --no-fund && npm test'
+
+.PHONY: standard-agent-runtime-lint
+standard-agent-runtime-lint: ## SA1a: type-check the runtime (tsc --strict) and fail if @standardagents/builder is in its lockfile
+	$(SA_NODE_RUN) sh -c 'npm ci --no-audit --no-fund && npm run --silent check-licences && npm run --silent typecheck'
 
 # B5a: verify the generated Helm chart (dist/chart) offline — helm lint, helm
 # template, and every install.yaml resource present in the chart render.
@@ -159,6 +177,7 @@ lint: golangci-lint ## Run golangci-lint linter
 	@tracked_gnosis=$$(git ls-files '.gnosis/' 2>/dev/null); if [ -n "$$tracked_gnosis" ]; then echo "Error: .gnosis/ files are tracked (I68: knowledge dirs are never committed):"; echo "$$tracked_gnosis"; exit 1; fi
 	"$(GOLANGCI_LINT)" run
 	cd runner && "$(GOLANGCI_LINT)" run
+	$(MAKE) standard-agent-runtime-lint
 	@# I51: shellcheck the hack scripts (shellcheck is preinstalled on
 	@# ubuntu-latest; fail clearly if it is missing elsewhere).
 	@command -v shellcheck >/dev/null 2>&1 || { echo "Error: shellcheck is not installed (apt install shellcheck)"; exit 1; }

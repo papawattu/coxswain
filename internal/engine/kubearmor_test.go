@@ -373,3 +373,29 @@ func TestEmitKubeArmorPolicySelectsTheSandboxOnly(t *testing.T) {
 		}
 	}
 }
+
+// I287: a bare "/" files allow is the root directory itself, never the whole
+// filesystem: {dir: "/"} with no recursive flag. Another dir entry beside it
+// stays recursive (control).
+func TestEmitKubeArmorPolicyFilesBareRootIsNotRecursive(t *testing.T) {
+	ep := policy.Translate(policy.EffectivePolicy{
+		Files: []string{"/", "/etc/ssl/certs/"},
+	}, "l1-proxy.ns.svc", "")
+	obj := EmitKubeArmorPolicy("loop-x", "ns-x", ep)
+	file := obj.Object["spec"].(map[string]any)[KaptFileKey].(map[string]any)
+	dirs, ok := file[KaptMatchDirsKey].([]any)
+	if !ok || len(dirs) != 2 {
+		t.Fatalf("file.matchDirectories must have two items, got %v", file[KaptMatchDirsKey])
+	}
+	byDir := map[string]map[string]any{}
+	for _, d := range dirs {
+		m := d.(map[string]any)
+		byDir[m["dir"].(string)] = m
+	}
+	if root, ok := byDir["/"]; !ok || root["recursive"] != nil {
+		t.Fatalf(`"/" must be {dir: /} with no recursive flag, got %v`, byDir["/"])
+	}
+	if certs := byDir["/etc/ssl/certs/"]; certs == nil || certs["recursive"] != true {
+		t.Fatalf("control: /etc/ssl/certs/ must stay recursive, got %v", certs)
+	}
+}

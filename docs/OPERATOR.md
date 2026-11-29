@@ -1040,6 +1040,9 @@ deduplicated and sorted — and it never contains a deny:
 
 An AgentPolicy `files` entry ending in "/" grants that directory recursively
 (KubeArmor matchDirectories); any other entry is an exact path (D113).
+A bare `/` is the exception: it grants the root directory itself, never the
+whole filesystem (I287). A learn record whose target is `/` (an agent that
+listed the root directory) stays one `/` entry and covers nothing below it.
 
 The candidate has no `auditOnly`: it is meant to enforce once reviewed. A
 header comment on the candidate lists the platform minimum the operator adds

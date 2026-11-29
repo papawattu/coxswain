@@ -119,6 +119,7 @@ spec:
                   files is the paths the agent may access (e.g. "/workspace"). The agent's
                   own workspace is always accessible; a path here grants access elsewhere.
                   An entry ending in "/" grants that directory recursively (KubeArmor matchDirectories); any other entry is an exact path (D113).
+                  A bare "/" is the root directory only, never recursive (I287).
                 items:
                   maxLength: 512
                   type: string
@@ -127,7 +128,7 @@ spec:
                 x-kubernetes-validations:
                 - message: files entries must be absolute canonical paths (no spaces,
                     //, . or .. segments); a trailing / means the directory, recursively
-                    (D113)
+                    (D113), except a bare / which is the root directory only (I287)
                   rule: self.all(e, e.startsWith('/') && !e.contains(' ') && !e.contains('//')
                     && !e.contains('/./') && !e.contains('/../') && !e.endsWith('/.')
                     && !e.endsWith('/..'))

@@ -67,7 +67,8 @@ func TestStandardAgentExitCodesMapToThePhaseOutcome(t *testing.T) {
 		t.Run(strconv.Itoa(tc.code), func(t *testing.T) {
 			rec, home, ws := t.TempDir(), t.TempDir(), t.TempDir()
 			spec := standardAgentSpec(t)
-			cli := fakeCLI(t, `echo "the answer is 391"; echo '{"ev":"settled"}' >&2; echo "runtime says `+tc.what+`" >&2; exit `+strconv.Itoa(tc.code))
+			cli := fakeCLI(t, `echo "the answer is 391"; echo '{"ev":"settled"}' >&2; `+
+				`echo "runtime says `+tc.what+`" >&2; exit `+strconv.Itoa(tc.code))
 			spec.Command = append([]string{cli}, spec.Command[1:]...)
 			spec.Env = map[string]string{"FAKE_REC": rec}
 			eng := CLIEngine{Spec: spec, Getenv: func(k string) string { return map[string]string{"HOME": home}[k] }}
@@ -79,14 +80,17 @@ func TestStandardAgentExitCodesMapToThePhaseOutcome(t *testing.T) {
 			}
 			if tc.code == 0 {
 				plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
-				if res.Status != statusSuccess || claim["status"] != statusSuccess || err != nil || string(plan) != "the answer is 391" {
-					t.Fatalf("exit 0: status %q claim %v PLAN.md %q (%v); want success with the stdout answer", res.Status, claim, plan, err)
+				if res.Status != statusSuccess || claim["status"] != statusSuccess || err != nil ||
+					string(plan) != "the answer is 391" {
+					t.Fatalf("exit 0: status %q claim %v PLAN.md %q (%v); want success with the stdout answer",
+						res.Status, claim, plan, err)
 				}
 				return
 			}
 			want := "EngineFailed: standard-agent exit " + strconv.Itoa(tc.code) + ": runtime says " + tc.what
 			if res.Status != statusBlocked || claim["status"] != statusBlocked || res.VerificationNotes != want {
-				t.Fatalf("exit %d: status %q claim %v reason %q; want blocked %q", tc.code, res.Status, claim, res.VerificationNotes, want)
+				t.Fatalf("exit %d: status %q claim %v reason %q; want blocked %q",
+					tc.code, res.Status, claim, res.VerificationNotes, want)
 			}
 			if _, err := os.Stat(filepath.Join(ws, resultDirName, planFileName)); err == nil {
 				t.Fatalf("exit %d: a failed run must not write PLAN.md", tc.code)

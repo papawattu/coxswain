@@ -34,6 +34,11 @@ type streamKeyType int
 
 const streamKey streamKeyType = iota
 
+// agentPathKey is the context key for the path the agent requested (before
+// the reverse proxy joins it onto the upstream's base path); the audit line
+// reports it.
+const agentPathKey streamKeyType = 1
+
 // Config configures a metering proxy.
 type Config struct {
 	// Upstream is the parsed MODEL_ENDPOINT URL (the origin of the proxy's own
@@ -171,6 +176,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if isStreaming(newBody) {
 		r = r.WithContext(context.WithValue(r.Context(), streamKey, true))
 	}
+	r = r.WithContext(context.WithValue(r.Context(), agentPathKey, r.URL.Path))
 	// The agent holds no credential (ADR-0006), so any key it sends is a
 	// dummy its CLI needed to start (docs/AGENT-HARNESSES.md). Drop every
 	// auth header it sent: only the proxy's credential reaches the upstream,
@@ -279,7 +285,9 @@ func (m *meteringRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 // audit writes one JSON line per metered request (observability only — not
-// the gate's input). The line never carries the credential.
+// the gate's input). The line never carries the credential. "path" is the
+// request path the agent sent (no query string), so a reader can tell a
+// completion call from, e.g., a model listing that has no usage object.
 func (m *meteringRoundTripper) audit(req *http.Request, resp *http.Response, body []byte) {
 	var prompt, completion int64
 	if isSSE(req) {
@@ -296,11 +304,21 @@ func (m *meteringRoundTripper) audit(req *http.Request, resp *http.Response, bod
 		"model":            m.cfg.Model,
 		"promptTokens":     prompt,
 		"completionTokens": completion,
+		"path":             agentPath(req),
 		"status":           resp.StatusCode,
 		"usagePresent":     prompt > 0 || completion > 0,
 	}
 	enc, _ := json.Marshal(line)
 	_, _ = m.cfg.Audit.Write(append(enc, '\n'))
+}
+
+// agentPath is the path the agent requested: the serve marker, or the
+// outgoing request's path when the round-tripper runs without serve.
+func agentPath(req *http.Request) string {
+	if p, ok := req.Context().Value(agentPathKey).(string); ok {
+		return p
+	}
+	return req.URL.Path
 }
 
 // isSSE reports whether the request asked for a streaming response (the

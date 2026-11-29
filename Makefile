@@ -251,7 +251,7 @@ egress-proxy-build: ## Build the egress proxy image (coxswain-egress-proxy:stand
 
 # Agent adapter images (docs/PLAN-AGENT-ADAPTERS.md, docs/AGENT-HARNESSES.md):
 # one template (agents/Dockerfile), one target per agent.
-AGENTS ?= pi opencode codex claude-code hermes
+AGENTS ?= pi opencode codex claude-code hermes standard-agent
 AGENT_IMAGE_PREFIX ?= local/coxswain/agent-
 AGENT_TAG ?= dev
 
@@ -261,6 +261,10 @@ agent-images: ## Build the agent adapter images ($(AGENT_IMAGE_PREFIX)<agent>:$(
 	  echo "== $$a"; \
 	  $(CONTAINER_TOOL) build -f agents/Dockerfile --target $$a -t $(AGENT_IMAGE_PREFIX)$$a:$(AGENT_TAG) . || exit 1; \
 	done
+
+.PHONY: agent-runtime
+agent-runtime: ## SA2: build only the standard-agent harness image (the runtime + its baked agent package).
+	$(MAKE) agent-images AGENTS=standard-agent
 
 .PHONY: agent-images-test
 agent-images-test: ## T2: each agent image works and is self-contained (Docker; needs a model endpoint).

@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@standardagents/spec": "0.45.13",
+    "isolated-vm": "7.0.2",
     "zod": "4.6.7"
   },
   "devDependencies": {

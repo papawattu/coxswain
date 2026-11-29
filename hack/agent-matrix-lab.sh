@@ -340,11 +340,12 @@ PY
 # from kind-ref (11-29, .samples/s10b/s10b-d-learn) with its "/etc/" entry
 # replaced by single /etc files, so /etc/hostname is not allowed. A file the
 # agent needs that is not here is blocked; the verdict lists those Blocks.
-ROOT_FILES='/ /dev/null /dev/tty /dev/urandom
+# AGENT_MATRIX_ROOT_FILES replaces it (space-separated).
+ROOT_FILES=${AGENT_MATRIX_ROOT_FILES:-'/ /dev/null /dev/tty /dev/urandom
 /etc/passwd /etc/group /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/host.conf /etc/gai.conf
 /etc/ld.so.cache /etc/localtime /etc/os-release /etc/gitconfig /etc/mime.types /etc/ssl/ /etc/ca-certificates/
 /memory/ /scratch/ /sys/kernel/mm/transparent_hugepage/hpage_pmd_size /tmp/ /usr/lib/ /usr/share/
-/usr/local/go/ /usr/local/lib/node_modules/ /workspace /workspace/ /workspace-creds/'
+/usr/local/go/ /usr/local/lib/node_modules/ /workspace /workspace/ /workspace-creds/'}
 
 # root_policy <pi sample policy> <namespace>: the ROOT AgentPolicy
 # (agent-matrix-root): the sample's exec list and ROOT_FILES.
@@ -404,6 +405,12 @@ desc = "%s phase=%s sandbox alerts=%d blocks=%d; ls / listing=%s; Block on / x%d
     name, phase, alerts, len(blocks), "yes" if ls else "no", len(root_blocks), len(host_blocks), ", ".join(others) or "none")
 if not alerts:
     print("NOT PROVEN " + desc + " | no KubeArmor alert for the sandbox pod was captured"); sys.exit()
+# The commands never ran if the shell that runs them was blocked (kind-ref
+# 11-29: an Exec Block on "/bin/bash -c ls -la /" under a files list that
+# held no /bin/ or /usr/bin/ entry); that proves nothing about "/".
+shell = sorted(set(r for o, r in blocks if o == "Process" and ("ls -la /" in r or "cat /etc/hostname" in r)))
+if shell and not (ls or root_blocks or host_blocks):
+    print("NOT PROVEN " + desc + " | the commands' shell was blocked: " + ", ".join(shell)); sys.exit()
 bad = []
 if root_blocks or denied_ls: bad.append("an access to / was denied")
 if not host_blocks: bad.append("no Block on /etc/hostname")

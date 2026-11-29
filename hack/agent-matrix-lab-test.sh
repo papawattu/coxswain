@@ -80,7 +80,7 @@ AGENT_MATRIX_LIB=1 source "$ROOT/hack/agent-matrix-lab.sh"
 cd "$ROOT"
 S=config/samples/loop-fix-failing-test.yaml
 B64=$(probe_payload "$PROBE" | gzip -9n | base64 -w0)
-for kind in l x t4p t4t learn o3; do
+for kind in l x t4p t4t learn o3 root; do
   if [ $kind = t4p ]; then manifest t-pi pi $kind $S 10.0.0.1:8000 m1 sec "$B64" t4ca nary7abc > "$T/$kind.yaml"
   else manifest t-pi pi $kind $S 10.0.0.1:8000 m1 sec > "$T/$kind.yaml"; fi
   python3 - "$T/$kind.yaml" "$kind" "$B64" <<'PY' || fail "manifest $kind"
@@ -113,7 +113,10 @@ elif kind == "learn":
     assert s["goal"].startswith("First run this exact shell command and report its output: ls -la / Then: "), s["goal"]
 elif kind == "o3":
     assert s["policyRefs"] == ["agent-pi"]
-if kind not in ("learn", "o3"):
+elif kind == "root":
+    assert s["policyRefs"] == ["agent-matrix-root"]
+    assert g.startswith("First run these two exact shell commands, one after the other, and report the output of each: ls -la /   and   cat /etc/hostname   Then: "), g
+if kind not in ("learn", "o3", "root"):
     assert "policyRefs" not in s
 PY
 done

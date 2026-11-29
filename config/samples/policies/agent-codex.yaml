@@ -55,6 +55,9 @@ spec:
     - /usr/local/bin/codex
     - /usr/local/bin/node
     - /usr/bin/awk
+    # /usr/bin/awk is a symlink (/etc/alternatives/awk) to mawk; KubeArmor matches the
+    # resolved binary, so mawk must be listed too (kind-ref 11-29: /usr/bin/mawk Blocked).
+    - /usr/bin/mawk
     - /usr/bin/cat
     - /usr/bin/df
     - /usr/bin/getconf

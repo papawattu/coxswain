@@ -59,8 +59,7 @@ test('Runtime §4.3: the snapshot is taken at assembly; a message queued during 
 test('Runtime §4 / Messages §4: perspective: own turns are assistant, the other side is user, its tool calls are hidden', async () => {
   const pkg = await pkgWith({
     agent: { sideA: { prompt: 'p' }, sideB: { prompt: 'q' }, maxSessionTurns: 2 },
-    // includePastTools: true, so ONLY the perspective rule can hide side A's tool traffic
-    prompts: { q: { name: 'q', toolDescription: 'q', model: 'm', prompt: 'You are q.', tools: [], includeChat: true, includePastTools: true } },
+    prompts: { q: { name: 'q', toolDescription: 'q', model: 'm', prompt: 'You are q.', tools: [] } },
   });
   const fm = await fakeModel([reply(null, [['multiply', { a: 2, b: 3 }]]), reply('A says 6'), reply('B replies')]);
   await run(pkg, fm, newThreadDir(), 'start');
@@ -70,31 +69,21 @@ test('Runtime §4 / Messages §4: perspective: own turns are assistant, the othe
   assert.deepEqual(roles(fm.requests[2]), ['system:You are q.', 'assistant:start', 'user:A says 6']);
 });
 
-test('Prompts §1.2 includeChat=false (coxswain interpretation): earlier turns are excluded; the current turn is kept', async () => {
+test('Runtime §4: a side prompt sees every eligible persisted message across turns (includeChat unset)', async () => {
   const dir = newThreadDir();
-  const fm = await fakeModel([reply('first answer'), reply(null, [['multiply', { a: 1, b: 2 }]]), reply('second answer')]);
-  const pkg = await pkgWith();
+  const fm = await fakeModel([reply(null, [['multiply', { a: 1, b: 2 }]]), reply('first answer'), reply('second answer')]);
+  const pkg = await pkgWith(); // prompt p sets neither includeChat nor includePastTools
   await run(pkg, fm, dir, 'first question');
   await run(pkg, fm, dir, 'second question');
   await fm.close();
-  assert.deepEqual(roles(fm.requests[1]), ['system:You are p.', 'user:second question']);
-  assert.deepEqual(roles(fm.requests[2]).slice(1), ['user:second question', 'assistant:null', 'tool:2']);
+  // turn 2's request carries turn 1's question, its own tool traffic and its answer
+  assert.deepEqual(roles(fm.requests[2]), ['system:You are p.', 'user:first question', 'assistant:null', 'tool:2', 'assistant:first answer', 'user:second question']);
 });
 
-test('Prompts §1.2 includeChat=true: earlier turns are included; includePastTools=false still hides their tool traffic', async () => {
+test('Runtime §4 (#557 P2): includeChat/includePastTools false do not filter a side prompt; they are sub-prompt controls (SA5 seam)', async () => {
   const dir = newThreadDir();
   const fm = await fakeModel([reply(null, [['multiply', { a: 1, b: 2 }]]), reply('first answer'), reply('second answer')]);
-  const pkg = await pkgWith({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], includeChat: true } } });
-  await run(pkg, fm, dir, 'first question');
-  await run(pkg, fm, dir, 'second question');
-  await fm.close();
-  assert.deepEqual(roles(fm.requests[2]), ['system:You are p.', 'user:first question', 'assistant:first answer', 'user:second question']);
-});
-
-test('Prompts §1.2 includePastTools=true: tool traffic of earlier turns is included', async () => {
-  const dir = newThreadDir();
-  const fm = await fakeModel([reply(null, [['multiply', { a: 1, b: 2 }]]), reply('first answer'), reply('second answer')]);
-  const pkg = await pkgWith({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], includeChat: true, includePastTools: true } } });
+  const pkg = await pkgWith({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], includeChat: false, includePastTools: false } } });
   await run(pkg, fm, dir, 'first question');
   await run(pkg, fm, dir, 'second question');
   await fm.close();
@@ -134,6 +123,6 @@ test('Execution State §2.2: what filter_messages returns stays in the request; 
 });
 
 test('Runtime §4.5: stored system messages are not sent (the rendered prompt replaces them)', () => {
-  const out = toProviderMessages([{ id: '1', role: 'system', content: 'old', created_at: 1, metadata: { side: 'a' } }, { id: '2', role: 'user', content: 'hi', created_at: 2, metadata: { side: 'b' } }], { side: 'a', turnStart: 0, includeChat: false, includePastTools: false });
+  const out = toProviderMessages([{ id: '1', role: 'system', content: 'old', created_at: 1, metadata: { side: 'a' } }, { id: '2', role: 'user', content: 'hi', created_at: 2, metadata: { side: 'b' } }], { side: 'a' });
   assert.deepEqual(out, [{ role: 'user', content: 'hi' }]);
 });

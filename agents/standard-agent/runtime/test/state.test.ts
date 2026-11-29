@@ -11,7 +11,7 @@ import { setStatus } from '../src/run.ts';
 
 test('Runtime §1: a later run resumes the thread: same id, history kept, counters carried', async () => {
   const dir = newThreadDir();
-  const pkg = await pkgWith({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'p', tools: [], includeChat: true } } });
+  const pkg = await pkgWith({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'p', tools: [] } } });
   const fm = await fakeModel([reply('one'), reply('two')]);
   await run(pkg, fm, dir, 'first');
   const id = onDisk(dir, 'thread.json').threadId;
@@ -209,7 +209,7 @@ test('Execution State §4.3: a flow that cannot run (a handler side, SA6) still 
 test('Execution State §4.3: setStatus with the same state and reason keeps since and does not rewrite the thread', () => {
   const dir = newThreadDir();
   const store = new ThreadStore(dir);
-  const t = { threadId: 't', agentId: 'a', createdAt: 1, status: { state: 'idle' as const, since: 5, reason: 'stop_on_response' }, counters: { stepCount: 0, sideAStepCount: 0, sideBStepCount: 0, sessionTurns: 0 }, nextSide: 'a' as const, turnStart: 0 };
+  const t = { threadId: 't', agentId: 'a', createdAt: 1, status: { state: 'idle' as const, since: 5, reason: 'stop_on_response' }, counters: { stepCount: 0, sideAStepCount: 0, sideBStepCount: 0, sessionTurns: 0 }, nextSide: 'a' as const };
   setStatus(store, t, 'idle', 'stop_on_response');
   assert.equal(t.status.since, 5);
   assert.equal(onDisk(dir, 'thread.json'), undefined);

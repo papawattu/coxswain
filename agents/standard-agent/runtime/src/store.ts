@@ -24,8 +24,6 @@ export interface ThreadRecord {
   counters: { stepCount: number; sideAStepCount: number; sideBStepCount: number; sessionTurns: number };
   /** The side whose turn is next ('a' or 'b'). */
   nextSide: 'a' | 'b';
-  /** Index into messages.json where the current side turn began (context assembly, see context.ts). */
-  turnStart: number;
 }
 
 export type QueueItem =

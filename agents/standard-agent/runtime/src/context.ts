@@ -63,31 +63,29 @@ export function sideOf(m: Message): 'a' | 'b' {
 export interface TransformOptions {
   /** The side whose context is being assembled. */
   side: 'a' | 'b';
-  /** Index of the first message of the current side turn. */
-  turnStart: number;
-  /** Prompts §1.2 includeChat: include chat messages from before this turn. */
-  includeChat: boolean;
-  /** Prompts §1.2 includePastTools: include tool calls/results from before this turn. */
-  includePastTools: boolean;
 }
 
 /**
+ * SA5 seam: Prompts §1.2 includeChat / includePastTools. They shape the
+ * context of a prompt run as a SUB-PROMPT (whose context is the caller's
+ * history; Prompts §3.3), which is SA5. A prompt that backs an agent side is
+ * not filtered by them: Runtime §4 makes every persisted message eligible
+ * (#557 review P2). SA5 applies them here when it adds sub-prompt calls.
+ */
+export const subPromptHistorySeam = {
+  apply: (history: ProviderMessage[], _flags: { includeChat?: boolean; includePastTools?: boolean }): ProviderMessage[] => history,
+};
+
+/**
  * Step 5: persisted messages to provider messages, from `side`'s perspective
- * (Runtime §4): the side's own turns are `assistant`, the opposite side's
- * turns are `user`, and the opposite side's tool calls are not visible.
- *
- * Coxswain interpretation of includeChat/includePastTools (both default
- * false): messages of the CURRENT side turn are always included (the inbound
- * message and this turn's steps), so a multi-step tool loop sees its own
- * results; the flags decide whether messages from EARLIER turns are included.
+ * (Runtime §4). Every eligible persisted message is included (the snapshot of
+ * step 3): the side's own turns are `assistant`, the opposite side's turns are
+ * `user`, and the opposite side's tool calls and results are not visible.
  */
 export function toProviderMessages(snap: readonly Message[], o: TransformOptions): ProviderMessage[] {
   const out: ProviderMessage[] = [];
-  snap.forEach((m, i) => {
-    const current = i >= o.turnStart;
+  snap.forEach((m) => {
     const own = sideOf(m) === o.side;
-    const isTool = m.role === 'tool' || !!m.tool_calls;
-    if (!current && !(isTool ? o.includePastTools : o.includeChat)) return;
     if (m.role === 'system') return; // the rendered system prompt replaces stored system messages
     if (m.role === 'tool') {
       if (!own) return;

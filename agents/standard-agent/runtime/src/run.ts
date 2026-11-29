@@ -107,7 +107,6 @@ export async function runThread(o: RunOptions): Promise<RunResult> {
       status: { state: 'idle', since: 0, reason: null },
       counters: { stepCount: 0, sideAStepCount: 0, sideBStepCount: 0, sessionTurns: 0 },
       nextSide: 'a',
-      turnStart: 0,
     };
     store.writeThread(thread);
     const t: ThreadRecord = thread;
@@ -211,7 +210,6 @@ class Flow {
       this.t.counters.sessionTurns++;
       this.t.nextSide = this.forced ?? other(side);
       this.forced = undefined;
-      this.t.turnStart = this.messages.length;
       this.store.writeThread(this.t);
       const maxTurns = this.agent.maxSessionTurns as number | undefined;
       if (maxTurns !== undefined && this.t.counters.sessionTurns >= maxTurns) return new Settle('idle', 'max_session_turns', turnEnd.answer);
@@ -248,7 +246,7 @@ class Flow {
       const system = await hookSeam.after_system_message({ role: 'system', content: await renderSystemPrompt(prompt as unknown as PromptLike, loadPrompt, env) }); // §4.1, §4.2
       const snap = await hookSeam.filter_messages(snapshot(this.messages)); // §4.3, §4.4
       const history = await hookSeam.prefilter_llm_history( // §4.5, §4.6
-        toProviderMessages(snap, { side, turnStart: this.t.turnStart, includeChat: prompt.includeChat === true, includePastTools: prompt.includePastTools === true }),
+        toProviderMessages(snap, { side }),
       );
 
       // 3. Call the selected model (§4.7 dispatch).

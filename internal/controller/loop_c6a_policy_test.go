@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -183,6 +184,37 @@ var _ = Describe("C6a effective AgentPolicy union", func() {
 		}
 		Expect(k8sClient.Create(ctx, ap3)).To(Succeed(),
 			"the CRD must accept a canonical path")
+	})
+})
+
+var _ = Describe("exec paths with @ (owner 11-29, #532 item 1)", func() {
+	It("accepts an npm-scoped (@) exec path at admission and still rejects the other non-canonical forms", func() {
+		ns := "exec-at-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+		const codex = "/usr/lib/node_modules/@openai/codex/bin/codex.js"
+
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.AgentPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "at", Namespace: ns},
+			Spec:       coxv1alpha1.AgentPolicySpec{Exec: []string{codex, runnerShellPath}},
+		})).To(Succeed(), "the AgentPolicy CRD must accept %s", codex)
+		capol := &coxv1alpha1.ClusterAgentPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "exec-at-" + nowSuffix()},
+			Spec:       coxv1alpha1.AgentPolicySpec{Exec: []string{codex, runnerShellPath}},
+		}
+		Expect(k8sClient.Create(ctx, capol)).To(Succeed(), "the ClusterAgentPolicy CRD must accept %s", codex)
+		defer func() { _ = k8sClient.Delete(ctx, capol) }()
+
+		for i, bad := range []string{"/a/../b", "/workspace/x", "/a@/../b"} {
+			Expect(k8sClient.Create(ctx, &coxv1alpha1.AgentPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("bad-%d", i), Namespace: ns},
+				Spec:       coxv1alpha1.AgentPolicySpec{Exec: []string{bad}},
+			})).ToNot(Succeed(), "the AgentPolicy CRD must still reject %s", bad)
+			Expect(k8sClient.Create(ctx, &coxv1alpha1.ClusterAgentPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("exec-at-bad-%d-%s", i, nowSuffix())},
+				Spec:       coxv1alpha1.AgentPolicySpec{Exec: []string{bad}},
+			})).ToNot(Succeed(), "the ClusterAgentPolicy CRD must still reject %s", bad)
+		}
 	})
 })
 

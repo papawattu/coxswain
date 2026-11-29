@@ -257,7 +257,7 @@ For a PASS, the Loop's KubeArmorPolicy must be `Block` with a process allow equa
 
 **What an exec allowlist cannot allow** (`spec.exec`):
 - Anything under `/workspace`, `/scratch` or `/tmp`. The agent's own `go test` runs its test binary from `/workspace/.coxswain/gotmp`, so under a policy that binary is denied; the verify Job runs the checks.
-- A path with `@`. The CRD's rule (`^(/[A-Za-z0-9._+-]+)+$`) rejects it, and npm scoped packages use `@` (Codex's native binary, Claude Code's `claude.exe`). Claude Code still Succeeded under its policy without `claude.exe` listed. Whether `@` is why Codex was denied is not shown.
+- A path with `@` was rejected by the CRD's exec rule until the owner's 11-29 decision. The rule is now `^(/[A-Za-z0-9._+@-]+)+$`, so npm scoped packages' binaries can be listed: Codex's `codex.js` and native binary, Claude Code's `claude.exe`. Codex needs its `@` paths listed under O3 (#532, kind-ref 11-29).
 
 **Found while running it** (reported in the PR, not fixed here):
 - **After the lab VM rebooted,** KubeArmor's `snitch` labelled the tainted control-plane node `kubearmor.io/enforcer=bpf`, where KubeArmor's DaemonSet cannot run. The operator's D30 check needs an agent on every labelled node, so it held every Loop with `NodeNotEnforcing`.

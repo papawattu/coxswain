@@ -69,6 +69,22 @@ func TestSuggestFromRecordsExecIsFirstField(t *testing.T) {
 	}
 }
 
+// Owner 11-29: a process record under an npm scope ("@") is suggested as an
+// exec allow, not rejected (the CRD accepts it).
+func TestSuggestFromRecordsKeepsAtPath(t *testing.T) {
+	const codex = "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"
+	recs := []alerts.Record{
+		{Loop: "l1", Namespace: "ns", Source: alerts.SourceKubeArmor, Action: "Audit", Target: codex + " exec", Verdict: "allowed", Detail: "operation=Process, pod=l1-sandbox"},
+	}
+	s := SuggestFromRecords(recs, "l1", "ns")
+	if !slices.Contains(s.Exec, codex) {
+		t.Errorf("exec = %v, want it to contain %s", s.Exec, codex)
+	}
+	if slices.Contains(s.ExecRejected, codex) {
+		t.Errorf("ExecRejected = %v, must not contain %s", s.ExecRejected, codex)
+	}
+}
+
 // D112: a whitespace-only process target has no fields; it is skipped
 // instead of panicking on an out-of-range index.
 func TestSuggestFromRecordsBlankProcessTarget(t *testing.T) {
@@ -359,6 +375,13 @@ func TestExecAllowable(t *testing.T) {
 		{"relative", false},
 		{"/a b", false},
 		{"/a//b", false},
+		// Owner 11-29 (#532 item 1): npm scoped packages put binaries under
+		// "@" (Codex's codex.js and native binary); "@" is allowed, and
+		// every other clause still holds.
+		{"/usr/local/lib/node_modules/@openai/codex/bin/codex.js", true},
+		{"/usr/lib/node_modules/@openai/codex/bin/codex.js", true},
+		{"/a@/../b", false},
+		{"/workspace/@x", false},
 	}
 	for _, tc := range cases {
 		if got := execAllowable(tc.path); got != tc.want {

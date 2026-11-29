@@ -120,7 +120,7 @@ spec:
                 x-kubernetes-validations:
                 - message: exec entries must be canonical absolute paths (no ., ..,
                     //, trailing /) at or outside the writable mounts
-                  rule: self.all(e, e.matches('^(/[A-Za-z0-9._+-]+)+$') && !e.contains('/./')
+                  rule: self.all(e, e.matches('^(/[A-Za-z0-9._+@-]+)+$') && !e.contains('/./')
                     && !e.contains('/../') && !e.endsWith('/.') && !e.endsWith('/..')
                     && !e.startsWith('/workspace/') && e != '/workspace' && !e.startsWith('/scratch/')
                     && e != '/scratch' && !e.startsWith('/tmp/') && e != '/tmp')

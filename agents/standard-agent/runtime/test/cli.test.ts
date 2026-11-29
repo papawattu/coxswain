@@ -39,6 +39,17 @@ function start(args: string[], env: Record<string, string> = {}): { child: Child
   return { child, done };
 }
 const cli = (args: string[], env?: Record<string, string>) => start(args, env).done;
+/** The engine gives SIGTERM a 5 s grace before SIGKILL; a child not out in 6 s is a FAIL, not a test timeout. */
+const EXIT_DEADLINE_MS = 6000;
+async function exitWithin(done: Promise<Ran>, what: string, ms = EXIT_DEADLINE_MS): Promise<Ran> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new assert.AssertionError({ message: `${what}: the runtime did not exit within ${ms} ms` })), ms); });
+  try {
+    return await Promise.race([done, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const events = (stderr: string) => stderr.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
 const requestSeen = () => new Promise<void>((r) => { fm.onRequest = () => { fm.onRequest = undefined; r(); }; });
 
@@ -106,7 +117,7 @@ test('CLI: SIGTERM to the process group aborts the model call, settles idle/abor
   await seen;
   const t0 = Date.now();
   process.kill(-child.pid!, 'SIGTERM'); // as the CLIEngine does: syscall.Kill(-pid, SIGTERM)
-  const r = await done;
+  const r = await exitWithin(done, 'after SIGTERM');
   assert.equal(r.code, EXIT.terminated, r.stderr);
   assert.ok(Date.now() - t0 < 5000, 'not within the CLIEngine 5 s grace');
   assert.deepEqual([onDisk(dir, 'thread.json').status.state, onDisk(dir, 'thread.json').status.reason], ['idle', 'aborted']);
@@ -123,7 +134,7 @@ test('CLI / Runtime §11: a second runtime on a busy thread exits 3', async () =
   assert.equal(second.code, EXIT.busy);
   assert.ok(events(second.stderr).some((e) => e.ev === 'thread_busy'));
   process.kill(-first.child.pid!, 'SIGTERM');
-  assert.equal((await first.done).code, EXIT.terminated);
+  assert.equal((await exitWithin(first.done, 'the first runtime after SIGTERM')).code, EXIT.terminated);
 });
 
 test('CLI / Execution State §4.3: after SIGKILL (no clean exit) the next run settles execution_lost and recovers', async () => {
@@ -133,7 +144,7 @@ test('CLI / Execution State §4.3: after SIGKILL (no clean exit) the next run se
   const killed = start([bundle, dir, 'before the crash']);
   await seen;
   process.kill(-killed.child.pid!, 'SIGKILL');
-  assert.equal((await killed.done).signal, 'SIGKILL');
+  assert.equal((await exitWithin(killed.done, 'after SIGKILL')).signal, 'SIGKILL');
   // the crash left the thread running with a lock whose holder is gone, and the input persisted
   assert.equal(onDisk(dir, 'thread.json').status.state, 'running');
   assert.equal(existsSync(join(dir, 'lock')), true);

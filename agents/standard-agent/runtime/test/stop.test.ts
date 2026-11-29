@@ -96,7 +96,8 @@ test('Agents §4.4: maxSessionTurns caps the session (max_session_turns) for two
 
 test('Runtime §6: the runtime hard cap stops a flow (max_total_steps)', async () => {
   const pkg = await pkgWith({ agent: { sideA: { prompt: 'p', stopOnResponse: false } } });
-  const fm = await fakeModel(Array.from({ length: 10 }, (_, i) => reply(`r${i}`)));
+  // 6 replies then a 500: without the cap the run ends in step_error, not an endless loop
+  const fm = await fakeModel([...Array.from({ length: 6 }, (_, i) => reply(`r${i}`)), { status: 500 }]);
   const r = await run(pkg, fm, newThreadDir(), 'go', { maxTotalSteps: 4 });
   await fm.close();
   assert.deepEqual([r.status.reason, fm.requests.length], ['max_total_steps', 4]);

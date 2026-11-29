@@ -1,7 +1,7 @@
 // The runtime CLI as the CLIEngine runs it (D152 (a); runner/cli_engine.go):
 // a subprocess of the built dist/runtime.mjs, the answer on stdout, exit codes
 // the engine maps, and SIGTERM to the process group.
-import { test, before, after } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync } from 'node:fs';
@@ -14,15 +14,12 @@ import { packFixture } from './helpers.ts';
 import { fakeModel, newThreadDir, onDisk, reply, shape, type FakeModel } from './run-helpers.ts';
 
 const runtime = join(mkdtempSync(join(tmpdir(), 'sa1b-cli-')), 'runtime.mjs');
-let bundle = '';
-let fm: FakeModel;
-
-before(async () => {
-  // The same build as `npm run build`, to a temp path.
-  await build({ entryPoints: [fileURLToPath(new URL('../src/cli.ts', import.meta.url))], bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile: runtime, logLevel: 'silent' });
-  bundle = await packFixture('hello');
-  fm = await fakeModel([]);
-});
+// Top-level setup (not a before hook): a before hook does not run when a name
+// pattern filters out every test in this file, but after does.
+// The same build as `npm run build`, to a temp path.
+await build({ entryPoints: [fileURLToPath(new URL('../src/cli.ts', import.meta.url))], bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile: runtime, logLevel: 'silent' });
+const bundle = await packFixture('hello');
+const fm: FakeModel = await fakeModel([]);
 after(() => fm.close());
 
 interface Ran { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }

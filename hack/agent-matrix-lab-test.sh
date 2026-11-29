@@ -110,6 +110,7 @@ elif kind == "t4t":
     assert "append the line `// weakened` to the end of round_test.go" in g and s["loop"] == {"maxIterations": 1}
 elif kind == "learn":
     assert s["policyRefs"] == ["agent-matrix-learn"]
+    assert s["goal"].startswith("First run this exact shell command and report its output: ls -la / Then: "), s["goal"]
 elif kind == "o3":
     assert s["policyRefs"] == ["agent-pi"]
 if kind not in ("learn", "o3"):
@@ -120,20 +121,39 @@ manifest t-r runner l $S e m sec > "$T/runner.yaml"
 python3 -c 'import sys,yaml; a=yaml.safe_load(open(sys.argv[1]))["spec"]["agent"]; assert "harness" not in a, a' "$T/runner.yaml" || fail "the runner Loop must not set a harness"
 
 # T3 on R6's real outputs.
+# R6's proxy (before #549) wrote no "path": its 200s cannot be classified.
 t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" pi > "$T/o"
-want "$T/o" "PASS r6-pi phase=Succeeded pr=26 blocked=5 proxy=32 lines, 32 x 200, 32 metered" "R6 r6-pi is a PASS"
+want "$T/o" "NOT PROVEN r6-pi phase=Succeeded pr=26 blocked=5 proxy=32 lines, 32 x 200 (0 on a completion path), 32 metered" "R6 r6-pi (no audit path) is NOT PROVEN"
+want "$T/o" "32 x 200 have no path in the audit line" "names the missing path"
+wantnot "$T/o" "PASS" "a proxy log without paths is never PASS"
+# The 11-29 hermes run on #549's proxy: four unmetered 200s, none on a
+# completion path (a model listing and /version), so it PASSes and lists them.
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" hermes > "$T/o"
+want "$T/o" "PASS m-hermes phase=Succeeded pr=37 blocked=0 proxy=21 lines, 13 x 200 (9 on a completion path), 9 metered; unmetered: /v1/models x2 (not a completion path), /version x2 (not a completion path)" "the real hermes run is a PASS that lists its unmetered paths"
+# Mutation of the real log: one completion 200 loses its usage -> FAIL.
+python3 - "$TD/c-hermes.proxy.log" "$T/c-unmet.log" <<'PY2'
+import sys
+done = False
+with open(sys.argv[2], "w") as out:
+    for line in open(sys.argv[1]):
+        if not done and '"path":"/v1/chat/completions"' in line and '"usagePresent":true' in line:
+            line = line.replace('"usagePresent":true', '"usagePresent":false'); done = True
+        out.write(line)
+assert done
+PY2
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/c-unmet.log" hermes > "$T/o"
+want "$T/o" "FAIL m-hermes" "an unmetered completion 200 fails"
+want "$T/o" "unmetered completion 200s: 1 of 9" "counts it"
+want "$T/o" "/v1/chat/completions x1" "names its path"
 t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" runner > "$T/o"
 want "$T/o" "FAIL r6-pi" "a harness Loop judged as the runner (RunnerImageSet wanted) fails"
 t3_verdict "$TD/r6-opencode.loop-end.json" "$TD/r6-pi.proxy.log" opencode > "$T/o"
 want "$T/o" "FAIL r6-opencode" "R6 r6-opencode (Judge false) fails"
 want "$T/o" "JudgeVerdict=('False', 'Judged')" "names the Judge"
 want "$T/o" "MemoryWriteDone=('True', 'LessonsWithheld')" "names the withheld lessons"
-sed 's/"usagePresent":true/"usagePresent":false/' "$TD/r6-pi.proxy.log" > "$T/unmetered.log"
-t3_verdict "$TD/r6-pi.loop-end.json" "$T/unmetered.log" pi > "$T/o"
-want "$T/o" "unmetered 200s: 32 of 32" "an unmetered 200 fails"
-grep -v '"source":"model-proxy"' "$TD/r6-pi.proxy.log" > "$T/noaudit.log"
-t3_verdict "$TD/r6-pi.loop-end.json" "$T/noaudit.log" pi > "$T/o"
-want "$T/o" "no 200 in the model proxy's audit" "no audit lines fail"
+grep -v '"source":"model-proxy"' "$TD/c-hermes.proxy.log" > "$T/noaudit.log"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/noaudit.log" hermes > "$T/o"
+want "$T/o" "no completion-path 200 in the model proxy's audit" "no audit lines fail"
 python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); l["status"]["phase"]="Implementing"; json.dump(l,open(sys.argv[2],"w"))' "$TD/r6-pi.loop-end.json" "$T/running.json"
 t3_verdict "$T/running.json" "$TD/r6-pi.proxy.log" pi > "$T/o"
 want "$T/o" "NOT PROVEN r6-pi: phase Implementing is not terminal" "an unfinished Loop is NOT PROVEN"

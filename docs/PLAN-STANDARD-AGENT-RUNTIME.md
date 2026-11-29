@@ -104,6 +104,46 @@ From the spec v0.2.0 pages (`infrastructure/runtime`, `threads/*`,
   package image/volume).
 - The entire existing Loop/judge/policy/metering machinery is reused.
 
+## What the spec read showed (11-29, before slicing)
+
+Read from the v0.2.0 pages (`infrastructure/runtime`, `distribution/packaging`, `specification/*`, `runtimes`):
+
+- **The agent's own code runs in the runtime.** A package's tools, hooks, handlers and providers are TypeScript functions the runtime calls. `runCode` is a separate, stricter evaluator for model-written code. The spec FAQ says a runtime "can be written in any language, as long as it can execute TypeScript". That is why D150 moved the runtime to TypeScript on Node.
+- **No official conformance suite and no reference runtime.** The only listed runtime is the spec authors' own, on Cloudflare Workers. Q9's suite is built from the spec's own checklists: Runtime §16, Runtime §14.9 (code execution, 12 items) and Messages §7 (seven scenarios). A runtimes-page listing does not certify conformance.
+- **Packaging:** an npm package with a `standardagent` field in `package.json` and named registries (`agents`, `prompts`, `tools`, `models`, `hooks`, `handlers`, optional `effects` and `threadEndpoints`, plus `__meta`). Each entry is a `() => Promise<Definition>` loader.
+- **Models:** the spec mandates no wire API. A provider translates. Coxswain needs one provider, for OpenAI chat completions to `COX_MODEL_BASE_URL` (the model proxy).
+- **Unclear in v0.2.0:**
+  - Whether `@standardagents/spec` (the types, and `define*`) is a published npm package. npm returned 403 to the read, and some pages import from `@standardagents/builder`.
+  - `subagent_message`'s argument names.
+  - The order between `before_store_tool_result` and `after_tool_call_*`.
+
+  SA0 settles the first; the others are recorded as interpretations in the conformance suite.
+
+## Owner decisions (build phase)
+
+- **D150 (answered 11-29): TypeScript on Node 24**, with `runCode` in `isolated-vm`, instead of a Rust host embedding V8. Q3, Q11 and Q12 are updated to match.
+- **D151 (answered 11-29): build in phases.** Each phase ends with a working harness on kind and its own conformance specs, not one full-conformance drop.
+- **D152: how a Loop runs a Standard Agent.**
+  - **(a) Recommended:** the runtime is a CLI run by #529's `CLIEngine` (an `agents/standard-agent/engine.json`), so the runner keeps the plan, the commit, lessons and the claim, as with every other harness. Each agent package is baked into its own image (Q6), listed with `--agent-harness <name>=<image>`. `spec.agent.packageRef` is dropped, because the image digest already pins the package. Q13 changes to "a harness image per agent package".
+  - **(b)** Q13 as settled: `harness: standard-agent` plus a new `packageRef` field. This needs a new CRD field and a way to get the package into the image or a volume at run time.
+
+## Phases and slices
+
+Each slice is one PR with its specs, its mutations and, from SA2 on, kind evidence. A spec cites the spec section it proves.
+
+| Phase | Slice | What | Needs |
+|---|---|---|---|
+| 0 | **SA0 spike** (no merge) | Find out whether `@standardagents/spec` exists, and pin it or vendor the types. Write a hello package (one model, one prompt, one function tool) and bundle it with esbuild. Run a minimal Node loop against the lab vLLM through a local model proxy. Prove `isolated-vm` on the agent image: a fresh isolate per call, `memoryLimitBytes`, and `terminate()` timed against the 50 ms SHOULD. Record the findings here. | — |
+| 1 core | **SA1** runtime core | Package loading and discovery (`__meta`, qualified names), definition-time validation (Agents §8, Prompts §9, Models §6), the prompt-backed step cycle (Runtime §3) and context assembly without hooks (§4), sequential function tools with errors kept as results (§5), persistence before advancing on the thread volume, the durable FIFO queue (§9), stop conditions, one thread at a time (§11), and the OpenAI-chat provider. | SA0 |
+| 1 core | **SA2** the harness | `agents/standard-agent` image target (`make agent-runtime`), its engine spec (D152), T2 (self-contained, only the proxy reached), the learn-mode policy (Q12), and T3 on kind with the gocli goal. | SA1, D152 |
+| 2 hooks | **SA3** | All hook positions (Hooks §1.1), the §4 hook order, `injectMessage` hooks, `tool_call_started` and `tool_call_done` exactly once, non-fatal hook failures, and fail-closed required hooks. | SA2 |
+| 3 code | **SA4** | `runCode` (Runtime §14): link rules, marshaling, memory, terminate, TypeScript erasure, the 12-item checklist; and the per-thread KV store (`getValue`/`setValue`). | SA2 |
+| 4 subagents | **SA5** | Relationships, the registry, the three lifecycle tools, `maxInstances`, blocking, implicit and explicit completion, attachment copies, and `parentHooks`. | SA3 |
+| 5 rest | **SA6** | Handler-backed sides (exactly once, in order), effects, `decide()` with a decision provider through the model proxy, and the seven Messages §7 scenarios. | SA3 |
+| 6 optional | **SA7** | The Thread Client API (a SHOULD) and the runtimes-page listing (Q10). Separate owner decisions. | SA6 |
+
+SA3 and SA4 can run in parallel once SA2 is in.
+
 ## Deferred (separate owner decisions)
 
 - **The runtimes-page PR** to `standardagents/spec` (`src/data/runtimes.md`)

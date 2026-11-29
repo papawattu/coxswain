@@ -198,6 +198,18 @@ Spike code: branch `spike/sa0` (b863f12, reference only, no PR, never merged): `
 
 The spike's loop is 53 lines and the provider 48 (`wc -l`, branch `spike/sa0`). SA1 adds what the spike skipped: discovery and qualified names, definition-time validation (Agents §8, Prompts §9, Models §6, mostly `validateAgentDefinition` plus registry cross-checks), prompt interpolation, the durable FIFO queue, crash-safe persistence (write-then-rename), every stop condition (`stopOnResponse`, `stopTool`, `maxSteps`, `sessionStop`/`sessionFail`), one-thread-at-a-time, and the provider's error mapping. That is about 800–1,200 lines of TypeScript, plus a similar amount of tests. It is a large slice. **Suggested split:** SA1a (loading, discovery, validation, provider) and SA1b (step cycle, queue, persistence, stop conditions), each its own PR.
 
+## SA2 findings (11-29)
+
+Evidence is on the devbox under `.samples/sa2/` (not committed). The kind-ref runs used an integration candidate (SA2 plus #532's lab script) and restored the lab to main afterwards.
+
+- **The shell cannot be left out of the exec list (D46).** The SA2 bullet above says the exec set is the runner and `node`, with no shell. The standard-agent harness runs no shell: KubeArmor recorded no `sh` exec in learn mode (`lab-learn/`). But the controller rejects any agent exec list that omits `/bin/sh` (`ExecListMissingShell`, `missingShellInExecList` in `internal/controller/loop_consts.go`). So `config/samples/policies/agent-standard-agent.yaml` lists the shell. **Question for the owner:** should D46's check exempt a harness that runs no shell? It would need to know which harness that is.
+- **The policy has no files list.** An enforced files list would also need `/bin/`, `/usr/bin/`, `/usr/local/bin/` and `/opt/coxswain/`. The other agent samples have no files list either.
+- **Under the enforced sample, KubeArmor denied no exec** (`lab-o3/sandbox-blocks.txt`: 0 `Process` denials, and `node` ran).
+- **Two observations whose cause is not known:**
+  - KubeArmor logged the runner's `git` execs but never `/usr/local/bin/node`, in learn mode or enforced.
+  - `node` was denied 6 and 7 `Network` / `HOPOPT` operations. This happened both without an AgentPolicy (T3) and under the sample (O3), and the runtime's model calls all completed through the proxy.
+- **The hello package cannot do the gocli task, because it has no file tools.** Both Loops reached `Failed` / `Stalled` (3 verify failures with no diff). The runtime's exit 4 (`max_side_steps`, at the package's `maxSteps: 4`) blocked a phase as `EngineFailed: standard-agent exit 4`, as specced. A Loop that succeeds needs an agent package with file tools.
+
 ## Deferred (separate owner decisions)
 
 - **The runtimes-page PR** to `standardagents/spec` (`src/data/runtimes.md`)

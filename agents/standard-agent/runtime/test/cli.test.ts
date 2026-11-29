@@ -20,7 +20,11 @@ const runtime = join(mkdtempSync(join(tmpdir(), 'sa1b-cli-')), 'runtime.mjs');
 await build({ entryPoints: [fileURLToPath(new URL('../src/cli.ts', import.meta.url))], bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile: runtime, logLevel: 'silent' });
 const bundle = await packFixture('hello');
 const fm: FakeModel = await fakeModel([]);
-after(() => fm.close());
+// A child left running by a failed assertion would keep this file alive; kill its group after the tests.
+const children = new Set<ChildProcess>();
+after(() => {
+  for (const c of children) if (c.exitCode === null && c.signalCode === null) try { process.kill(-c.pid!, 'SIGKILL'); } catch { /* gone */ }
+});
 
 interface Ran { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
 function start(args: string[], env: Record<string, string> = {}): { child: ChildProcess; done: Promise<Ran> } {
@@ -30,6 +34,7 @@ function start(args: string[], env: Record<string, string> = {}): { child: Child
   let stderr = '';
   child.stdout!.on('data', (c) => (stdout += c));
   child.stderr!.on('data', (c) => (stderr += c));
+  children.add(child);
   const done = new Promise<Ran>((r) => child.on('close', (code, signal) => r({ code, signal, stdout, stderr })));
   return { child, done };
 }

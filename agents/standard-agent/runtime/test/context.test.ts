@@ -59,7 +59,8 @@ test('Runtime §4.3: the snapshot is taken at assembly; a message queued during 
 test('Runtime §4 / Messages §4: perspective: own turns are assistant, the other side is user, its tool calls are hidden', async () => {
   const pkg = await pkgWith({
     agent: { sideA: { prompt: 'p' }, sideB: { prompt: 'q' }, maxSessionTurns: 2 },
-    prompts: { q: { name: 'q', toolDescription: 'q', model: 'm', prompt: 'You are q.', tools: [], includeChat: true } },
+    // includePastTools: true, so ONLY the perspective rule can hide side A's tool traffic
+    prompts: { q: { name: 'q', toolDescription: 'q', model: 'm', prompt: 'You are q.', tools: [], includeChat: true, includePastTools: true } },
   });
   const fm = await fakeModel([reply(null, [['multiply', { a: 2, b: 3 }]]), reply('A says 6'), reply('B replies')]);
   await run(pkg, fm, newThreadDir(), 'start');

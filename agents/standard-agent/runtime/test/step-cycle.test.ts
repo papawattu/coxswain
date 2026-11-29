@@ -114,7 +114,9 @@ test('Tools §9: arguments that are not a JSON object are an error result', asyn
   const dir = newThreadDir();
   await run(await pkgWith(), fm, dir, 'go');
   await fm.close();
-  assert.equal(onDisk(dir, 'messages.json')[2].metadata.error_code, 'invalid_arguments');
+  const tool = onDisk(dir, 'messages.json')[2];
+  assert.equal(tool.metadata.error_code, 'invalid_arguments');
+  assert.match(tool.content, /not a JSON object: \{"a":/);
 });
 
 test('Runtime §5: a tool the prompt does not offer is an error result, not a call', async () => {

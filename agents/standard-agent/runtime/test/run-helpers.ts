@@ -1,5 +1,6 @@
 // Helpers for the step-cycle specs: a scripted chat-completions server and
 // in-memory packages with configurable agents, prompts and tools.
+import { after } from 'node:test';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,12 @@ export interface FakeModel {
   close(): Promise<void>;
 }
 
+// Every fake server is closed after the file's tests, even when a test timed
+// out or failed while a 'hang' request was open, so the file can exit and the
+// failure is reported instead of the run hanging.
+const servers = new Set<FakeModel>();
+after(async () => { await Promise.all([...servers].map((s) => s.close())); });
+
 export async function fakeModel(script: FakeModel['script'] = []): Promise<FakeModel> {
   const fm: FakeModel = { base: '', requests: [], script, close: async () => {} };
   const server: Server = createServer((req, res) => {
@@ -62,7 +69,8 @@ export async function fakeModel(script: FakeModel['script'] = []): Promise<FakeM
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   fm.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  fm.close = () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); });
+  fm.close = () => new Promise<void>((r) => { servers.delete(fm); server.closeAllConnections(); server.close(() => r()); });
+  servers.add(fm);
   return fm;
 }
 

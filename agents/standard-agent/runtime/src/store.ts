@@ -75,7 +75,7 @@ function readJSON<T>(path: string, fallback: T): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
 }
 
-function procStart(pid: number): string | null {
+export function procStart(pid: number): string | null {
   try {
     // The comm field (2) can contain spaces; fields after the last ')' are fixed.
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');

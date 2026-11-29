@@ -6,7 +6,7 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fakeModel, newThreadDir, onDisk, pkgWith, reply, run, shape } from './run-helpers.ts';
-import { ThreadBusyError, ThreadStore, writeFileAtomic } from '../src/store.ts';
+import { procStart, ThreadBusyError, ThreadStore, writeFileAtomic } from '../src/store.ts';
 import { setStatus } from '../src/run.ts';
 
 test('Runtime §1: a later run resumes the thread: same id, history kept, counters carried', async () => {
@@ -178,7 +178,8 @@ test('Runtime §11: a lock held by a live process on this host is not stale', ()
 });
 
 test('Runtime §11: a lock from another host, or a reused pid with another start time, is stale', () => {
-  for (const lock of [{ pid: process.pid, host: 'other-host', procStart: 'x', flowId: 'f' }, { pid: process.pid, host: hostname(), procStart: 'not-my-start', flowId: 'f' }]) {
+  // each case differs from a live lock in exactly one field
+  for (const lock of [{ pid: process.pid, host: 'other-host', procStart: procStart(process.pid), flowId: 'f' }, { pid: process.pid, host: hostname(), procStart: 'not-my-start', flowId: 'f' }]) {
     const dir = newThreadDir();
     writeFileSync(join(dir, 'lock'), JSON.stringify(lock));
     assert.equal(new ThreadStore(dir).acquire('me'), 'stale', JSON.stringify(lock));

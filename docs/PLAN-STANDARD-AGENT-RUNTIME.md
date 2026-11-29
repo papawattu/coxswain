@@ -125,6 +125,7 @@ Read from the v0.2.0 pages (`infrastructure/runtime`, `distribution/packaging`, 
 - **D152 (answered 11-29: (a)): how a Loop runs a Standard Agent.**
   - **(a) Chosen:** the runtime is a CLI run by #529's `CLIEngine` (an `agents/standard-agent/engine.json`), so the runner keeps the plan, the commit, lessons and the claim, as with every other harness. Each agent package is baked into its own image (Q6), listed with `--agent-harness <name>=<image>`. `spec.agent.packageRef` is dropped, because the image digest already pins the package. Q13 changes to "a harness image per agent package".
   - **(b)** Q13 as settled: `harness: standard-agent` plus a new `packageRef` field. This needs a new CRD field and a way to get the package into the image or a volume at run time.
+- **D153 (answered 11-29: (a)): the standard-agent harness gets at least 1 CPU** (`--agent-harness <name>=<image>,cpu=1`, #530), so `terminate()` meets the 50 ms SHOULD (Runtime §14.4). At 0.5 CPU, 4–9 of 20 runs missed it; at 1 CPU every run was under 4 ms (SA0 findings §4).
 
 ## Phases and slices
 
@@ -191,7 +192,7 @@ Spike code: branch `spike/sa0` (b863f12, reference only, no PR, never merged): `
 - **SA1:** each bundle carries its own zod (the 758 KB bundle includes it). Add a spec that the runtime's `z.toJSONSchema` handles a schema built by the package's zod copy.
 - **SA2 (D152 (a)):** the image is agent-base, plus `runtime.mjs`, the agent bundle and `isolated-vm`'s `node_modules`, plus an `engine.json` that runs `node /opt/coxswain/runtime.mjs <bundle> <thread dir> ${COX_PROMPT}`. The exec set is the runner and `node`. The `## KubeArmor policy` bullets said both "the runtime's `node` exec" and "No shell, no `node`"; the second now reads "no shell, and no exec other than the runtime's `node`".
 - **SA4:** isolation is not isolated-vm's default. The runtime must run a hardening prelude in every fresh context: delete `eval`, `SharedArrayBuffer`, `Atomics`, `WebAssembly` and `console`, and replace the global `Function` and the `constructor` of the four function prototypes with a thrower. The V8 flag is not a substitute (above). SA4 adds a bypass sweep (e.g. `Reflect.construct`, `import()` of a URL, which was not tested in SA0). The spec's intrinsic list includes `structuredClone` (`specification/threads/code-execution`, §6.1 list), and a bare isolate does not have it. SA4 bridges it or records the gap.
-- **SA4/SA2 — question for the owner:** under the sandbox's 0.5 CPU limit, `terminate()` of a running isolate peaks at 51.6–56.9 ms, so 4–9 of 20 runs miss the 50 ms SHOULD. At 1 CPU every run is under 4 ms. Why 0.5 CPU is slower has not been shown (CFS throttling is a guess, untested). Options: (a) give the standard-agent harness at least 1 CPU, or (b) keep 0.5 and document the SHOULD as missed under that limit.
+- **SA4/SA2 — question for the owner:** under the sandbox's 0.5 CPU limit, `terminate()` of a running isolate peaks at 51.6–56.9 ms, so 4–9 of 20 runs miss the 50 ms SHOULD. At 1 CPU every run is under 4 ms. Why 0.5 CPU is slower has not been shown (CFS throttling is a guess, untested). Options: (a) give the standard-agent harness at least 1 CPU, or (b) keep 0.5 and document the SHOULD as missed under that limit. **Owner: (a), D153.**
 
 ### Size estimate for SA1
 

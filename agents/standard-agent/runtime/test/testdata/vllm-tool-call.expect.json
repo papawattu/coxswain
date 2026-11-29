@@ -1,0 +1,19 @@
+{
+  "content": null,
+  "finishReason": "tool_calls",
+  "toolCalls": [
+    {
+      "arguments": {
+        "a": 17,
+        "b": 23
+      },
+      "id": "chatcmpl-tool-909b1d79a1238953",
+      "name": "multiply"
+    }
+  ],
+  "usage": {
+    "completionTokens": 38,
+    "promptTokens": 327,
+    "totalTokens": 365
+  }
+}

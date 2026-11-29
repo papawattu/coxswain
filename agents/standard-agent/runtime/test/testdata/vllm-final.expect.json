@@ -1,0 +1,10 @@
+{
+  "content": "391",
+  "finishReason": "stop",
+  "toolCalls": [],
+  "usage": {
+    "completionTokens": 4,
+    "promptTokens": 385,
+    "totalTokens": 389
+  }
+}

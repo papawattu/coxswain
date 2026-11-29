@@ -13,8 +13,8 @@
 # so the agent's own `go test` cannot run its test binary in the sandbox (the verify Job
 # runs the checks). A command the agent tries that is not listed is denied and recorded.
 #
-# NOT ALLOWABLE (S10 finding): the CRD's exec rule rejects '@', and the claude-code CLI's
-# real binary is under an npm scope, so it cannot be listed and is denied under this policy:
+# Not listed: the claude-code CLI's real binary, under an npm scope. The exec rule accepts '@'
+# since the owner's 11-29 decision, but claude-code Succeeded O3 on kind-ref (11-25) without it:
 #   /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
 apiVersion: coxswain.wattu.com/v1alpha1
 kind: AgentPolicy

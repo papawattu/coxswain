@@ -155,7 +155,7 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 // api/v1alpha1/agentpolicy_types.go:66. The two must change together: an
 // entry the CRD rejects must not be suggested, or the candidate fails
 // `kubectl apply --dry-run=server` (R15, D112 kind run 7).
-var execPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._+-]+)+$`)
+var execPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._+@-]+)+$`)
 
 func execAllowable(p string) bool {
 	return execPathRe.MatchString(p) &&

@@ -2,12 +2,15 @@
   "name": "@coxswain/standard-agent-runtime",
   "private": true,
   "type": "module",
-  "description": "Coxswain's Standard Agent runtime (docs/PLAN-STANDARD-AGENT-RUNTIME.md). SA1a: loading, discovery, validation, provider.",
-  "engines": { "node": ">=24" },
+  "description": "Coxswain's Standard Agent runtime (docs/PLAN-STANDARD-AGENT-RUNTIME.md). SA1a loading, discovery, validation, provider; SA1b step cycle, queue, persistence, stop conditions, CLI.",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "typecheck": "tsc -p .",
     "test": "node --test 'test/**/*.test.ts'",
-    "check-licences": "node scripts/no-builder.mjs package-lock.json"
+    "check-licences": "node scripts/no-builder.mjs package-lock.json",
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/runtime.mjs --log-level=warning"
   },
   "dependencies": {
     "@standardagents/spec": "0.45.13",

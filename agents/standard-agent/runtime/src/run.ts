@@ -137,7 +137,7 @@ export async function runThread(o: RunOptions): Promise<RunResult> {
 }
 
 /** Execution State §4.3: `since` changes only when state or reason changes; persisted with the thread. */
-function setStatus(store: ThreadStore, t: ThreadRecord, state: ThreadStatus['state'], reason: string | null): void {
+export function setStatus(store: ThreadStore, t: ThreadRecord, state: ThreadStatus['state'], reason: string | null): void {
   if (t.status.state === state && (t.status.reason ?? null) === reason) return;
   t.status = { state, since: micros(), reason };
   store.writeThread(t);

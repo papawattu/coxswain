@@ -7,6 +7,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fakeModel, newThreadDir, onDisk, pkgWith, reply, run, shape } from './run-helpers.ts';
 import { ThreadBusyError, ThreadStore, writeFileAtomic } from '../src/store.ts';
+import { setStatus } from '../src/run.ts';
 
 test('Runtime §1: a later run resumes the thread: same id, history kept, counters carried', async () => {
   const dir = newThreadDir();
@@ -202,4 +203,16 @@ test('Execution State §4.3: a flow that cannot run (a handler side, SA6) still 
   assert.deepEqual([r.status.state, r.status.reason], ['failed', 'fatal_error']);
   assert.equal(onDisk(dir, 'thread.json').status.state, 'failed');
   assert.match(String(r.events.find((e) => e.ev === 'settled')?.detail), /handler sides are SA6/);
+});
+
+test('Execution State §4.3: setStatus with the same state and reason keeps since and does not rewrite the thread', () => {
+  const dir = newThreadDir();
+  const store = new ThreadStore(dir);
+  const t = { threadId: 't', agentId: 'a', createdAt: 1, status: { state: 'idle' as const, since: 5, reason: 'stop_on_response' }, counters: { stepCount: 0, sideAStepCount: 0, sideBStepCount: 0, sessionTurns: 0 }, nextSide: 'a' as const, turnStart: 0 };
+  setStatus(store, t, 'idle', 'stop_on_response');
+  assert.equal(t.status.since, 5);
+  assert.equal(onDisk(dir, 'thread.json'), undefined);
+  setStatus(store, t, 'idle', 'max_side_steps');
+  assert.ok(t.status.since > 5);
+  assert.equal(onDisk(dir, 'thread.json').status.reason, 'max_side_steps');
 });

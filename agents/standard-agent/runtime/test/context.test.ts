@@ -118,7 +118,8 @@ test('Runtime §4.2/§4.4/§4.6: the three hook positions are seams called in or
 
 test('Execution State §2.2: what filter_messages returns stays in the request; persisted history is unchanged', async () => {
   const saved = { ...hookSeam };
-  hookSeam.filter_messages = async (s) => s.map((m) => ({ ...m, content: m.content ? `[filtered] ${m.content}` : m.content }));
+  // mutate the snapshot IN PLACE: only a real copy keeps the persisted history unchanged
+  hookSeam.filter_messages = async (s) => { for (const m of s) if (m.content) m.content = `[filtered] ${m.content}`; return s; };
   const dir = newThreadDir();
   try {
     const fm = await fakeModel([reply('ok')]);

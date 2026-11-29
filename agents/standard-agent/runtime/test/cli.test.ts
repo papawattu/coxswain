@@ -72,6 +72,14 @@ test('CLI: an invalid or missing package exits 2 and reports the issues', async 
   assert.ok(events(r.stderr).some((e) => e.ev === 'definition_issue' && e.code === 'package_import_failed'));
 });
 
+test('CLI: a package that loads but fails definition-time validation exits 2 before any model call', async () => {
+  fm.requests.length = 0;
+  const r = await cli([await packFixture('invalid'), newThreadDir(), 'hi']);
+  assert.equal(r.code, EXIT.usage);
+  assert.ok(events(r.stderr).some((e) => e.ev === 'definition_issue' && e.code === 'agent_prompt_undefined'));
+  assert.equal(fm.requests.length, 0);
+});
+
 test('CLI: a failed run exits 1 (step_error)', async () => {
   fm.script = [{ status: 500 }];
   const dir = newThreadDir();

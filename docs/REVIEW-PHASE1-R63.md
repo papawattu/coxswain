@@ -84,6 +84,22 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
   **Acceptance:** one kind Loop in which every connection from the sandbox to the model proxy appears in the audit, counted against the model proxy's own request count. Or a doc change that names what is not recorded, with a grep showing the old wording is gone.
 
+- [ ] **I287: a learn-mode File record whose target is `/` panics the operator on every reconcile, and the Loop never leaves Planning**
+
+  **Where:** `internal/policy/suggest.go:209` (`CompactFileTargets`), the slice at `:251` in `collapseFileDirs`; called from `compactLearnFileRecords` ← `recordLearnSummary`.
+
+  **Problem:**
+  - In cc1's S10 learn run on kind-ref, pi's and opencode's sandboxes each produced a File record with target exactly `/`. Every reconcile then panicked with `slice bounds out of range [2:1]` at `suggest.go:251`: `grep -c "Observed a panic" .samples/s10/s10-learn/operator.stream.log` = 39. Neither Loop left Planning.
+  - `CompactFileTargets(map[string]int{"/": 1, "/etc/passwd": 1})` panics with the same message (cc1's repro, #532 body).
+  - Guarding only the panic is not enough. If `/` is treated as an ordinary directory, it covers every other path, and the suggestion reads as "allow the whole filesystem".
+
+  **Fix (owner, 11-29):** a bare `/` becomes a rule for the root directory itself, never a recursive one. It does not absorb other targets.
+
+  **Acceptance:**
+  - A spec with `/` among the targets returns without a panic, keeps the other targets as they were, and emits `/` as the root directory only (not recursive).
+  - The spec FAILS on main (the panic).
+  - One kind learn Loop whose agent opens `/` leaves Planning with zero `Observed a panic` lines in the operator log.
+
 ## P3
 
 - [ ] **I286: the model proxy's per-request audit has not been seen on kind**

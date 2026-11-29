@@ -1,0 +1,7 @@
+{
+  "name": "standardagent-invalid",
+  "version": "0.0.1",
+  "type": "module",
+  "keywords": ["standardagent"],
+  "standardagent": { "entryAgents": ["broken"] }
+}

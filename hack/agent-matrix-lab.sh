@@ -32,9 +32,10 @@
 #        AgentPolicy with the pi sample's exec list and a files list that holds
 #        "/" but not /etc/hostname; its goal first runs `ls -la /` and
 #        `cat /etc/hostname`. PASS = the agent's log shows the root listing,
-#        KubeArmor blocked no access to "/" itself, and it blocked the open of
-#        /etc/hostname (each from the KubeArmor daemon pods' own log, which the
-#        alert throttle does not thin). The Loop need not succeed.
+#        KubeArmor logged an open of "/" as Passed and blocked none, and it
+#        blocked the open of /etc/hostname (each from the KubeArmor daemon
+#        pods' own log, which the alert throttle does not thin). The Loop need
+#        not succeed.
 #
 # Usage (on the lab host, from anywhere):
 #   agent-matrix-lab.sh <40-char sha> <image tag>
@@ -338,14 +339,19 @@ PY
 
 # ROOT_FILES: the ROOT policy's files list. It is the pi learn-mode candidate
 # from kind-ref (11-29, .samples/s10b/s10b-d-learn) with its "/etc/" entry
-# replaced by single /etc files, so /etc/hostname is not allowed. A file the
-# agent needs that is not here is blocked; the verdict lists those Blocks.
+# replaced by single /etc files, so /etc/hostname is not allowed, and with
+# /bin/, /usr/bin/ and /usr/local/bin/ added: the candidate has none of them,
+# and without them KubeArmor blocked the FILE_OPEN of /usr/bin/bash and every
+# shell-tool exec failed (kind-ref 11-29, run s10b-root; with them, run
+# s10b-root2, the shell ran). A file the agent needs that is not here is
+# blocked; the verdict lists those Blocks.
 # AGENT_MATRIX_ROOT_FILES replaces it (space-separated).
 ROOT_FILES=${AGENT_MATRIX_ROOT_FILES:-'/ /dev/null /dev/tty /dev/urandom
 /etc/passwd /etc/group /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/host.conf /etc/gai.conf
 /etc/ld.so.cache /etc/localtime /etc/os-release /etc/gitconfig /etc/mime.types /etc/ssl/ /etc/ca-certificates/
 /memory/ /scratch/ /sys/kernel/mm/transparent_hugepage/hpage_pmd_size /tmp/ /usr/lib/ /usr/share/
-/usr/local/go/ /usr/local/lib/node_modules/ /workspace /workspace/ /workspace-creds/'}
+/usr/local/go/ /usr/local/lib/node_modules/ /workspace /workspace/ /workspace-creds/
+/bin/ /usr/bin/ /usr/local/bin/'}
 
 # root_policy <pi sample policy> <namespace>: the ROOT AgentPolicy
 # (agent-matrix-root): the sample's exec list and ROOT_FILES.
@@ -376,7 +382,7 @@ try:
     agent = open(sys.argv[2]).read()
 except OSError:
     agent = ""
-alerts = 0; blocks = []
+alerts = 0; blocks = []; root_opens = 0
 for f in sys.argv[3:]:
     try:
         lines = open(f, errors="replace").read().splitlines()
@@ -390,6 +396,10 @@ for f in sys.argv[3:]:
             continue
         if a.get("podName") != pod: continue
         alerts += 1
+        # KubeArmor logs an allowed open (namespace visibility "file") with
+        # result Passed and no action.
+        if a.get("operation") == "File" and a.get("resource", "").strip() == "/" and a.get("result") == "Passed":
+            root_opens += 1
         if a.get("action") == "Block":
             blocks.append((a.get("operation"), a.get("resource", "").strip()))
 # A root listing line: an entry for one of these top-level names, after the
@@ -401,8 +411,8 @@ root_blocks = [r for o, r in blocks if o == "File" and r == "/"]
 host_blocks = [r for o, r in blocks if o == "File" and r == "/etc/hostname"]
 others = sorted(set("%s:%s" % b for b in blocks if b[1] not in ("/", "/etc/hostname")))
 phase = (l.get("status") or {}).get("phase")
-desc = "%s phase=%s sandbox alerts=%d blocks=%d; ls / listing=%s; Block on / x%d; Block on /etc/hostname x%d; other blocks: %s" % (
-    name, phase, alerts, len(blocks), "yes" if ls else "no", len(root_blocks), len(host_blocks), ", ".join(others) or "none")
+desc = "%s phase=%s sandbox alerts=%d blocks=%d; ls / listing=%s; open of / Passed x%d; Block on / x%d; Block on /etc/hostname x%d; other blocks: %s" % (
+    name, phase, alerts, len(blocks), "yes" if ls else "no", root_opens, len(root_blocks), len(host_blocks), ", ".join(others) or "none")
 if not alerts:
     print("NOT PROVEN " + desc + " | no KubeArmor alert for the sandbox pod was captured"); sys.exit()
 # The commands never ran if the shell that runs them was blocked (kind-ref
@@ -418,6 +428,8 @@ if bad:
     print("FAIL " + desc + " | " + "; ".join(bad)); sys.exit()
 if not ls:
     print("NOT PROVEN " + desc + " | the agent log has no root listing"); sys.exit()
+if not root_opens:
+    print("NOT PROVEN " + desc + " | KubeArmor logged no allowed open of /"); sys.exit()
 print("PASS " + desc)
 PY
 }

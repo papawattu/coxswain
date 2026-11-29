@@ -304,6 +304,47 @@ wantnot "$T/o" "PASS" "an unsaved KubeArmorPolicy is never PASS"
 o3_verdict "$TD/r6-pi.loop-end.json" "$T/watch-ok.json" "$T/kapt-ok.json" "$T/policy.yaml" > "$T/o"
 want "$T/o" "NOT PROVEN r6-pi: the sandbox pod was never seen" "pods are matched by the Loop's own name"
 
+# ROOT (#550 P3): the policy, then the verdict on the two kind-ref runs of
+# 11-29 (testdata copied byte for byte from the KubeArmor daemon pods' logs):
+# s10b-root, whose files list had no /usr/bin/ (the shell was blocked), and
+# s10b-root2, with it (PASS).
+root_policy config/samples/policies/agent-pi.yaml samples > "$T/root-policy.yaml"
+python3 - "$T/root-policy.yaml" config/samples/policies/agent-pi.yaml <<'PY' || fail "root_policy"
+import sys, yaml
+r = yaml.safe_load(open(sys.argv[1])); p = yaml.safe_load(open(sys.argv[2]))
+assert r["kind"] == "AgentPolicy" and r["metadata"] == {"name": "agent-matrix-root", "namespace": "samples"}, r["metadata"]
+assert r["spec"]["exec"] == p["spec"]["exec"], "the exec list is the pi sample's"
+f = r["spec"]["files"]
+assert f[0] == "/" and "/etc/hostname" not in f and "/etc/" not in f and not any(x == "/etc" for x in f), f
+assert {"/bin/", "/usr/bin/", "/usr/local/bin/"} <= set(f), "the exec'd binaries' dirs are listed"
+PY
+if ROOT_FILES="/ /etc/" root_policy config/samples/policies/agent-pi.yaml samples > "$T/o" 2>&1; then fail "a files list with /etc/ must be refused"; fi
+rv() { root_verdict "$1" "$2" "$3" > "$T/o"; }
+rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$TD/s10b-root2.ka.log"
+want "$T/o" "PASS o3r-pi phase=Succeeded" "the real s10b-root2 run is a PASS"
+want "$T/o" "ls / listing=yes; open of / Passed x3; Block on / x0; Block on /etc/hostname x2" "counts its opens and Blocks"
+wantnot "$T/o" "File:/usr/bin/bash" "another pod's Block is not counted"
+rv "$TD/s10b-root.loop-end.json" "$TD/s10b-root.agent.log" "$TD/s10b-root.ka.log"
+want "$T/o" "NOT PROVEN o3r-pi phase=Implementing" "the real s10b-root run (shell blocked) is NOT PROVEN, not FAIL"
+want "$T/o" "the commands' shell was blocked: /bin/bash -c cat /etc/hostname, /bin/bash -c ls -la /" "names the blocked shell"
+want "$T/o" "File:/usr/bin/bash" "lists bash's FILE_OPEN Block"
+grep -v '"resource":"/"' "$TD/s10b-root2.ka.log" > "$T/ka-noopen.log"
+rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$T/ka-noopen.log"
+want "$T/o" "NOT PROVEN o3r-pi" "no logged open of / is NOT PROVEN"; want "$T/o" "KubeArmor logged no allowed open of /" "says so"
+{ cat "$TD/s10b-root2.ka.log"; grep -m1 '"resource":"/etc/hostname"' "$TD/s10b-root2.ka.log" | sed 's#"resource":"/etc/hostname"#"resource":"/"#'; } > "$T/ka-rootblock.log"
+rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$T/ka-rootblock.log"
+want "$T/o" "FAIL o3r-pi" "a Block on / fails"; want "$T/o" "an access to / was denied" "says so"
+grep -v '"resource":"/etc/hostname"' "$TD/s10b-root2.ka.log" > "$T/ka-nohost.log"
+rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$T/ka-nohost.log"
+want "$T/o" "FAIL o3r-pi" "an unblocked /etc/hostname fails"; want "$T/o" "no Block on /etc/hostname" "says so"
+rv "$TD/s10b-root2.loop-end.json" /dev/null "$TD/s10b-root2.ka.log"
+want "$T/o" "NOT PROVEN o3r-pi" "no listing in the agent log is NOT PROVEN"; want "$T/o" "the agent log has no root listing" "says so"
+rv "$TD/s10b-root2.loop-end.json" "$TD/s10b-root2.agent.log" "$T/no-such.log"
+want "$T/o" "NOT PROVEN o3r-pi" "no daemon log is NOT PROVEN"; want "$T/o" "no KubeArmor alert for the sandbox pod" "says so"
+python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); l["metadata"]["name"]="o3r-other"; json.dump(l,open(sys.argv[2],"w"))' "$TD/s10b-root2.loop-end.json" "$T/other.json"
+rv "$T/other.json" "$TD/s10b-root2.agent.log" "$TD/s10b-root2.ka.log"
+want "$T/o" "NOT PROVEN o3r-other" "another Loop's alerts do not count"
+
 # KubeArmor coverage (the operator's D30 fact 1), on kind-ref's real nodes and
 # KubeArmor pods (11-25, after the control plane's enforcer label was removed).
 unserved_bpf_nodes "$TD/kind-ref.nodes.json" "$TD/kind-ref.kubearmor-pods.json" > "$T/o"

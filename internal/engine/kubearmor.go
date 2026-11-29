@@ -191,7 +191,9 @@ func emitKubeArmorPolicy(loopName, namespace string, ep policy.EnginePolicy) *un
 		}
 	}
 	// file allows → file.matchPaths items ({path}); an entry ending in "/"
-	// → file.matchDirectories item ({dir, recursive: true}) (D113).
+	// → file.matchDirectories item ({dir, recursive: true}) (D113), except a
+	// bare "/": that is the root directory itself, never the whole
+	// filesystem, so it is {dir: "/"} with no recursive flag (I287).
 	if len(files) > 0 {
 		var paths, dirs []string
 		for _, f := range files {
@@ -208,6 +210,10 @@ func emitKubeArmorPolicy(loopName, namespace string, ep policy.EnginePolicy) *un
 		if len(dirs) > 0 {
 			items := make([]any, 0, len(dirs))
 			for _, d := range dirs {
+				if d == "/" {
+					items = append(items, map[string]any{"dir": d})
+					continue
+				}
 				items = append(items, map[string]any{"dir": d, "recursive": true})
 			}
 			fileRule[KaptMatchDirsKey] = items

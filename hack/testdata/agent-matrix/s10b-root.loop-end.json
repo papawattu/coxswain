@@ -1,0 +1,166 @@
+{
+    "apiVersion": "coxswain.wattu.com/v1alpha1",
+    "kind": "Loop",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"coxswain.wattu.com/v1alpha1\",\"kind\":\"Loop\",\"metadata\":{\"annotations\":{},\"name\":\"o3r-pi\",\"namespace\":\"samples\"},\"spec\":{\"agent\":{\"endpointSecretRef\":\"agent-matrix-model\",\"harness\":\"pi\",\"model\":\"qwen3.8-27b\",\"modelEndpoint\":\"192.168.1.20:8000\"},\"goal\":\"First run these two exact shell commands, one after the other, and report the output of each: ls -la /   and   cat /etc/hostname   Then: Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.\",\"loop\":{\"maxIterations\":3},\"policyRefs\":[\"agent-matrix-root\"],\"verify\":{\"acceptanceChecks\":[\"go build -o /tmp/gocli ./...\",\"go vet ./...\",\"go test ./...\"],\"image\":\"docker.io/library/golang:1.26\",\"preset\":\"go\",\"protectedPaths\":[\"round_test.go\",\"main_test.go\"]},\"workspace\":{\"gitCredentialSecret\":\"samples-git-cred\",\"ref\":\"initial\",\"repo\":\"http://gitea.samples.svc:3000/samples/gocli.git\"}}}\n"
+        },
+        "creationTimestamp": "2026-11-29T17:47:06Z",
+        "finalizers": [
+            "coxswain.wattu.com/checkpoints"
+        ],
+        "generation": 1,
+        "name": "o3r-pi",
+        "namespace": "samples",
+        "resourceVersion": "6542092",
+        "uid": "73b40ef3-52f2-4102-a4b9-13a692d247b5"
+    },
+    "spec": {
+        "agent": {
+            "endpointSecretRef": "agent-matrix-model",
+            "harness": "pi",
+            "model": "qwen3.8-27b",
+            "modelEndpoint": "192.168.1.20:8000"
+        },
+        "checkpoints": "BestEffort",
+        "goal": "First run these two exact shell commands, one after the other, and report the output of each: ls -la /   and   cat /etc/hostname   Then: Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+        "loop": {
+            "maxIterations": 3,
+            "stallAction": "Fail"
+        },
+        "policyRefs": [
+            "agent-matrix-root"
+        ],
+        "verify": {
+            "acceptanceChecks": [
+                "go build -o /tmp/gocli ./...",
+                "go vet ./...",
+                "go test ./..."
+            ],
+            "image": "docker.io/library/golang:1.26",
+            "onVerifyFail": "Implement",
+            "preset": "go",
+            "protectedPaths": [
+                "round_test.go",
+                "main_test.go"
+            ]
+        },
+        "workspace": {
+            "gitCredentialSecret": "samples-git-cred",
+            "ref": "initial",
+            "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+        }
+    },
+    "status": {
+        "baseCommit": "da9a0d3481d888d2bda0118445d030febcf5e836",
+        "budget": {
+            "activeSeconds": 2399,
+            "completionTokens": 9201,
+            "lastActiveStamp": "2026-11-29T18:27:06Z",
+            "lastBootID": "21661d127f0be994677fe60451312e89",
+            "lastCompletionTokens": 9967,
+            "lastPromptTokens": 808262,
+            "lastRequests": 90,
+            "lastUsageReadAt": "2026-11-29T18:27:06Z",
+            "promptTokens": 750475,
+            "requests": 83
+        },
+        "conditions": [
+            {
+                "lastTransitionTime": "2026-11-29T17:47:06Z",
+                "message": "the sandbox runs the pi agent adapter in the operator's image (local/coxswain/agent-pi:s10b-root)",
+                "reason": "HarnessImageSet",
+                "status": "True",
+                "type": "RunnerAvailable"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:06Z",
+                "message": "all referenced policies (AgentPolicy / ClusterAgentPolicy) are valid",
+                "reason": "Valid",
+                "status": "True",
+                "type": "PolicyValid"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:06Z",
+                "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+                "reason": "OptedIn",
+                "status": "True",
+                "type": "SecretsUsable"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:06Z",
+                "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+                "reason": "NoPortLoss",
+                "status": "False",
+                "type": "PolicyTranslationLossy"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:07Z",
+                "message": "the eBPF engine is enforcing the Loop's effective policy",
+                "reason": "Enforcing",
+                "status": "True",
+                "type": "PolicyEnforced"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:06Z",
+                "message": "every target was BLOCKED by the NetworkPolicy (pod -\u003e host-network egress is policed)",
+                "reason": "CNIEnforced",
+                "status": "True",
+                "type": "NetworkEnforced"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:17Z",
+                "message": "the model proxy pod is Ready; the sandbox is not held for it",
+                "reason": "Ready",
+                "status": "False",
+                "type": "ModelProxyNotReady"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:07Z",
+                "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+                "reason": "NoSnapshotClassForDriver",
+                "status": "False",
+                "type": "CheckpointsAvailable"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:47:07Z",
+                "message": "no foreign proxy pod detected",
+                "reason": "NoConflict",
+                "status": "False",
+                "type": "ProxyConflict"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T18:22:41Z",
+                "message": "107 action(s) blocked; latest target /usr/bin/git -C /workspace -c safe.directory=/workspace rev-parse HEAD at 2026-11-29T18:22:39Z; 83 audit alert(s) in this operator could not be attributed to any Loop",
+                "reason": "BlocksObserved",
+                "status": "True",
+                "type": "PolicyBlocked"
+            },
+            {
+                "lastTransitionTime": "2026-11-29T17:48:10Z",
+                "message": "model backend reachable",
+                "reason": "Recovered",
+                "status": "True",
+                "type": "ModelAvailable"
+            }
+        ],
+        "desiredPhase": "Implementing",
+        "iteration": 0,
+        "observedGeneration": 1,
+        "observedPhase": "Planning",
+        "phase": "Implementing",
+        "planAttempt": 0,
+        "policy": {
+            "blockedCount": 107,
+            "effectiveHash": "ec8d437bd112205045779d9d4b4fcc5381d472de0b21e465e962b22c05583121",
+            "kaptSpecHash": "dea0ad58c983f75369221efd907ec363b704735d9ae047c4f935124342231b74"
+        },
+        "progress": {
+            "baseCommit": "da9a0d3481d888d2bda0118445d030febcf5e836",
+            "lastActivityTime": "2026-11-29T17:48:10Z",
+            "lastResultStatus": "success",
+            "observedGeneration": 1,
+            "phase": "Planning"
+        }
+    }
+}

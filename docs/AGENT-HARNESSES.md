@@ -164,7 +164,7 @@ The kind-ref cluster ran an integration candidate, `61ed6ff` (main, plus #529, #
 
 ## Running T3, T4 and O3: `hack/agent-matrix-lab.sh` (S10)
 
-One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing CNI (kind-ref). It needs the samples Gitea seed in the Loop namespace, as the gocli sample does. Its execution test is `make agent-matrix-lab-test`, which is part of `make test`. (The lab script and its execution test land in the follow-up PR; this section documents the S10 matrix design and its kind evidence.)
+One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing CNI (kind-ref). It needs the samples Gitea seed in the Loop namespace, as the gocli sample does. Its execution test is `make agent-matrix-lab-test`, which is part of `make test`.
 
 **1. Build the images** at the commit under test, with one tag:
 - the operator and its proxies: `docker build` of `Dockerfile` and `cmd/{runner,model-proxy,tool-proxy,egress-proxy}/Dockerfile`, as `local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>`;

@@ -66,6 +66,8 @@ const (
 	kaptNamespaceKey   = "namespace"
 	KaptFileKey        = "file"
 	KaptMatchDirsKey   = "matchDirectories"
+	kaptDirKey         = "dir"
+	kaptRecursiveKey   = "recursive"
 )
 
 // EmitKubeArmorPolicy translates Coxswain's EnginePolicy (per-container, D29)
@@ -211,10 +213,10 @@ func emitKubeArmorPolicy(loopName, namespace string, ep policy.EnginePolicy) *un
 			items := make([]any, 0, len(dirs))
 			for _, d := range dirs {
 				if d == "/" {
-					items = append(items, map[string]any{"dir": d})
+					items = append(items, map[string]any{kaptDirKey: d})
 					continue
 				}
-				items = append(items, map[string]any{"dir": d, "recursive": true})
+				items = append(items, map[string]any{kaptDirKey: d, kaptRecursiveKey: true})
 			}
 			fileRule[KaptMatchDirsKey] = items
 		}
@@ -226,7 +228,7 @@ func emitKubeArmorPolicy(loopName, namespace string, ep policy.EnginePolicy) *un
 	// nothing; the catch-all Audit rules replace any exec/file allows (in
 	// learn mode nothing is blocked anyway). Never added when enforcing.
 	if ep.AuditOnly {
-		everything := []any{map[string]any{"dir": "/", "recursive": true}}
+		everything := []any{map[string]any{kaptDirKey: "/", kaptRecursiveKey: true}}
 		spec[KaptProcessKey] = map[string]any{kaptActionKey: kaptAuditActionValue, KaptMatchDirsKey: everything}
 		spec[KaptFileKey] = map[string]any{kaptActionKey: kaptAuditActionValue, KaptMatchDirsKey: everything}
 	}

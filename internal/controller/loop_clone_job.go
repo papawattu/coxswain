@@ -322,9 +322,22 @@ func (r *LoopReconciler) cleanupCloneJob(ctx context.Context, loop *csxv1alpha1.
 // is returned separately (the caller must distinguish absent from unreadable:
 // deleting a possibly-running clone pod's netpol on an unreadable list would
 // wedge the PVC under a live clone pod).
+//
+// The list goes through the APIReader (the S3/S4 pod-blind pattern, exactly
+// like readBaseCommitFromTerminationMessage and readVerifyJobPod): the
+// manager's Pod cache is scoped to the proxy components (cache.ByObject in
+// cmd/main.go), so a cached List never sees the clone pod — the gate would
+// open on a blind pod list (the sandbox scheduled onto a PVC the clone pod
+// still holds) and the cleanup would never delete the pod.
 func (r *LoopReconciler) listClonePods(ctx context.Context, loop *csxv1alpha1.Loop) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.MatchingLabels{cloneForLabel: loop.Name}); err != nil {
+	reader := r.apiReader
+	if reader == nil {
+		reader = r
+	}
+	if err := reader.List(ctx, pods,
+		client.InNamespace(loop.Namespace),
+		client.MatchingLabels{cloneForLabel: loop.Name}); err != nil {
 		return nil, err
 	}
 	return pods.Items, nil

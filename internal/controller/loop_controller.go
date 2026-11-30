@@ -1215,7 +1215,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// path — NOT a cached client, NOT a kubelet ReadFile) carries the resolved
 	// commit SHA; a non-SHA message (e.g. 'no base commit') means the clone
 	// failed and the read-back must fail.
-	baseCommitPending, baseCommitChanged := r.recordBaseCommitFromInit(ctx, &loop)
+	baseCommitPending, baseCommitChanged := r.recordBaseCommitFromClone(ctx, &loop)
 	changed = changed || baseCommitChanged
 
 	conditionsChanged := !equality.Semantic.DeepEqual(condsBefore, loop.Status.Conditions)
@@ -1440,14 +1440,15 @@ func (r *LoopReconciler) emitPhaseAdvancedEvent(loop *coxv1alpha1.Loop, from cox
 
 // resolveBaseCommit dispatches to the test seam (readBaseCommit field) when it
 // is set, otherwise to the default APIReader-based read. It returns the SHA,
-// whether the init container has terminated (done), and any error. done=false
-// means the clone is still running (the caller requeues); done=true with a valid
-// SHA means record it; done=true with an error means the init terminated with a
-// non-SHA message (a permanent failure — the caller logs and does NOT requeue
-// for baseCommit, since the sandbox stays init-failed and a requeue would not
-// change anything until the pod is recreated). The S3a envtest suite overrides
-// the field to simulate a pod; a live deployment leaves it nil and the default
-// path reads the sandbox pod's init container termination message.
+// whether the clone has terminated (done), and any error. done=false means the
+// clone is still running (the caller requeues); done=true with a valid SHA
+// means record it; done=true with an error means the clone terminated without
+// a SHA (a failure — the caller logs and does NOT requeue for baseCommit,
+// since a requeue would not change anything until the clone Job is deleted).
+// The S3a envtest suite overrides the field to simulate a pod; a live
+// deployment leaves it nil and the default path reads the CLONE POD's
+// container termination message (I284 / D146 (a): the clone moved out of the
+// sandbox pod into the <loop>-clone Job).
 func (r *LoopReconciler) resolveBaseCommit(ctx context.Context, loop *coxv1alpha1.Loop) (string, bool, error) {
 	if r.readBaseCommit != nil {
 		return r.readBaseCommit(ctx, loop)
@@ -1455,14 +1456,20 @@ func (r *LoopReconciler) resolveBaseCommit(ctx context.Context, loop *coxv1alpha
 	return r.readBaseCommitFromTerminationMessage(ctx, loop)
 }
 
-// readBaseCommitFromTerminationMessage (S3a, the reviewer's MVP fix) reads the
-// sandbox pod's init container termination message — the clone's resolved
-// commit SHA — via the operator's APIReader path (a real, non-cached client),
-// and validates it as a 40-hex commit SHA. A non-SHA message (e.g. 'no base
-// commit') means the clone failed and the read-back returns an error (the
-// caller logs and requeues). An absent pod or an init container that has not
-// terminated yet is NOT an error — it returns ("", false, nil) so the caller
-// requeues. No exec/kubelet/ReadFile access and no new RBAC are needed (the
+// readBaseCommitFromTerminationMessage (S3a, the reviewer's MVP fix; I284 /
+// D146 (a): now the CLONE POD) reads the clone Job pod's container
+// termination message — the clone's resolved commit SHA — via the operator's
+// APIReader path (a real, non-cached client), and validates it as a 40-hex
+// commit SHA. The clone pod's name is Job-generated (<job>-<suffix>), so it is
+// LISTed by the clone-for label, not Get by name. A terminated clone container
+// with a non-SHA message means the clone failed and the read-back returns an
+// error (the caller logs and requeues). An absent pod, or a pod whose clone
+// container has not terminated yet, is NOT an error — it returns
+// ("", false, nil) so the caller requeues. A pod whose clone container
+// terminated NON-ZERO is a prior attempt (the Job retries within
+// BackoffLimit): it is skipped UNLESS the Job has terminally failed, in which
+// case the read returns an error (the WorkspaceCloneFailed condition surfaces
+// the hold). No exec/kubelet/ReadFile access and no new RBAC are needed (the
 // pod's status is already readable by the operator).
 func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Context, loop *coxv1alpha1.Loop) (string, bool, error) {
 	reader := r.apiReader
@@ -1474,34 +1481,47 @@ func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Contex
 		// silently used when the APIReader is available.)
 		reader = r
 	}
-	pod := &corev1.Pod{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("read sandbox pod for baseCommit: %w", err)
+	pods := &corev1.PodList{}
+	if err := reader.List(ctx, pods, client.MatchingLabels{cloneForLabel: loop.Name}, client.InNamespace(loop.Namespace)); err != nil {
+		return "", false, fmt.Errorf("list clone pods for baseCommit: %w", err)
 	}
-	// Find the init container by name. done=false means the clone is still
-	// running (or the pod is absent): the caller requeues. done=true means the
-	// init has terminated (valid SHA -> record; non-SHA -> permanent failure,
-	// log, do NOT requeue).
-	for i := range pod.Status.InitContainerStatuses {
-		ics := &pod.Status.InitContainerStatuses[i]
-		if ics.Name != workspaceInitContainerName {
-			continue
-		}
-		if ics.State.Terminated == nil {
-			// Pending: the clone has not finished — requeue (bounded: this only
-			// fires while the init is still running; once it terminates the
-			// message is read and the requeue stops).
-			return "", false, nil
-		}
-		if !isCommitSHA(ics.State.Terminated.Message) {
-			return "", true, fmt.Errorf("init container termination message is not a commit SHA: %q", ics.State.Terminated.Message)
-		}
-		return strings.TrimSpace(ics.State.Terminated.Message), true, nil
+	job := &batchv1.Job{}
+	jobErr := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: cloneJobName(loop.Name)}, job)
+	if jobErr != nil && !apierrors.IsNotFound(jobErr) {
+		return "", false, fmt.Errorf("read clone Job for baseCommit: %w", jobErr)
 	}
-	return "", false, nil // no init container registered yet (pod created, init not run)
+	// A prior failed attempt (a non-zero exit) is expected while the Job
+	// retries; it becomes a terminal read only once the Job has terminally
+	// failed.
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		for j := range pod.Status.ContainerStatuses {
+			cs := &pod.Status.ContainerStatuses[j]
+			if cs.Name != "clone" {
+				continue
+			}
+			if cs.State.Terminated == nil {
+				// Running or waiting: the clone has not finished — requeue
+				// (bounded: it only fires while the clone is still running).
+				return "", false, nil
+			}
+			if cs.State.Terminated.ExitCode != 0 {
+				// A prior failed attempt (the Job retries within
+				// BackoffLimit): keep waiting, unless the Job is terminally
+				// failed — then stop (the WorkspaceCloneFailed condition is
+				// surfaced by ensureCloneJob).
+				if jobErr == nil && r.cloneJobFailed(job) {
+					return "", true, fmt.Errorf("the clone Job %s has terminally failed (the git clone did not complete within its retries)", job.Name)
+				}
+				return "", false, nil
+			}
+			if !isCommitSHA(cs.State.Terminated.Message) {
+				return "", true, fmt.Errorf("clone container termination message is not a commit SHA: %q", cs.State.Terminated.Message)
+			}
+			return strings.TrimSpace(cs.State.Terminated.Message), true, nil
+		}
+	}
+	return "", false, nil // no clone pod registered yet (Job created, pod not scheduled)
 }
 
 // isCommitSHA reports whether s is a 40-character lowercase hex string — the
@@ -2430,20 +2450,19 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	if fw, ok := r.sandboxFenceWait(); ok {
 		initContainers = append(initContainers, fw)
 	}
-	// S4 review P1 (R18, ADR-0006): the workspace init container (git clone
-	// with the credential mounted) runs ONLY on the first clone (baseCommit
-	// empty). Once status.baseCommit is pinned (immutable, ADR-0005 D10), the
-	// PVC already holds the repo and nothing needs git or the credential:
-	// later phases build the sandbox with NO init-workspace and NO
-	// workspace-creds volume, so the credential is never present next to the
-	// agent-controlled /workspace/.git (agent-planted hooks or git config
-	// could not run while the credential is mounted). readBaseCommit is
-	// skipped once baseCommit is set. If the spec flips between first and
-	// later phases, the desired-phase annotation recycle already replaces the
-	// pod.
-	if loop.Spec.Workspace.Repo != "" && loop.Status.BaseCommit == "" {
-		initContainers = append(initContainers, r.workspaceInitContainer(loop))
-	}
+	// I284 / D146 (a): the first clone no longer runs in this pod. It used to
+	// be the init-workspace init container (the git clone with the credential
+	// mounted), present only while status.baseCommit was empty (ADR-0005 D10:
+	// once pinned, the PVC already holds the repo). NetworkPolicy has no
+	// per-container scoping, so that container's repo egress rule was
+	// pod-wide — the agent container could reach the repo host for the whole
+	// Loop's life (the I284 finding). The clone now runs in the dedicated
+	// operator-owned Job <loop>-clone (ensureCloneJob,
+	// docs/I284A-CLONE-JOB.md) with its OWN NetworkPolicy and its OWN copy of
+	// the credential (ADR-0006 holds: the credential is never present next to
+	// the agent container). The sandbox is held Suspended by the clone gate
+	// (cloneGateSuspended) until the clone pod is gone (it holds the RWO
+	// workspace PVC).
 	// S4 (ADR-0004; B3 approval files): the phase-init container materialises
 	// the operator's status.desiredPhase into <workspace>/.coxswain/
 	// desired-phase (the runner's read channel; the operator is the sole
@@ -2512,34 +2531,16 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 			SizeLimit: tmpSizeLimit(loop),
 		}}},
 	}
-	// S3a (ADR-0006): the git credential Secret is a volume on the sandbox
-	// pod ONLY to reach the init container; the agent has no such mount
-	// (zero credentials in the agent). Mounted read-only with the default 0644
-	// mode so the init container's inline credential helper can read it. The
-	// Secret MUST be a standard kubernetes.io/basic-auth Secret carrying the
-	// keys 'username' and 'password' (the same shape as the samples
-	// 'samples-git-cred'); the items mapping mounts ONLY those two keys as
-	// /workspace-creds/username and /workspace-creds/password. (A plain mount
-	// with a SubPath that names a missing key makes the kubelet mount an empty
-	// DIRECTORY — the items form names the keys explicitly and fails loud at
-	// pod start instead.)
-	if loop.Spec.Workspace.Repo != "" && loop.Spec.Workspace.GitCredentialSecret != "" && loop.Status.BaseCommit == "" {
-		// S4 review P1 (R18, ADR-0006): the credential volume exists ONLY for
-		// the first clone (baseCommit empty, init-workspace present). Once the
-		// base SHA is pinned it is omitted — the credential must not sit on the
-		// pod while the agent-controlled .git is present (no init-workspace to
-		// run git against it anymore).
-		volumes = append(volumes, corev1.Volume{
-			Name: workspaceCredsVolume,
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: loop.Spec.Workspace.GitCredentialSecret,
-				Items: []corev1.KeyToPath{
-					{Key: workspaceCredsUsernameKey, Path: workspaceCredsUsernameKey},
-					{Key: workspaceCredsPasswordKey, Path: workspaceCredsPasswordKey},
-				},
-			}},
-		})
-	}
+	// I284 / D146 (a): the git credential Secret is NO LONGER a volume on the
+	// sandbox pod. It used to be a volume ONLY to reach the init-workspace
+	// init container (the first clone), mounted read-only, the agent having no
+	// such mount (ADR-0006: zero credentials in the agent); the Secret MUST
+	// be a standard kubernetes.io/basic-auth Secret carrying the keys
+	// 'username' and 'password' (the same shape as the samples
+	// 'samples-git-cred'), the items mapping mounting ONLY those two keys.
+	// The clone now runs in the <loop>-clone Job (buildCloneJob), which mounts
+	// the credential into the Job pod only — the agent-controlled
+	// /workspace/.git is never next to a mounted credential.
 	return []corev1.Container{agentContainer}, initContainers, volumes
 }
 
@@ -3070,6 +3071,24 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// D142(a) (I273): before the FIRST probe result a new leader's holder is
 	// Unknown. A sandbox that already runs with NetworkEnforced=True recorded
 	// keeps running (only creation is held); the first result re-gates it.
+	// The D142(a) early return sits AFTER the clone gate below: the clone hold
+	// is a safety property (the clone pod holds the RWO workspace PVC), so the
+	// narrow pre-probe running window must never release a sandbox whose clone
+	// is not done.
+	// I284 / D146 (a): hold the sandbox Suspended while the FIRST clone is not
+	// done — the clone Job (<loop>-clone) is not Succeeded, or its pod still
+	// exists (it holds the RWO workspace PVC; the sandbox must not be
+	// scheduled onto it even after status.baseCommit is recorded, e.g. an
+	// operator restart between the record and the pod delete). Order-
+	// independent (it reads the live objects): the clone Job is ensured AFTER
+	// ensureSandbox in the same reconcile, so the gate must not assume the Job
+	// exists. Fails closed on a read error (a hold is the safe direction: the
+	// PVC is RWO). This gate is LAST so the gates above still run and surface
+	// their conditions (e.g. ModelProxyNotReady — F93a: an early return here
+	// hid the proxy hold behind the clone hold).
+	if r.cloneGateSuspended(ctx, loop) {
+		return true
+	}
 	if r.cniPreProbeRunning(ctx, loop) {
 		return false
 	}
@@ -3226,14 +3245,15 @@ func (r *LoopReconciler) ensureLoopArtifacts(ctx context.Context, loop *coxv1alp
 	return r.ensureMemoryPVC(ctx, loop)
 }
 
-// recordBaseCommitFromInit records status.baseCommit from the workspace clone's
-// init container termination message (the S3 baseCommit pattern; ADR-0005 D10
-// immutable once set). It returns (pending, changed): pending is true when the
-// clone is still running (the final return requeues on it) and changed is true
-// when the SHA was recorded this reconcile. Extracted from Reconcile for
-// gocyclo; the semantics (bounded requeue, log-only on a failed clone, no early
-// return) are unchanged.
-func (r *LoopReconciler) recordBaseCommitFromInit(ctx context.Context, loop *coxv1alpha1.Loop) (bool, bool) {
+// recordBaseCommitFromClone records status.baseCommit from the clone Job pod's
+// container termination message (the S3 baseCommit pattern; ADR-0005 D10
+// immutable once set). I284 / D146 (a): the clone moved out of the sandbox pod
+// into the <loop>-clone Job, so the read-back now reads the clone pod. It
+// returns (pending, changed): pending is true when the clone is still running
+// (the final return requeues on it) and changed is true when the SHA was
+// recorded this reconcile. Extracted from Reconcile for gocyclo; the semantics
+// (bounded requeue, log-only on a failed clone, no early return) are unchanged.
+func (r *LoopReconciler) recordBaseCommitFromClone(ctx context.Context, loop *coxv1alpha1.Loop) (bool, bool) {
 	if loop.Spec.Workspace.Repo == "" || loop.Status.BaseCommit != "" {
 		return false, false
 	}
@@ -5318,6 +5338,14 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	deliverPeer := networkingv1.NetworkPolicyPeer{
 		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{deliverForLabel: loopName}},
 	}
+	// I284 / D146 (a): the clone Job's pod ALSO traverses the egress proxy
+	// (an external repo's first clone fetches through it — the same F8 shape
+	// as the verify/deliver pods above). Its label is
+	// coxswain.io/clone-for=<loop>; without this peer the proxy times out
+	// the clone fetch.
+	clonePeer := networkingv1.NetworkPolicyPeer{
+		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{cloneForLabel: loopName}},
+	}
 	// P5c (R31 kind finding): the memory-writer Job's curator call goes to
 	// this SAME model proxy pod (its egress netpol allows the proxy pod,
 	// loop_memory_writer_job.go), so the proxy's INGRESS must admit the
@@ -5359,45 +5387,13 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 		To:    []networkingv1.NetworkPolicyPeer{dnsPeer()},
 		Ports: dnsPorts(),
 	})
-	// S3a: the sandbox pod's init container (init-workspace) runs git clone from
-	// spec.workspace.repo. NetworkPolicy has no per-container scoping — the
-	// init container and the agent share this pod's egress. The init container
-	// runs to completion BEFORE the agent starts, so allowing the repo host here
-	// does NOT widen the agent's runtime egress (the agent is a separate
-	// process, and the init container's network use is bounded by its clone).
-	// The repo host:port (not general egress) is allowed, plus DNS. This is the
-	// ONLY extra egress the init container adds; everything else stays
-	// proxy + DNS (+ egress proxy when network allows exist). When the repo
-	// host is not resolvable to a NetworkPolicy peer (external FQDN), no repo
-	// rule is added (fail-closed) — the clone then relies on the egress proxy
-	// (if present) or fails. A repo-less Loop adds no repo rule.
-	// P3 (known limitation, MVP): the repo rule is pod-wide (NetworkPolicy has
-	// no per-container scoping), so the AGENT container can also reach the repo
-	// host (anonymous read of every repo there). The init container's clone is
-	// bounded by its own network use, but the rule itself cannot be scoped to
-	// a single container. Accepted for the MVP; see the PR's Known limitations.
-	if loop.Spec.Workspace.Repo != "" {
-		if peer := repoPeer(loop.Spec.Workspace.Repo, r.serviceNamespaceFromHost); peer != nil {
-			port := intstrPtr32(int32(workspaceRepoPort(loop.Spec.Workspace.Repo)))
-			agentEgress = append(agentEgress, networkingv1.NetworkPolicyEgressRule{
-				To:    []networkingv1.NetworkPolicyPeer{*peer},
-				Ports: []networkingv1.NetworkPolicyPort{{Port: port, Protocol: new(corev1.ProtocolTCP)}},
-			})
-		} else if r.workspaceInitNeedsProxy(loop) {
-			// S6: an EXTERNAL repo host (repoPeer nil) has no expressible
-			// repo rule (NetworkPolicy cannot name hostnames) — the first
-			// clone must traverse the egress proxy. The proxy's SNI
-			// allowlist is the union of the AgentPolicy network allows and
-			// the repo host (ensureEgressProxy), and the init container's
-			// git fetch is routed through the proxy env (buildWorkspaceInit
-			// Container). An in-cluster repo keeps the direct repo-peer
-			// rule above (no proxy hop).
-			agentEgress = append(agentEgress, networkingv1.NetworkPolicyEgressRule{
-				To:    []networkingv1.NetworkPolicyPeer{egressProxyPeer},
-				Ports: []networkingv1.NetworkPolicyPort{{Port: intstrPtr32(egressProxyPort), Protocol: new(corev1.ProtocolTCP)}},
-			})
-		}
-	}
+	// I284 / D146 (a): the first clone no longer runs in this pod (it used to
+	// be the init-workspace init container, whose repo egress rule was
+	// pod-wide — the agent container could reach the repo host for the whole
+	// Loop's life). The clone now runs in the dedicated operator-owned Job
+	// <loop>-clone, which carries the repo egress in ITS OWN netpol
+	// (<loop>-clone-netpol, ensureCloneNetworkPolicy): this policy has NO
+	// repo rule, for any repo shape (docs/I284A-CLONE-JOB.md).
 
 	// D41d: the agent's egress to the tool proxies (one egress rule per tool
 	// in the effective policy, port 8080 TCP to the tool proxy's disjoint
@@ -5552,10 +5548,11 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 				Ingress: []networkingv1.NetworkPolicyIngressRule{
 					{
 						// F8 (dogfood 2 finding): admit the agent AND the verify/deliver
-						// Job pods (the latter also traverse the proxy, D61/I42d). The
-						// agent-only peer blocked the verify clone-base fetch (the F8
+						// Job pods (the latter also traverse the proxy, D61/I42d).
+						// The agent-only peer blocked the verify clone-base fetch (the F8
 						// dogfood: verify stuck in Verifying, clone-base exit 128).
-						From:  []networkingv1.NetworkPolicyPeer{agentPeer, verifyPeer, deliverPeer},
+						// I284: the clone Job's pod too (the first clone's external fetch).
+						From:  []networkingv1.NetworkPolicyPeer{agentPeer, verifyPeer, deliverPeer, clonePeer},
 						Ports: []networkingv1.NetworkPolicyPort{{Port: intstrPtr32(egressProxyPort), Protocol: new(corev1.ProtocolTCP)}},
 					},
 				},
@@ -6590,6 +6587,12 @@ func (r *LoopReconciler) ensureProxyAndNetPolicies(ctx context.Context, loop *co
 	}
 	// I42b: the egress proxy pod + Service (gated on network allows).
 	if err := r.ensureEgressProxy(ctx, loop); err != nil {
+		return false, err
+	}
+	// I284 / D146 (a): the clone Job + its NetworkPolicy (gated on a first
+	// clone being needed: repo set, baseCommit empty). The egress proxy is
+	// ensured first (an external repo's clone traverses it).
+	if err := r.ensureCloneJob(ctx, loop); err != nil {
 		return false, err
 	}
 	// D41c: the per-tool proxy pod + Service (gated on the effective tool

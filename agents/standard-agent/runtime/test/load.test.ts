@@ -17,7 +17,7 @@ test('Packaging Entry Point Exports: a packed bundle loads, every registry resol
   assert.deepEqual([...pkg.defs.prompts.keys()], ['hello_prompt']);
   assert.deepEqual([...pkg.defs.tools.keys()], ['multiply']);
   assert.deepEqual([...pkg.defs.models.keys()], ['lab_qwen']);
-  assert.equal(pkg.defs.hooks.size, 0);
+  assert.deepEqual([...pkg.defs.hooks.keys()], ['hookcheck']);
 });
 
 test('Packaging: the bundle is one self-contained ESM (no import left)', async () => {

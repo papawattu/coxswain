@@ -15,6 +15,7 @@ import type { NamespaceContext } from '@standardagents/spec';
 import type { Issue } from './issues.ts';
 import type { Loaded, LoadedPackage, Registry } from './load.ts';
 import { argsJSONSchema } from './tools.ts';
+import { THREAD_HOOK_NAMES, USER_HOOK_NAMES } from './hooks.ts';
 
 const RESERVED = new Set<string>(RESERVED_RELATIONSHIP_NAMES);
 // Keys that only a SubagentRelationship has; on a prompt tools entry they mean
@@ -53,7 +54,43 @@ export function validatePackage(pkg: LoadedPackage, registry: Registry): Issue[]
   for (const [key, def] of pkg.defs.prompts) validatePrompt(key, def, push, pkg, has, callable);
   validateModels(pkg, push, has);
   for (const [key, def] of pkg.defs.tools) validateTool(key, def, push, callable);
+  validateHooks(pkg, push);
+  // Agents/Prompts: the hooks arrays reference defined hooks (a declared hook
+  // that does not exist fails composition closed at run time; say so here).
+  const refs = (kind: 'agents' | 'prompts') => {
+    for (const [key, def] of pkg.defs[kind]) {
+      if (def.hooks === undefined) continue;
+      if (!Array.isArray(def.hooks) || def.hooks.some((h) => typeof h !== 'string')) {
+        push('hooks_invalid', `${kind}.${key}.hooks`, 'hooks must be an array of hook ids');
+        continue;
+      }
+      (def.hooks as string[]).forEach((h, i) => {
+        if (!pkg.defs.hooks.has(h)) push('hook_undefined', `${kind}.${key}.hooks[${i}]`, `hook '${h}' is not defined in this package; composition fails closed (Hooks §1.3)`);
+      });
+    }
+  };
+  refs('agents');
+  refs('prompts');
   return issues;
+}
+
+/** Hooks §1.2: id (snake_case, must equal the registry key), hook (a thread-scoped name), execute. */
+function validateHooks(pkg: LoadedPackage, push: Push) {
+  for (const [key, def] of pkg.defs.hooks) {
+    const base = `hooks.${key}`;
+    const hook = def.hook;
+    if (typeof hook !== 'string' || !THREAD_HOOK_NAMES.includes(hook as (typeof THREAD_HOOK_NAMES)[number])) {
+      push('hook_name_invalid', `${base}.hook`, `hook must be one of the thread-scoped hook names (Hooks §1.1)${USER_HOOK_NAMES.includes(hook as string) ? '; user-scoped hooks take a UserState and are not thread composition sources (Hooks §1.3)' : ''}`);
+    }
+    if (typeof def.id !== 'string' || !def.id) {
+      push('hook_id_missing', `${base}.id`, 'id must be a non-empty string (Hooks §1.2)');
+    } else if (!/^[a-z][a-z0-9_]*$/.test(def.id)) {
+      push('hook_id_invalid', `${base}.id`, `id must be snake_case: '${def.id}' (Hooks §1.2)`);
+    } else if (def.id !== key) {
+      push('package_name_mismatch', `${base}.id`, `registry key '${key}' differs from the hook's id '${def.id}'`);
+    }
+    if (typeof def.execute !== 'function') push('hook_execute_missing', `${base}.execute`, 'a hook must have an execute function (Hooks §1.2)');
+  }
 }
 
 function validateAgent(key: string, def: Loaded, push: Push, registry: Registry, ns: NamespaceContext, has: (k: 'prompts' | 'handlers' | 'tools', n: string) => boolean) {

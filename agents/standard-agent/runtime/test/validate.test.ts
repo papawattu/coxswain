@@ -252,3 +252,57 @@ test('Tools: a function tool without execute is rejected', async () => {
 test('Tools: args that cannot become a provider JSON Schema are rejected at definition time', async () => {
   assert.deepEqual(at(await issuesOf(tool({ args: { not: 'a zod schema' } }))), ['error tool_args_invalid @ tools.t.args']);
 });
+
+// --- Hooks (Hooks §1.2; Runtime §7 composition) ------------------------------
+
+const hook = (h: Record<string, unknown>, key = 'h') => packageModule({ hooks: { [key]: { id: key, hook: 'after_system_message', execute: async () => null, ...h } } });
+
+test('Hooks §1.2: a well-formed hook definition has no issues', async () => {
+  assert.deepEqual(await issuesOf(hook({})), []);
+  assert.deepEqual(await issuesOf(hook({}, 'another_hook')), []);
+});
+
+test('Hooks §1.1: the hook name must be a thread-scoped hook name', async () => {
+  assert.deepEqual(at(await issuesOf(hook({ hook: 'user_client_attached' }))), ['error hook_name_invalid @ hooks.h.hook']);
+  assert.deepEqual(at(await issuesOf(hook({ hook: 'not_a_hook' }))), ['error hook_name_invalid @ hooks.h.hook']);
+  assert.deepEqual(await issuesOf(hook({ hook: 'filter_messages' })), []);
+});
+
+test('Hooks §1.2: id is required, snake_case, and must match the registry key', async () => {
+  assert.deepEqual(at(await issuesOf(hook({ id: undefined }))), ['error hook_id_missing @ hooks.h.id']);
+  assert.deepEqual(at(await issuesOf(hook({ id: 'CamelCase' }))), ['error hook_id_invalid @ hooks.h.id']);
+  assert.deepEqual(at(await issuesOf(hook({ id: 'other_id' }, 'h'))), ['error package_name_mismatch @ hooks.h.id']);
+});
+
+test('Hooks §1.2: a hook id that differs from the registry key is rejected (ids are the canonical names)', async () => {
+  const mod = packageModule({ hooks: { a: { id: 'shared', hook: 'filter_messages', execute: async () => null }, b: { id: 'shared', hook: 'prefilter_llm_history', execute: async () => null } } });
+  assert.deepEqual(at(await issuesOf(mod)), [
+    'error package_name_mismatch @ hooks.a.id',
+    'error package_name_mismatch @ hooks.b.id',
+  ]);
+});
+
+test('Hooks §1.2: execute is required', async () => {
+  assert.deepEqual(at(await issuesOf(hook({ execute: undefined }))), ['error hook_execute_missing @ hooks.h.execute']);
+});
+
+test('Agents/Prompts: a hooks entry that does not resolve is rejected; a defined hook passes', async () => {
+  const defined = packageModule({
+    hooks: { ok: { id: 'ok', hook: 'filter_messages', execute: async () => null } },
+    agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: ['ok'] } },
+  });
+  assert.deepEqual(await issuesOf(defined), []);
+  assert.deepEqual(
+    at(await issuesOf(packageModule({ agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: ['ghost'] } } }))),
+    ['error hook_undefined @ agents.a.hooks[0]'],
+  );
+  assert.deepEqual(
+    at(await issuesOf(packageModule({ prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'p', tools: [], hooks: ['ghost'] } } }))),
+    ['error hook_undefined @ prompts.p.hooks[0]'],
+  );
+});
+
+test('Agents/Prompts: hooks must be an array of strings', async () => {
+  assert.deepEqual(at(await issuesOf(packageModule({ agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: 'ghost' } } }))), ['error hooks_invalid @ agents.a.hooks']);
+  assert.deepEqual(at(await issuesOf(packageModule({ agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: ['ok', 42] } } }))), ['error hooks_invalid @ agents.a.hooks']);
+});

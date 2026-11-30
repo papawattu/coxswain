@@ -61,7 +61,14 @@ func TestF55ExternalRepoNoAllowsWaitsForEgressProxy(t *testing.T) {
 	ctx := context.Background()
 	scheme := f55Scheme(t)
 	loop := f55ExternalRepoLoop("f55-gate")
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
+	// I284 (part 1): the first clone is DONE (Succeeded clone Job, pod
+	// cleaned up; baseCommit still empty — the release contract is
+	// Succeeded + no pod, order-independent of the read-back pin) so the
+	// clone gate is open and this spec tests the egress-proxy hold, which
+	// still applies (egressProxyGateApplies is keyed on the init-clone
+	// shape, not on the clone having run).
+	cloneJob := f70SucceededCloneJob(t, loop)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, cloneJob).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
 		t.Fatalf("ensure: %v", err)
@@ -106,7 +113,10 @@ func TestF55EmptyHostRepoIsNotHeldForAProxyThatIsNeverCreated(t *testing.T) {
 	scheme := f55Scheme(t)
 	loop := f42Loop("f55-emptyhost")
 	loop.Spec.Workspace.Repo = "https://:8080/repo.git"
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
+	// I284 (part 1): the first clone is DONE (Succeeded clone Job, no pod)
+	// so the clone gate is open; the degenerate-host shape must release the
+	// sandbox (no egress proxy is created for an empty host).
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, f70SucceededCloneJob(t, loop)).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
 		t.Fatalf("ensure: %v", err)
@@ -125,7 +135,10 @@ func TestF55InClusterRepoDoesNotWaitForEgressProxy(t *testing.T) {
 	ctx := context.Background()
 	scheme := f55Scheme(t)
 	loop := f42Loop("f55-incluster")
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
+	// I284 (part 1): the first clone is DONE (Succeeded clone Job, no pod)
+	// so the clone gate is open; an in-cluster repo with no allows must
+	// release (no egress proxy is ever created for it).
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, f70SucceededCloneJob(t, loop)).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
 		t.Fatalf("ensure: %v", err)

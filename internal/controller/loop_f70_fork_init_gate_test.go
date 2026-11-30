@@ -25,6 +25,7 @@ import (
 	"context"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -82,6 +83,25 @@ func f70ReadyEgressProxy(t *testing.T, loop *coxv1alpha1.Loop) *corev1.Pod {
 	return pod
 }
 
+// f70SucceededCloneJob is a Succeeded clone Job the operator owns and no clone
+// pod (the cleanup ran) — the I284 (part 1) steady state after the first clone
+// recorded the baseCommit.
+func f70SucceededCloneJob(t *testing.T, loop *coxv1alpha1.Loop) *batchv1.Job {
+	t.Helper()
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      cloneJobName(loop.Name),
+			Namespace: loop.Namespace,
+			Labels:    map[string]string{cloneForLabel: loop.Name},
+		},
+	}
+	if err := controllerutil.SetControllerReference(loop, job, f55Scheme(t)); err != nil {
+		t.Fatalf("set owner on the clone job: %v", err)
+	}
+	job.Status = batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	return job
+}
+
 // The item: a fork whose restore completed for the CURRENT spec target is not
 // held for a workspace-init clone that will never run. Without the fix the
 // gate holds it (no egress proxy pod exists in this install).
@@ -91,14 +111,25 @@ func TestF70CompletedForkIsNotHeldForACloneItWillNotRun(t *testing.T) {
 	if !r70WorkspaceInitNeedsProxy(t, loop) {
 		t.Fatal("precondition: the init clone of an external repo would go through the egress proxy")
 	}
-	if f70Suspended(t, loop) {
-		t.Fatal("a completed fork must not be held Suspended for an egress proxy the workspace-init clone does not use (it exits on the init marker before cloning)")
+	// I284 (part 1): the clone Job took the source-marker path (no wipe, no
+	// repo dial — the restored workspace carries .coxswain/base-commit) and
+	// Succeeded WITHOUT the egress proxy being Ready; its pod is cleaned up.
+	// The fork must not be held for a proxy the clone never used: the egress
+	// gate is excluded by the completed restore (F35 marker), and the clone
+	// gate is open (Succeeded, no pod) — baseCommit empty is fine: the
+	// release contract is Succeeded + no pod, order-independent of the
+	// read-back pin.
+	if f70Suspended(t, loop, f70SucceededCloneJob(t, loop)) {
+		t.Fatal("a completed fork must not be held Suspended for an egress proxy the clone does not use (it exits on the init marker before cloning)")
 	}
 }
 
 // Control: the SAME shape without a completed restore IS held until the proxy
 // is Ready — so the fix cannot pass by deleting the workspace-init term (the
-// clone really does traverse the proxy for a fresh Loop).
+// clone really does traverse the proxy for a fresh Loop). I284 (part 1) makes
+// this stronger: release also requires the first clone to be DONE (the clone
+// Job Succeeded with its pod cleaned up) — a fresh Loop is held by the clone
+// gate even with the proxy Ready.
 func TestF70FreshLoopIsStillHeldUntilTheEgressProxyIsReady(t *testing.T) {
 	loop := f70ForkLoop("f70-fresh")
 	loop.Spec.ForkOf = nil // the same external repo, no restore
@@ -106,10 +137,13 @@ func TestF70FreshLoopIsStillHeldUntilTheEgressProxyIsReady(t *testing.T) {
 		t.Fatal("precondition: the init clone of an external repo goes through the egress proxy")
 	}
 	if !f70Suspended(t, loop) {
-		t.Fatal("a fresh external-repo Loop must stay Suspended until its egress proxy is Ready (the first clone would get connection refused)")
+		t.Fatal("a fresh external-repo Loop must stay Suspended until its egress proxy is Ready and the first clone is done (the clone would get connection refused)")
 	}
-	if f70Suspended(t, loop, f70ReadyEgressProxy(t, loop)) {
-		t.Fatal("with the egress proxy Ready the fresh Loop must be released")
+	if !f70Suspended(t, loop, f70ReadyEgressProxy(t, loop)) {
+		t.Fatal("with the egress proxy Ready but the first clone not done, the fresh Loop must still be held (the clone gate is fail-closed on the absent Job)")
+	}
+	if f70Suspended(t, loop, f70ReadyEgressProxy(t, loop), f70SucceededCloneJob(t, loop)) {
+		t.Fatal("with the egress proxy Ready and the first clone done (Succeeded Job, pod cleaned up) the fresh Loop must be released")
 	}
 }
 

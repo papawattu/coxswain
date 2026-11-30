@@ -442,6 +442,39 @@ test('Hooks §5.1/§5.5: tool_call_started/done fire exactly once per call, incl
   assert.deepEqual(done, [{ name: 'work', status: 'success' }, { name: 'boom', status: 'error' }]);
 });
 
+test('Hooks §5.1 (crash recovery): a queued tool whose result is already persisted is not re-executed on re-drain', async () => {
+  // Simulates a process death between the tool-result persist and the queue
+  // shift: the queue entry is on disk again under the same id. The once-guard
+  // (drain) must skip the re-execution — tool_call_done and the result must
+  // not fire a second time.
+  const pkg = await pkgWith({
+    tools: {
+      work: {
+        description: 'w', args: z.object({}),
+        execute: async (s: TS) => { s.queueTool('boom', {}); return ok('worked'); },
+      },
+      boom: { description: 'b', args: null, execute: async () => ok('boom-ran') },
+    },
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['work', 'boom'] } },
+  });
+  const dir = newThreadDir();
+  const fm1 = await fakeModel([reply(null, [['work', {}]]), reply('done')]);
+  await run(pkg, fm1, dir, 'go');
+  await fm1.close();
+  const before = onDisk(dir, 'messages.json');
+  const boomCall = before.map((m: Record<string, unknown>) => (typeof m.tool_calls === 'string' ? JSON.parse(m.tool_calls as string) : [])).find((c: { function: { name: string } }[]) => c.some((x) => x.function.name === 'boom'))[0];
+  const boomId = boomCall.id;
+  // Re-inject the queue entry exactly as the durable queue held it at the crash point.
+  new (await import('../src/store.ts')).ThreadStore(dir).writeQueue([{ kind: 'tool', id: boomId, name: 'boom', args: {} }]);
+  const resultsBefore = before.filter((m: Record<string, unknown>) => m.tool_call_id === boomId).length;
+  assert.equal(resultsBefore, 1);
+  const fm2 = await fakeModel([reply('again-done')]);
+  await run(pkg, fm2, dir, 'again');
+  await fm2.close();
+  const after = onDisk(dir, 'messages.json');
+  assert.equal(after.filter((m: Record<string, unknown>) => m.tool_call_id === boomId).length, 1, 'the tool result was persisted twice: the queued tool was re-executed on re-drain');
+});
+
 test('Hooks §5.1: a throwing observational hook never fails the decorated turn', async () => {
   const pkg = await pkgWith({
     prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], hooks: ['broken_started'] } },

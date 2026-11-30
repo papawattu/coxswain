@@ -84,7 +84,7 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
   **Acceptance:** one kind Loop in which every connection from the sandbox to the model proxy appears in the audit, counted against the model proxy's own request count. Or a doc change that names what is not recorded, with a grep showing the old wording is gone.
 
-- [ ] **I287: a learn-mode File record whose target is `/` panics the operator on every reconcile, and the Loop never leaves Planning**
+- [x] **I287: a learn-mode File record whose target is `/` panics the operator on every reconcile, and the Loop never leaves Planning** (`7da24d8`)
 
   **Where:** `internal/policy/suggest.go:209` (`CompactFileTargets`), the slice at `:251` in `collapseFileDirs`; called from `compactLearnFileRecords` ← `recordLearnSummary`.
 

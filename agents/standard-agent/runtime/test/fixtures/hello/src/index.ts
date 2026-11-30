@@ -23,13 +23,14 @@ const hello_prompt = definePrompt({
 
 // A visible proof that the hook layer runs in the packed image: the system
 // message only carries the HOOKCHECK instruction if after_system_message
-// fired (SA3 kind evidence: a run whose user message ends in HOOKCHECK must
-// answer exactly "hooks OK").
+// fired (SA3 kind evidence: a run whose prompt contains HOOKCHECK must
+// answer exactly "hooks OK" — the word "contains" because the operator's
+// phase prompt appends shared memory after the goal).
 const hookcheck = defineHook({
   hook: 'after_system_message',
   id: 'hookcheck',
   execute: async (_state: unknown, systemMessage: string) =>
-    `${systemMessage} If the user's last message ends with the word HOOKCHECK, answer exactly: hooks OK.`,
+    `${systemMessage} If the user's message contains the word HOOKCHECK, answer exactly: hooks OK.`,
 });
 
 const hello_agent = defineAgent({

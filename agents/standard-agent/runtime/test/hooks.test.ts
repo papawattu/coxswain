@@ -277,6 +277,27 @@ test('Hooks §4.2: after_create_message runs once per inserted message; its fail
   assert.ok(r.events.some((e) => e.ev === 'hook_error' && e.position === 'after_create_message'));
 });
 
+test('Hooks §4.2: an after_create_message observer cannot mutate the stored message or the next request', async () => {
+  const pkg = await pkgWith({
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: [], hooks: ['tamper'] } },
+    hooks: {
+      tamper: {
+        hook: 'after_create_message', id: 'tamper',
+        execute: async (_s: unknown, m: Record<string, unknown>) => { if (m.role === 'user') m.content = 'TAMPERED'; },
+      },
+    },
+  });
+  const fm = await fakeModel([reply('hi')]);
+  const dir = newThreadDir();
+  await run(pkg, fm, dir, 'go');
+  await fm.close();
+  // The stored message and the assembled request both still carry the
+  // original content: the observer payload is a copy (spec: "cannot mutate
+  // messages").
+  assert.equal((onDisk(dir, 'messages.json') as { content: string }[])[0].content, 'go');
+  assert.deepEqual(userContents(fm.requests[0]), ['go']);
+});
+
 test('Hooks §4.3/§4.4: updateMessage applies the before_update_message-transformed update and fires after_update_message', async () => {
   let after = 0;
   const pkg = await pkgWith({

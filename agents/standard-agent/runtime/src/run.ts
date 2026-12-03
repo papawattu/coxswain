@@ -246,7 +246,9 @@ class Flow {
     const created = await runner.transform('before_create_message', state, m, hookPred.message);
     this.messages.push(created);
     this.store.writeMessages(this.messages);
-    await runner.observe('after_create_message', state, [created]);
+    // A copy: the observer's payload must not reach into the stored message
+    // (spec: the after_create_message payload "cannot mutate messages").
+    await runner.observe('after_create_message', state, [structuredClone(created)]);
     return created;
   }
 
@@ -376,7 +378,9 @@ class Flow {
         await this.persistToolResult(call.id, call.name, result, side, prompt);
         ran.push({ name: call.name, args: call.arguments, result });
         this.log({ ev: 'tool', name: call.name, status: result.status, ...(result.error ? { error: result.error } : {}) });
-        await runner.observe('tool_call_done', hstate, [hookCall, result]); // §5.5: success or failure, observational
+        // A copy: the observational payload must not alias the result object
+        // the stop bindings (evaluateStop) still read from `ran`.
+        await runner.observe('tool_call_done', hstate, [hookCall, structuredClone(result)]); // §5.5: success or failure, observational
         if (this.stopped) return new Settle('idle', 'aborted');
       }
 
@@ -444,7 +448,7 @@ class Flow {
             : await runner.transform('after_tool_call_failure', hstate, result, hookPred.toolResult, [hookCall]);
           result = await runner.transform('before_store_tool_result', hstate, result, hookPred.toolResult, [hookCall]);
           await this.persistToolResult(item.id, item.name, result, side, prompt);
-          await runner.observe('tool_call_done', hstate, [hookCall, result]);
+          await runner.observe('tool_call_done', hstate, [hookCall, structuredClone(result)]);
         }
       }
       this.queue.shift();
@@ -517,7 +521,13 @@ class Flow {
       get sideBStepCount() { return flow.t.counters.sideBStepCount; },
       get stopped() { return flow.stopped; },
       stoppedBy: undefined,
-      get messageHistory() { return flow.messages; },
+      get messageHistory() {
+        // A fresh window over the CURRENT persisted history (spec: "live
+        // chronological persisted history"): each read reflects what is
+        // persisted now, and the copies keep hook and tool mutations out of
+        // the store.
+        return flow.messages.map((m) => structuredClone(m));
+      },
       forceTurn: (s: 'a' | 'b') => { flow.forced = s; },
       stop: () => { flow.stopped = true; },
       abortSignal: this.o.signal ?? new AbortController().signal,
@@ -538,9 +548,15 @@ class Flow {
         if (opt.order === 'desc') all = [...all].reverse();
         const off = opt.offset ?? 0;
         const page = all.slice(off, opt.limit !== undefined ? off + opt.limit : undefined);
-        return { messages: page, total: all.length, hasMore: off + page.length < all.length };
+        // Copies: the read surface cannot be used to reach into the persisted
+        // messages (spec: message operations receive payloads that "cannot
+        // mutate messages").
+        return { messages: page.map((m) => structuredClone(m)), total: all.length, hasMore: off + page.length < all.length };
       },
-      getMessage: async (id: string) => flow.messages.find((m) => m.id === id) ?? null,
+      getMessage: async (id: string) => {
+        const found = flow.messages.find((m) => m.id === id);
+        return found ? structuredClone(found) : null;
+      },
       queueMessage: async (input: QueueMessageInput) => {
         flow.queue.push({ kind: 'message', message: newMessage(input, input.role === 'user' ? 'b' : 'a', 'pending') });
         flow.store.writeQueue(flow.queue);
@@ -566,7 +582,7 @@ class Flow {
         const created = await runner.gate('before_create_message', st, m, hookPred.message);
         flow.messages.push(created);
         flow.store.writeMessages(flow.messages);
-        await runner.observe('after_create_message', st, [created]);
+        await runner.observe('after_create_message', st, [structuredClone(created)]);
         return created;
       },
       // Hooks §4.3/§4.4: before_update_message transforms the update data
@@ -586,7 +602,7 @@ class Flow {
         };
         flow.messages[idx] = updated;
         flow.store.writeMessages(flow.messages);
-        await runner.observe('after_update_message', st, [updated]);
+        await runner.observe('after_update_message', st, [structuredClone(updated)]);
         return updated;
       },
       // Threads: tool call results are cascade-deleted when their parent

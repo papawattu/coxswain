@@ -1232,7 +1232,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	// ensureEgressProxy). The proxy env vars route git's fetch through the
 	// egress proxy Service; NO_PROXY keeps in-cluster egress (the workspace
 	// PVC, the model proxy) direct. Mirrors the deliver Job's clone-base (I42d)
-	// and the workspace init container's S6 proxy env. An in-cluster repo
+	// and the workspace clone container's S6 proxy env. An in-cluster repo
 	// (repoPeer non-nil) keeps the direct path — no proxy env.
 	if r.verifyNeedsProxy(loop) {
 		cloneCt.Env = append(cloneCt.Env, r.egressProxyEnv(loop)...)

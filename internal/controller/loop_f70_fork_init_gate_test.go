@@ -113,12 +113,13 @@ func TestF70CompletedForkIsNotHeldForACloneItWillNotRun(t *testing.T) {
 	}
 	// I284 (part 1): the clone Job took the source-marker path (no wipe, no
 	// repo dial — the restored workspace carries .coxswain/base-commit) and
-	// Succeeded WITHOUT the egress proxy being Ready; its pod is cleaned up.
-	// The fork must not be held for a proxy the clone never used: the egress
-	// gate is excluded by the completed restore (F35 marker), and the clone
-	// gate is open (Succeeded, no pod) — baseCommit empty is fine: the
-	// release contract is Succeeded + no pod, order-independent of the
-	// read-back pin.
+	// Succeeded WITHOUT the egress proxy being Ready; its pod is cleaned up
+	// and the read-back pinned the marker SHA (the operator pins before the
+	// cleanup deletes the pod). The fork must not be held for a proxy the
+	// clone never used: the egress gate is excluded by the completed restore
+	// (F35 marker), and the clone gate is open (baseCommit pinned, no live
+	// pod).
+	loop.Status.BaseCommit = s3BaseCommitSHA
 	if f70Suspended(t, loop, f70SucceededCloneJob(t, loop)) {
 		t.Fatal("a completed fork must not be held Suspended for an egress proxy the clone does not use (it exits on the init marker before cloning)")
 	}
@@ -127,9 +128,11 @@ func TestF70CompletedForkIsNotHeldForACloneItWillNotRun(t *testing.T) {
 // Control: the SAME shape without a completed restore IS held until the proxy
 // is Ready — so the fix cannot pass by deleting the workspace-init term (the
 // clone really does traverse the proxy for a fresh Loop). I284 (part 1) makes
-// this stronger: release also requires the first clone to be DONE (the clone
-// Job Succeeded with its pod cleaned up) — a fresh Loop is held by the clone
-// gate even with the proxy Ready.
+// this stronger: release also requires the first clone to be DONE and PINNED
+// (the clone Job Succeeded with its pod cleaned up and status.baseCommit
+// recorded — the evidence-gone case, a Succeeded Job with no live pod but no
+// pinned SHA, holds fail-closed) — a fresh Loop is held by the clone gate
+// even with the proxy Ready.
 func TestF70FreshLoopIsStillHeldUntilTheEgressProxyIsReady(t *testing.T) {
 	loop := f70ForkLoop("f70-fresh")
 	loop.Spec.ForkOf = nil // the same external repo, no restore
@@ -142,8 +145,11 @@ func TestF70FreshLoopIsStillHeldUntilTheEgressProxyIsReady(t *testing.T) {
 	if !f70Suspended(t, loop, f70ReadyEgressProxy(t, loop)) {
 		t.Fatal("with the egress proxy Ready but the first clone not done, the fresh Loop must still be held (the clone gate is fail-closed on the absent Job)")
 	}
+	// The clone is done: Succeeded Job, pod cleaned up, and the read-back
+	// PINNED the SHA — only then does the clone gate open.
+	loop.Status.BaseCommit = s3BaseCommitSHA
 	if f70Suspended(t, loop, f70ReadyEgressProxy(t, loop), f70SucceededCloneJob(t, loop)) {
-		t.Fatal("with the egress proxy Ready and the first clone done (Succeeded Job, pod cleaned up) the fresh Loop must be released")
+		t.Fatal("with the egress proxy Ready and the first clone done and pinned (Succeeded Job, pod cleaned up, baseCommit set) the fresh Loop must be released")
 	}
 }
 

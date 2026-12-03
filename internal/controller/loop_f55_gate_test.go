@@ -61,14 +61,13 @@ func TestF55ExternalRepoNoAllowsWaitsForEgressProxy(t *testing.T) {
 	ctx := context.Background()
 	scheme := f55Scheme(t)
 	loop := f55ExternalRepoLoop("f55-gate")
-	// I284 (part 1): the first clone is DONE (Succeeded clone Job, pod
-	// cleaned up; baseCommit still empty — the release contract is
-	// Succeeded + no pod, order-independent of the read-back pin) so the
-	// clone gate is open and this spec tests the egress-proxy hold, which
-	// still applies (egressProxyGateApplies is keyed on the init-clone
-	// shape, not on the clone having run).
-	cloneJob := f70SucceededCloneJob(t, loop)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, cloneJob).Build()
+	// I284 (part 1) + R65 P2-b: while the first clone is PENDING
+	// (status.baseCommit empty — no clone Job yet) the egress-proxy gate
+	// term is active for the external init clone, so the sandbox waits for
+	// the proxy; the clone gate holds too (fail-closed on the empty
+	// baseCommit). The release contract: the read-back pins the SHA and no
+	// live clone pod remains.
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
 		t.Fatalf("ensure: %v", err)
@@ -99,8 +98,15 @@ func TestF55ExternalRepoNoAllowsWaitsForEgressProxy(t *testing.T) {
 			t.Fatal(err2)
 		}
 	}
+	if !r.sandboxSuspendedByGate(ctx, loop) {
+		t.Fatal("with the egress proxy Ready but the first clone still pending (baseCommit empty), the sandbox must still be held (the clone gate is fail-closed)")
+	}
+	// The clone is done: the read-back pinned the SHA, the Job is Succeeded
+	// and its pod is cleaned up. The proxy gate term drops with the pin
+	// (the init clone will never run again) and the clone gate opens.
+	loop.Status.BaseCommit = s3BaseCommitSHA
 	if r.sandboxSuspendedByGate(ctx, loop) {
-		t.Fatal("with the egress proxy Ready the sandbox must be released")
+		t.Fatal("with the first clone done and pinned (Succeeded Job, pod cleaned up, baseCommit set) the sandbox must be released")
 	}
 }
 
@@ -113,9 +119,10 @@ func TestF55EmptyHostRepoIsNotHeldForAProxyThatIsNeverCreated(t *testing.T) {
 	scheme := f55Scheme(t)
 	loop := f42Loop("f55-emptyhost")
 	loop.Spec.Workspace.Repo = "https://:8080/repo.git"
-	// I284 (part 1): the first clone is DONE (Succeeded clone Job, no pod)
-	// so the clone gate is open; the degenerate-host shape must release the
-	// sandbox (no egress proxy is created for an empty host).
+	// I284 (part 1) + R65 P2-b: the degenerate-host shape is checked while
+	// the clone is pending (baseCommit empty — needs=true, created=false,
+	// so no egress proxy is ever created). Once the clone is done and
+	// pinned, the shape must release even though no proxy pod exists.
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, f70SucceededCloneJob(t, loop)).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
@@ -125,19 +132,29 @@ func TestF55EmptyHostRepoIsNotHeldForAProxyThatIsNeverCreated(t *testing.T) {
 		t.Fatalf("precondition: needs=%v created=%v, want needs=true created=false (the degenerate shape)",
 			r.workspaceInitNeedsProxy(loop), r.workspaceInitProxyCreated(loop))
 	}
+	// The clone is done: the read-back pinned the SHA, the Job is Succeeded
+	// and its pod is cleaned up. The egress-proxy gate term is keyed on the
+	// proxy being CREATED (creation predicate), and no host means it never
+	// is — so the gate must not wait for a proxy that does not exist (it
+	// would hold Suspended forever with no condition).
+	loop.Status.BaseCommit = s3BaseCommitSHA
 	if r.sandboxSuspendedByGate(ctx, loop) {
 		t.Fatal("no egress proxy is created for an empty host, so the gate must not hold the sandbox for one")
 	}
 }
 
-// Positive control: an in-cluster repo needs no proxy, so no proxy pod is no hold.
+// Positive control: an in-cluster repo needs no proxy, so no proxy pod is no
+// hold. R65 P2-b: the release requires the pin (a Succeeded Job with its pod
+// gone but no pinned SHA holds — the evidence-gone case), so the done shape
+// is pinned + no live pod.
 func TestF55InClusterRepoDoesNotWaitForEgressProxy(t *testing.T) {
 	ctx := context.Background()
 	scheme := f55Scheme(t)
 	loop := f42Loop("f55-incluster")
-	// I284 (part 1): the first clone is DONE (Succeeded clone Job, no pod)
-	// so the clone gate is open; an in-cluster repo with no allows must
-	// release (no egress proxy is ever created for it).
+	// I284 (part 1): the first clone is DONE (Succeeded clone Job, no pod,
+	// baseCommit pinned) so the clone gate is open; an in-cluster repo with
+	// no allows must release (no egress proxy is ever created for it).
+	loop.Status.BaseCommit = s3BaseCommitSHA
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop, f70SucceededCloneJob(t, loop)).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {

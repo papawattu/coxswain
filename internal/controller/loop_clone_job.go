@@ -136,6 +136,7 @@ func (r *LoopReconciler) buildCloneJob(loop *csxv1alpha1.Loop) *batchv1.Job {
 	noToken := false
 	backoffLimit := cloneJobBackoffLimit
 	activeDeadline := cloneJobActiveDeadlineSeconds
+	nonRootFSGroup := int64(65532)
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cloneJobName(loop.Name),
@@ -158,6 +159,15 @@ func (r *LoopReconciler) buildCloneJob(loop *csxv1alpha1.Loop) *batchv1.Job {
 					AutomountServiceAccountToken: &noToken,
 					Volumes:                      volumes,
 					Containers:                   []corev1.Container{c},
+					// P2-a (R65 review): fsGroup so the FRESH per-Loop workspace
+					// PVC (root-owned, 0755) is writable by the clone container,
+					// which runs as 65532 (the container-level hardening —
+					// RunAsNonRoot, RunAsUser/Group 65532, seccomp RuntimeDefault
+					// — is the container's own, from buildWorkspaceInitContainer;
+					// the sandbox pod sets the same pod-level FSGroup). Without
+					// it, `git init` on the fresh PVC fails (operation not
+					// permitted) and the clone retries to exhaustion.
+					SecurityContext: &corev1.PodSecurityContext{FSGroup: &nonRootFSGroup},
 				},
 			},
 		},
@@ -250,13 +260,14 @@ func (r *LoopReconciler) cloneJobOutcome(ctx context.Context, loop *csxv1alpha1.
 	return nil
 }
 
-// cloneJobFailed reports a TERMINAL Job failure: failed >= backoffLimit, or a
-// true JobFailed condition (e.g. DeadlineExceeded, which can be set while
-// status.failed is 0 — the deliver Job's deliverJobFailedCondition shape).
+// cloneJobFailed reports a TERMINAL Job failure: the JobFailed condition
+// (the deliverJobFailedCondition shape). The Job controller sets it only when
+// retries are EXHAUSTED (status.failed > backoffLimit) or the active deadline
+// passed (DeadlineExceeded, which can be set while status.failed is 0). Keying
+// on status.failed >= backoffLimit would declare terminal failure one attempt
+// too early: with backoffLimit 3 the Job is still entitled to a fourth pod
+// while failed = 3 (R65 review P3-a).
 func (r *LoopReconciler) cloneJobFailed(job *batchv1.Job) bool {
-	if job.Spec.BackoffLimit != nil && job.Status.Failed >= *job.Spec.BackoffLimit {
-		return true
-	}
 	for _, c := range job.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
 			return true
@@ -399,37 +410,51 @@ func (r *LoopReconciler) ensureCloneNetworkPolicy(ctx context.Context, loop *csx
 }
 
 // cloneGateSuspended is the sandbox gate for the clone: the sandbox is held
-// Suspended while a first clone is needed and the clone is not DONE — the
-// Job is not Succeeded, or the clone pod still exists (it holds the RWO
-// workspace PVC; the sandbox must not be scheduled onto it even once
-// status.baseCommit is recorded, e.g. the operator restarted between the
-// record and the pod delete). Order-independent (reads the live objects, the
-// D35a/I42c-review pattern): the clone Job is ensured AFTER ensureSandbox in
-// the same reconcile, so the gate must not assume the Job exists. Fails
-// closed on a read error.
+// Suspended fail-closed while the FIRST clone is not done —
+//
+//   - status.baseCommit is empty (any state: the Job not created yet — the
+//     clone Job is ensured AFTER ensureSandbox in the same reconcile, so the
+//     gate must not assume the Job exists and the read must be order-
+//     independent, the I42c-review-P2 pattern; the clone in progress; a
+//     terminal failure — WorkspaceCloneFailed is surfaced by
+//     cloneJobOutcome, so the hold is visible on the object, not silent —
+//     or the evidence-gone case: a Succeeded Job whose pod was deleted before
+//     the SHA was read back; the agent must not run with no pinned base);
+//
+//   - or, once status.baseCommit is recorded, a live clone pod still exists
+//     (it holds the RWO workspace PVC; the sandbox must not be scheduled onto
+//     it even once baseCommit is recorded — e.g. the operator restarted
+//     between the record and the pod delete: ensureSandbox runs BEFORE
+//     cleanupCloneJob in the same reconcile, so the reconcile right after the
+//     pin must hold).
+//
+// It fails closed on a read error (a hold is the safe direction: the PVC is
+// RWO).
 func (r *LoopReconciler) cloneGateSuspended(ctx context.Context, loop *csxv1alpha1.Loop) bool {
-	if !cloneJobNeeded(loop) {
+	if loop.Spec.Workspace.Repo == "" {
 		return false
 	}
-	job := &batchv1.Job{}
-	err := r.Get(ctx, types.NamespacedName{Name: cloneJobName(loop.Name), Namespace: loop.Namespace}, job)
+	if loop.Status.BaseCommit != "" {
+		// Pinned: the clone is done — hold only while a live clone pod still
+		// exists (the RWO PVC holder).
+		return r.clonePodStillPresent(ctx, loop)
+	}
+	// baseCommit empty: hold fail-closed (see the function comment).
+	return true
+}
+
+// clonePodStillPresent reports whether a live clone pod (the RWO workspace
+// PVC holder) still exists for the Loop, by the clone-for label through the
+// APIReader (the pod-blind pattern, as listClonePods). An unreadable list
+// fails closed (hold). A foreign pod with the same label also holds:
+// cleanupCloneJob deletes it on the same pass, so the hold always resolves.
+func (r *LoopReconciler) clonePodStillPresent(ctx context.Context, loop *csxv1alpha1.Loop) bool {
+	pods, err := r.listClonePods(ctx, loop)
 	if err != nil {
-		// Absent (not created yet / being deleted) or unreadable: hold.
-		return true
-	}
-	if job.Status.Succeeded <= 0 {
-		return true
-	}
-	pods, listErr := r.listClonePods(ctx, loop)
-	if listErr != nil {
 		return true
 	}
 	for i := range pods {
-		p := &pods[i]
-		if p.DeletionTimestamp != nil {
-			continue
-		}
-		if metav1.IsControlledBy(p, job) {
+		if pods[i].DeletionTimestamp == nil {
 			return true
 		}
 	}

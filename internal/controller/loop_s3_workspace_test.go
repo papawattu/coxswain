@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
@@ -765,6 +766,19 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "baseloop"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
+		// Wire the APIReader path (a real, non-cached client) — the seam the
+		// live deployment uses (no exec/kubelet/ReadFile access, no new RBAC).
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+
+		// Reconcile once so the operator creates the clone Job. The read-back
+		// trusts ONLY pods controlled by the CURRENT clone Job (P1-b: an
+		// orphan pod of an old Job must not pin a SHA), so the stand-in pods
+		// below carry the Job's ownerReference.
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
 		// The clone pod must exist for the read-back to find it (I284: the
 		// read-back reads the CLONE pod, not the sandbox pod). envtest has no
 		// Job controller, so create a stand-in clone pod with the expected
@@ -778,15 +792,13 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
 		}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
-		// Wire the APIReader path (a real, non-cached client) — the seam the
-		// live deployment uses (no exec/kubelet/ReadFile access, no new RBAC).
-		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		loop := s3Reconcile(r, name, ns)
 		By("recording status.baseCommit from the termination message")
 		Expect(loop.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "the operator must record the clone's SHA in status.baseCommit")
@@ -802,6 +814,7 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, otherPod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, otherPod)).To(Succeed())
 		otherPod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: strings.Repeat("0", 40)}}},
@@ -827,10 +840,14 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		By("requeuing while the clone pod has not terminated yet")
 		// No clone pod status yet: the read-back is pending, so the operator
 		// must requeue (a clone pod change does not trigger a reconcile on its
-		// own; the RequeueAfter drives the retry).
+		// own; the RequeueAfter drives the retry). This reconcile also creates
+		// the clone Job the stand-in pod must be controlled by (the read-back
+		// trusts only pods of the CURRENT Job — P1-b).
 		res, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">=", time.Second), "while baseCommit is pending the operator must requeue")
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
 
 		By("recording baseCommit once the clone pod terminates with a SHA")
 		pod := &corev1.Pod{
@@ -840,6 +857,7 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
@@ -865,6 +883,17 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "badsha"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
+		// The read-back trusts only pods controlled by the CURRENT clone Job
+		// (P1-b): reconcile once so the operator creates the Job, and give the
+		// stand-in pod its ownerReference (without it the read-back would skip
+		// the pod and this spec would pass for the wrong reason).
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name + "-clone-standin", Namespace: ns,
@@ -872,21 +901,19 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "no base commit"}}},
 		}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
-		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
-
 		By("failing the read-back on a non-SHA termination message (bounded)")
 		// The clone container terminated with a non-SHA message: the read-back
 		// fails. The requeue is BOUNDED — it stops once the clone container has
 		// terminated (a permanently-failed clone would not change on a requeue;
 		// the WorkspaceCloneFailed condition surfaces the hold).
-		_, err := r.Reconcile(ctx, req)
+		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, req.NamespacedName, got)).To(Succeed())
@@ -916,6 +943,15 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "mutlp"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
+		// The read-back trusts only pods controlled by the CURRENT clone Job
+		// (P1-b): reconcile once so the operator creates the Job, and give the
+		// stand-in pod its ownerReference.
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name + "-clone-standin", Namespace: ns,
@@ -923,6 +959,7 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
 			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
@@ -934,7 +971,6 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		// If the operator silently fell back to a scoped cache (the bug the
 		// reviewer found), this pod would not be found and baseCommit would
 		// stay empty.
-		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		loop := s3Reconcile(r, name, ns)
 		Expect(loop.Status.BaseCommit).To(Equal(s3BaseCommitSHA),
 			"the read-back MUST use the APIReader path (a pod in the envtest API server must be read); a cached-client fallback would silently skip and leave baseCommit empty")

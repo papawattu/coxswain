@@ -31,8 +31,9 @@ fence-wait, not the agent's).
 **Which step clones.**
 
 - The Job is created only when `spec.workspace.repo != ""` and
-  `status.baseCommit == ""` — the exact condition that today makes
-  `init-workspace` present on the sandbox pod.
+  `status.baseCommit == ""` — the exact condition that pre-I284 made the
+  sandbox pod carry the S3a `init-workspace` init container (that container
+  is no longer built; the Job pod is the only clone runner).
 - The Job pod runs the same pinned git image (`--workspace-git-image`,
   default a pinned alpine/git release — `loop_controller.go:540-545`) and the
   same script: the I73 wipe of an interrupted
@@ -46,8 +47,14 @@ fence-wait, not the agent's).
 - fence-wait (D38) is the Job pod's first init container: the CNI must have
   enforced the pod's own netpol before the clone dials out.
 - `status.baseCommit` is read back from the Job pod's `clone` container
-  termination message (the existing APIReader read-back, unchanged in
-  mechanism) and pinned immutable (ADR-0005 D10).
+  termination message via the existing APIReader read-back. The read-back is
+  ownership-aware and order-independent (R65 review P1-a/P1-b): it lists the
+  clone pods by the `clone-for` label, reads only pods controlled by the
+  CURRENT Job (after a repo/ref/cred drift the old Job is deleted and its pod
+  lingers — the old pod's SHA is the old URL's clone), and pins a succeeded
+  attempt (exit 0, a valid 40-hex SHA) regardless of any failed sibling pod
+  (a retried clone leaves both). The SHA is then pinned immutable
+  (ADR-0005 D10).
 
 **How the workspace reaches the sandbox.**
 
@@ -61,17 +68,22 @@ mounts at `/workspace`. The PVC is RWO: one pod at a time. The sequence is:
 4. the clone gate opens and the sandbox pod mounts the PVC.
 
 The gate reads the live objects (order-independent, the I42c-review-P2
-pattern), fails closed on a read error, and holds while a clone is needed
-and either the Job is not Succeeded or the clone pod still exists (a clone
-pod that still exists holds the RWO PVC, so the sandbox must not be
-scheduled onto it even once `status.baseCommit` is already recorded — e.g.
-the operator restarted between the record and the delete).
+pattern) and FAILS CLOSED on a read error. It holds the sandbox Suspended
+while `status.baseCommit` is empty in ANY state — the Job not created yet,
+the clone in progress, a terminal failure (surfaced as
+`WorkspaceCloneFailed`), or the evidence-gone case (a Succeeded Job whose
+pod was deleted before the SHA was read back: the agent must not run with
+no pinned base) — and, once `status.baseCommit` is recorded, while a live
+clone pod still exists (a clone pod that still exists holds the RWO PVC, so
+the sandbox must not be scheduled onto it even once the baseCommit is
+already recorded — e.g. the operator restarted between the record and the
+delete).
 
 **What happens on resume.**
 
 Resume (spec.suspend cleared, or Paused → running) does not re-clone:
-`status.baseCommit` is already pinned and the PVC already holds the repo —
-exactly as today (init-workspace was present only while baseCommit was
+`status.baseCommit` is already pinned and the PVC already holds the repo
+(exactly as before — the clone Job is created only while baseCommit was
 empty). A Loop paused while the first clone is in progress: the clone Job
 completes on its own (it is operator-owned — no model cost, no agent work),
 and the resume starts the sandbox from the completed clone. A
@@ -103,11 +115,14 @@ recreates the Job; the I73 wipe re-clones from the new URL.
 
 **Surfacing.**
 
-A terminal clone failure (Job `status.failed >= spec.backoffLimit`) holds
-the sandbox and is surfaced on the Loop as `WorkspaceCloneFailed=True` plus
-one Warning Event on the transition (the F84 / R26 I90 pattern: the hold is
-visible on the object, not silent). The condition clears when
-`status.baseCommit` is recorded or the repo is removed.
+A terminal clone failure (the Job's `JobFailed` condition is True — the Job
+controller sets it only when retries are EXHAUSTED or the active deadline
+passed; keying on `status.failed >= spec.backoffLimit` would declare
+failure one attempt too early, R65 review P3-a) holds the sandbox and is
+surfaced on the Loop as `WorkspaceCloneFailed=True` plus one Warning Event
+on the transition (the F84 / R26 I90 pattern: the hold is visible on the
+object, not silent). The condition clears when `status.baseCommit` is
+recorded or the repo is removed.
 
 ## What this does not change
 

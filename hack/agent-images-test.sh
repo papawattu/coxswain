@@ -38,10 +38,11 @@
 # Implementing commit must contain (default NOTES.md). The real gocli task is
 #   T2_GOAL="Fix Round in round.go so it rounds half away from zero. ..." T2_EXPECT=round.go
 # and then the script also runs `go test ./...` on the committed result.
-# T2_EXPECT=- expects no commit (an agent package with no file tools, e.g.
-# standard-agent's hello calculator): the Implementing claim is checked and
-# the commit check prints NOT RUN. SA2 runs standard-agent as
-#   T2_CPUS=1 T2_EXPECT=- T2_GOAL="What is 17 times 23? ..." hack/agent-images-test.sh standard-agent
+# T2_EXPECT=- expects no commit (an agent package that makes no file change):
+# the Implementing claim is checked and the commit check prints NOT RUN. Since
+# SA2b (I289) the standard-agent package is the minimal coding agent, so it
+# runs the default NOTES.md task with the usual commit check:
+#   T2_CPUS=1 hack/agent-images-test.sh standard-agent
 # (D153: the standard-agent harness gets 1 CPU).
 #
 # Usage: hack/agent-images-test.sh [agent ...]   (default: all six)
@@ -232,8 +233,8 @@ for agent in "${AGENTS[@]}"; do
   run_phase "$agent" Implementing "$WS" "$SCRATCH" "$GOAL"
   committed=$(cd "$WS" && git log -1 --name-only --format= 2>/dev/null | tr '\n' ' ')
   if [ "$T2_EXPECT" = - ]; then
-    # An agent with no file tools (the standard-agent hello package) commits
-    # nothing; only the claim is checked, and the commit check is not run.
+    # An agent package that makes no file change commits nothing; only the
+    # claim is checked, and the commit check is not run.
     if r=$(result_ok "$WS" Implementing); then
       pass "$agent phases: Implementing claimed success ($r); $(cat "$OUT/Implementing.exit")"
     else

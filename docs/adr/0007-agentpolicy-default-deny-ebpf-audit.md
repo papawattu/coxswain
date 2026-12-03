@@ -90,10 +90,26 @@ store it. Capture is the cluster's choice (e.g. an existing Alloy/Loki
 pipeline).
 
 - **Trusted sources only:** the **model proxy** (each model request/response
-  metadata + token counts), the **eBPF engine** (process exec, file access,
-  network connects — allowed and blocked), and the **operator** (its own
-  decisions, already events + `status.history`). The agent's own traces are
-  **not** audit.
+  metadata + token counts), the **eBPF engine** (KubeArmor: process exec,
+  file access, and the network events its BPF agent emits — allowed and
+  blocked), and the **operator** (its own decisions, already events +
+  `status.history`). The agent's own traces are **not** audit.
+  - **eBPF source scope limit (I285; lab-verified on kind-ref, 2026-11-30 and
+    2026-12-03):** the eBPF source records what KubeArmor's BPF agent emits, and
+    that is not every connect. In the lab the standard-agent runner's TCP
+    connects to the model proxy never appear in the audit: one full Loop
+    (`sa3-hookcheck`) had 1307 events, identical op-for-op in the BPF daemon's
+    stdout and the relay output (so the relay drops nothing), with the clone
+    init container's git connect recorded and zero runner proxy-connect records;
+    three controlled probes (immediate, A/B, and 30 s-delayed connects from
+    `node`/`python3` in a pod with a tracked KAP — every connect verified
+    successful) each produced zero network events, while network events from a
+    long-lived python pod and from kind's startup helper appeared in the same
+    captures. The cause inside the KubeArmor BPF agent is unproven (upstream
+    component; the post-restart `sched_process_fork` perf-link WARN is observed
+    but not proven to be the cause). Model traffic is not an audit gap from this:
+    every model request is independently audited by the model proxy (one JSON
+    line per request, with token counts).
 - *Implementation choice (reviewer rec):* **JSON lines** on each source's
   stdout with a common envelope —
   `{time, loop, namespace, iteration, source, action, target, verdict,

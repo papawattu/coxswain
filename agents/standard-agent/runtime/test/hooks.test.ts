@@ -52,6 +52,25 @@ test('Hooks §1.3: a non-empty prompt hooks array is the base set; the agent fal
   assert.equal(system(fm2.requests[0]), 'A:You are p.');
 });
 
+test('Hooks §1.3: a hook referenced twice runs once per reference, in declaration order (the hooks array is a list of invocations)', async () => {
+  // The spec's hooks field is "Hook IDs to run when this prompt is active"
+  // (dist/index.d.ts:4446); it does not reject duplicate references, so each
+  // reference is one invocation. This spec pins that behaviour: fail-closed
+  // applies to references that do NOT resolve, not to repetitions.
+  const calls: string[] = [];
+  const pkg = await pkgWith({
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: [], hooks: ['dup', 'other', 'dup'] } },
+    hooks: {
+      dup: { hook: 'after_system_message', id: 'dup', execute: async () => { calls.push('dup'); return null; } },
+      other: { hook: 'after_system_message', id: 'other', execute: async () => { calls.push('other'); return null; } },
+    },
+  });
+  const fm = await fakeModel([reply('hi')]);
+  await run(pkg, fm, newThreadDir(), 'go');
+  await fm.close();
+  assert.deepEqual(calls, ['dup', 'other', 'dup']);
+});
+
 // --- Request-context order (Runtime §4 / Hooks §3) ----------------------------
 
 test('Runtime §4 / Hooks §3: after_system_message (2) → filter_messages (4, once) → prefilter_llm_history (6) → dispatch (7), every assembly', async () => {

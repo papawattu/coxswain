@@ -21,7 +21,12 @@ import type {
 } from '@standardagents/spec';
 import type { Loaded, LoadedPackage, Registry } from './load.ts';
 
-/** The thread-scoped hook names of Hooks §1.1, in trigger order. */
+/**
+ * The thread-scoped hook names of Hooks §1.1. NOT in trigger order: the tool
+ * positions fire in the order Hooks §5 describes (tool_call_started first,
+ * then the success/failure transform, then before_store_tool_result, then
+ * tool_call_done).
+ */
 export const THREAD_HOOK_NAMES: readonly ThreadHookName[] = [
   'after_thread_created',
   'after_subagent_created',

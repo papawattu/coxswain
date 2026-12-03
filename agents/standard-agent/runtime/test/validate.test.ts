@@ -306,3 +306,22 @@ test('Agents/Prompts: hooks must be an array of strings', async () => {
   assert.deepEqual(at(await issuesOf(packageModule({ agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: 'ghost' } } }))), ['error hooks_invalid @ agents.a.hooks']);
   assert.deepEqual(at(await issuesOf(packageModule({ agents: { a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, hooks: ['ok', 42] } } }))), ['error hooks_invalid @ agents.a.hooks']);
 });
+
+test('Agents/Prompts: a qualified own-package reference resolves (no false hook_undefined); an unknown package is rejected', async () => {
+  // The runtime resolves hook references through the registry (Hooks §1.3):
+  // the package's own hook is visible as 'ok' and as 'pkg/ok' (its own
+  // packageId). Validation must use the same resolution — the old literal
+  // key lookup flagged the resolvable qualified spelling.
+  const qualified = packageModule({
+    hooks: { ok: { id: 'ok', hook: 'filter_messages', execute: async () => null } },
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'p', tools: [], hooks: ['pkg/ok'] } },
+  });
+  assert.deepEqual(await issuesOf(qualified), []);
+  assert.deepEqual(
+    at(await issuesOf(packageModule({
+      hooks: { ok: { id: 'ok', hook: 'filter_messages', execute: async () => null } },
+      prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'p', tools: [], hooks: ['otherpkg/ok'] } },
+    }))),
+    ['error hook_undefined @ prompts.p.hooks[0]'],
+  );
+});

@@ -56,7 +56,13 @@ export function validatePackage(pkg: LoadedPackage, registry: Registry): Issue[]
   for (const [key, def] of pkg.defs.tools) validateTool(key, def, push, callable);
   validateHooks(pkg, push);
   // Agents/Prompts: the hooks arrays reference defined hooks (a declared hook
-  // that does not exist fails composition closed at run time; say so here).
+  // that does not resolve fails composition closed at run time; say so here).
+  // References resolve through the registry, exactly as the runtime does
+  // (Hooks §1.3): a local id, or a qualified <packageId>/id visible from this
+  // namespace. A package's own hooks are visible under both spellings; hooks
+  // of other packages are never visible (Visibility Rules: non-entry
+  // definitions), so a cross-package reference fails here and at run time
+  // alike.
   const refs = (kind: 'agents' | 'prompts') => {
     for (const [key, def] of pkg.defs[kind]) {
       if (def.hooks === undefined) continue;
@@ -65,7 +71,7 @@ export function validatePackage(pkg: LoadedPackage, registry: Registry): Issue[]
         continue;
       }
       (def.hooks as string[]).forEach((h, i) => {
-        if (!pkg.defs.hooks.has(h)) push('hook_undefined', `${kind}.${key}.hooks[${i}]`, `hook '${h}' is not defined in this package; composition fails closed (Hooks §1.3)`);
+        if (!has('hooks', h)) push('hook_undefined', `${kind}.${key}.hooks[${i}]`, `hook '${h}' is not defined in this package; composition fails closed (Hooks §1.3)`);
       });
     }
   };

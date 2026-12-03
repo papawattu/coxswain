@@ -604,3 +604,19 @@ test('Hooks §1.3: a declared hook that does not resolve fails the run closed, n
   assert.deepEqual([r.status.state, r.status.reason], ['failed', 'fatal_error']);
   assert.match(String(r.events.find((e) => e.ev === 'settled')?.detail), /ghost_hook/);
 });
+
+test('Hooks §1.3 (at rest): a fresh thread fails closed when the agent-level hook set does not resolve, even if the prompt set does', async () => {
+  // The at-rest path (run(): after_thread_created) resolves the agent-level
+  // hooks BEFORE any prompt is active. A ghost there must fail the run
+  // closed too — the prompt set resolving is irrelevant.
+  const pkg = await pkgWith({
+    agent: { hooks: ['ghost_agent_hook'] },
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: [], hooks: ['real'] } },
+    hooks: { real: { hook: 'after_system_message', id: 'real', execute: async () => null } },
+  });
+  const fm = await fakeModel([reply('hi')]);
+  const r = await run(pkg, fm, newThreadDir(), 'go');
+  await fm.close();
+  assert.deepEqual([r.status.state, r.status.reason], ['failed', 'fatal_error']);
+  assert.match(String(r.events.find((e) => e.ev === 'settled')?.detail), /ghost_agent_hook/);
+});

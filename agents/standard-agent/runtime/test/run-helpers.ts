@@ -80,7 +80,7 @@ const loaders = (d: Defs) => Object.fromEntries(Object.entries(d).map(([k, v]) =
 export const ok = (result: string) => ({ status: 'success' as const, result });
 
 /** A package: agent 'a' (sideA prompt 'p', sideB human) unless overridden. */
-export async function pkgWith(over: { agent?: Record<string, unknown>; agents?: Defs; prompts?: Defs; tools?: Defs } = {}): Promise<LoadedPackage> {
+export async function pkgWith(over: { agent?: Record<string, unknown>; agents?: Defs; prompts?: Defs; tools?: Defs; hooks?: Defs } = {}): Promise<LoadedPackage> {
   const mod = {
     agents: loaders({ a: { name: 'a', sideA: { prompt: 'p' }, sideB: { human: true }, ...over.agent }, ...over.agents }),
     prompts: loaders({ p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'] }, ...over.prompts }),
@@ -89,7 +89,7 @@ export async function pkgWith(over: { agent?: Record<string, unknown>; agents?: 
       ...over.tools,
     }),
     models: loaders({ m: { name: 'm', provider: openaiChat, model: 'pkg-model' } }),
-    hooks: {},
+    hooks: loaders(over.hooks ?? {}),
     handlers: {},
     __meta: { packageId: 'pkg', version: '1.0.0', entryAgents: ['a'], packedAt: 1 },
   };

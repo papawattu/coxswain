@@ -1,22 +1,15 @@
-// Context assembly (Runtime §4). Steps 1, 3, 5 and 7 are implemented here;
-// steps 2, 4 and 6 are the hook positions, left as named no-op seams that
-// SA3 (hooks) fills.
+// Context assembly (Runtime §4). Steps 1, 3 and 5 are implemented here;
+// steps 2, 4 and 6 are the hook positions, fired by the HookRunner from
+// run.ts (SA3):
 //
 //   1 interpolate the system prompt           renderSystemPrompt
-//   2 after_system_message                    hookSeam.after_system_message   (SA3)
+//   2 after_system_message                    HookRunner.transform (run.ts)  (SA3)
 //   3 stable snapshot of persisted history    snapshot
-//   4 filter_messages, exactly once           hookSeam.filter_messages        (SA3)
+//   4 filter_messages, exactly once           HookRunner.transform (run.ts)  (SA3)
 //   5 transform to provider messages          toProviderMessages
-//   6 prefilter_llm_history                   hookSeam.prefilter_llm_history  (SA3)
+//   6 prefilter_llm_history                   HookRunner.transform (run.ts)  (SA3)
 //   7 dispatch                                run.ts calls the provider with the result
-import type { Message, ProviderMessage, ProviderSystemMessage, ProviderToolCallPart } from '@standardagents/spec';
-
-/** The three request-context hook positions. SA3 replaces these identities with the registered hooks. */
-export const hookSeam = {
-  after_system_message: async (m: ProviderSystemMessage): Promise<ProviderSystemMessage> => m,
-  filter_messages: async (snapshot: Message[]): Promise<Message[]> => snapshot,
-  prefilter_llm_history: async (messages: ProviderMessage[]): Promise<ProviderMessage[]> => messages,
-};
+import type { Message, ProviderMessage, ProviderToolCallPart } from '@standardagents/spec';
 
 type Part = { type: 'text'; content: string } | { type: 'include'; prompt: string } | { type: 'env'; property: string };
 export interface PromptLike { prompt: unknown; env?: Record<string, string> }

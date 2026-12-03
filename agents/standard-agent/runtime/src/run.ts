@@ -1,9 +1,11 @@
 // The prompt-backed step cycle (Runtime §3) for one thread, one flow at a time
 // (§11), with tools (§5), the durable queue (§9), persistence before advancing
 // (§1, §16), run status (Execution State §4) and stop conditions (Agents §4,
-// Runtime §6).
+// Runtime §6). SA3 wires the hook positions through the HookRunner: every
+// thread-scoped position the prompt-backed flow owns fires in the spec's
+// order (Hooks §1.1, §3, §4, §5; Runtime §4 for the request-context order).
 //
-// Not here (named seams): hooks (SA3, see context.ts hookSeam), runCode and
+// Not here (named seams): after_subagent_created (SA5), runCode and
 // getValue/setValue (SA4), prompt tools, agent handoffs and subagents (SA5),
 // handler-backed sides, effects and decide() (SA6). A model call to a prompt
 // or agent tool returns an error tool result naming the slice; a handler side
@@ -12,7 +14,10 @@ import { randomUUID } from 'node:crypto';
 import { parseQualifiedName } from '@standardagents/spec';
 import type {
   ExecutionState,
+  HookToolCall,
+  InjectMessageInput,
   Message,
+  MessageUpdates,
   NamespaceContext,
   ProviderTool,
   QueueMessageInput,
@@ -21,7 +26,8 @@ import type {
 } from '@standardagents/spec';
 import type { Loaded, LoadedPackage, Registry } from './load.ts';
 import { createProvider, requestModelId, type ModelEnv } from './model.ts';
-import { hookSeam, renderSystemPrompt, snapshot, toProviderMessages, type PromptLike } from './context.ts';
+import { renderSystemPrompt, snapshot, toProviderMessages, type PromptLike } from './context.ts';
+import { HookRunner, hooks as hookPred, resolveHookSet } from './hooks.ts';
 import { ThreadStore, type QueueItem, type ThreadRecord } from './store.ts';
 import { toProviderTool } from './tools.ts';
 
@@ -71,6 +77,7 @@ const sideKey = (s: 'a' | 'b') => (s === 'a' ? 'sideA' : 'sideB');
 const other = (s: 'a' | 'b'): 'a' | 'b' => (s === 'a' ? 'b' : 'a');
 /** Messages §4: role 'user' is the side B perspective, 'assistant' the side A perspective. */
 const roleOf = (s: 'a' | 'b') => (s === 'a' ? 'assistant' : 'user');
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const errResult = (error: string, error_code: string): ToolResult => ({ status: 'error', error, error_code });
 
 export async function runThread(o: RunOptions): Promise<RunResult> {
@@ -100,6 +107,7 @@ export async function runThread(o: RunOptions): Promise<RunResult> {
       settleRecord(store, thread, 'failed', 'execution_lost');
       log({ ev: 'execution_lost', threadId: thread.threadId });
     }
+    const fresh = thread === null; // readThread returns null (not undefined) for a new thread dir
     thread ??= {
       threadId: randomUUID(),
       agentId: agentName,
@@ -119,7 +127,7 @@ export async function runThread(o: RunOptions): Promise<RunResult> {
     if (!queue.length) return { status: t.status, answer: null, idleNoWork: true };
 
     setStatus(store, t, 'running', null);
-    const flow = new Flow(o, store, t, agent, ns, flowId, log);
+    const flow = new Flow(o, store, t, agent, ns, flowId, log, fresh);
     let result: Settle;
     try {
       result = await flow.run();
@@ -172,7 +180,9 @@ class Flow {
   private readonly ns: NamespaceContext;
   private readonly flowId: string;
   private readonly log: (ev: Record<string, unknown>) => void;
-  constructor(o: RunOptions, store: ThreadStore, t: ThreadRecord, agent: Loaded, ns: NamespaceContext, flowId: string, log: (ev: Record<string, unknown>) => void) {
+  private readonly fresh: boolean;
+  private readonly hookRunners = new Map<string, HookRunner>();
+  constructor(o: RunOptions, store: ThreadStore, t: ThreadRecord, agent: Loaded, ns: NamespaceContext, flowId: string, log: (ev: Record<string, unknown>) => void, fresh: boolean) {
     this.o = o;
     this.store = store;
     this.t = t;
@@ -180,6 +190,7 @@ class Flow {
     this.ns = ns;
     this.flowId = flowId;
     this.log = log;
+    this.fresh = fresh;
     this.messages = store.readMessages();
     this.queue = store.readQueue();
   }
@@ -188,13 +199,68 @@ class Flow {
     return this.o.registry.resolve(kind, name, this.ns);
   }
 
-  /** Persist one message BEFORE the flow advances (Runtime §1, §16; Tools §9). */
-  private persist(m: Message): void {
-    this.messages.push(m);
+  /** The side's prompt, when the side is prompt-backed (human/handler sides have none). */
+  private promptOf(side: 'a' | 'b'): Loaded | undefined {
+    const cfg = this.agent[sideKey(side)] as Record<string, unknown>;
+    if (cfg.human === true || typeof cfg.handler === 'string' || typeof cfg.prompt !== 'string') return undefined;
+    return this.resolve('prompts', cfg.prompt);
+  }
+
+  /**
+   * The HookRunner for a side's active prompt (Hooks §1.3): the prompt's
+   * hooks when it declares a non-empty set, else the agent's fallback. A
+   * declared hook that cannot resolve throws HookCompositionError and the
+   * flow settles failed/fatal_error — fail closed, never silently skipped.
+   */
+  private runnerFor(side: 'a' | 'b', prompt?: Loaded): HookRunner {
+    const p = prompt ?? this.promptOf(side);
+    const key = `hooks:${String(p?.name ?? '')}`;
+    let r = this.hookRunners.get(key);
+    if (!r) {
+      r = new HookRunner(resolveHookSet(this.o.pkg, this.o.registry, this.ns, p, this.agent), this.log);
+      this.hookRunners.set(key, r);
+    }
+    return r;
+  }
+
+  /** Hooks §5.1 / Tools §7: the progress value when the tool declares a progressArgument. */
+  private progressOf(name: string, args: Record<string, unknown>): string | undefined {
+    const tool = this.resolve('tools', name);
+    const p = tool?.progressArgument;
+    if (typeof p !== 'string' || !p) return undefined;
+    const v = args[p];
+    return typeof v === 'string' ? v : undefined;
+  }
+
+  /**
+   * Persist one message BEFORE the flow advances (Runtime §1, §16; Tools §9).
+   * before/after_create_message run for every insert (Hooks §4.1/§4.2). A
+   * before_create_message that throws on a core-path insert is non-fatal to
+   * the turn (Hooks preamble): the last good message is stored and the error
+   * is logged. The gate mode applies to the injectMessage() operation
+   * (Messages §3.1), where a throw rejects and nothing is persisted.
+   */
+  private async persist(m: Message, side: 'a' | 'b', prompt: Loaded): Promise<Message> {
+    const runner = this.runnerFor(side, prompt);
+    const state = this.hookState(side);
+    const created = await runner.transform('before_create_message', state, m, hookPred.message);
+    this.messages.push(created);
     this.store.writeMessages(this.messages);
+    // A copy: the observer's payload must not reach into the stored message
+    // (spec: the after_create_message payload "cannot mutate messages").
+    await runner.observe('after_create_message', state, [structuredClone(created)]);
+    return created;
   }
 
   async run(): Promise<Settle> {
+    // Hooks §1.1: after thread creation, before the first message processing
+    // or LLM request. At rest there is no active prompt, so the agent-level
+    // hooks resolve (Hooks §1.3). A composition failure settles the run
+    // failed/fatal_error (fail closed).
+    if (this.fresh) {
+      const set = resolveHookSet(this.o.pkg, this.o.registry, this.ns, undefined, this.agent, { atRest: true });
+      await new HookRunner(set, this.log).observe('after_thread_created', this.hookState('a'), []);
+    }
     // The first queued message's perspective picks the side that acts on it (Messages §4).
     const first = this.queue.find((q) => q.kind === 'message');
     if (first && first.kind === 'message') this.t.nextSide = first.message.role === 'user' ? 'a' : 'b';
@@ -234,20 +300,28 @@ class Flow {
 
     for (;;) {
       // 1. Drain queued messages and tools for this step (§9: FIFO, durable).
-      await this.drain(side);
+      await this.drain(side, prompt);
       if (this.stopped) return new Settle('idle', 'aborted');
       // Safety limits before a new model call (Agents §4 item 4; Runtime §6 hard cap).
       if (maxSteps !== undefined && turnSteps >= maxSteps) return new Settle('idle', 'max_side_steps', this.lastText(side));
       if (this.t.counters.stepCount >= maxTotal) return new Settle('idle', 'max_total_steps', this.lastText(side));
 
-      // 2. Assemble context (§4).
+      // 2. Assemble context (§4), in the spec's hook order (Runtime §4):
+      // after_system_message (step 2), the stable snapshot (step 3),
+      // filter_messages exactly once (step 4), the provider-message transform
+      // (step 5), prefilter_llm_history (step 6), then dispatch (step 7).
+      const runner = this.runnerFor(side, prompt);
+      const hstate = this.hookState(side);
       const env = async (p: string) => this.envValue(side, p);
       const loadPrompt = (n: string) => this.resolve('prompts', n) as unknown as PromptLike | undefined;
-      const system = await hookSeam.after_system_message({ role: 'system', content: await renderSystemPrompt(prompt as unknown as PromptLike, loadPrompt, env) }); // §4.1, §4.2
-      const snap = await hookSeam.filter_messages(snapshot(this.messages)); // §4.3, §4.4
-      const history = await hookSeam.prefilter_llm_history( // §4.5, §4.6
-        toProviderMessages(snap, { side }),
-      );
+      // Hooks §3.1: a returned string replaces the rendered system message; null/undefined keeps it.
+      const system = await runner.transform('after_system_message', hstate, await renderSystemPrompt(prompt as unknown as PromptLike, loadPrompt, env), (v) => typeof v === 'string');
+      // Hooks §3.2: exactly once on the snapshot (which includes silent messages); the returned
+      // array becomes the persisted-history input for the provider transform; the result stays
+      // confined to this request.
+      const snap = await runner.transform('filter_messages', hstate, snapshot(this.messages), (v) => Array.isArray(v));
+      // Hooks §3.3: after the provider-message transform, before dispatch; confined to the request.
+      const history = await runner.transform('prefilter_llm_history', hstate, toProviderMessages(snap, { side }), hookPred.providerMessages);
 
       // 3. Call the selected model (§4.7 dispatch).
       let provider = this.provider.get(model.name as string);
@@ -256,7 +330,7 @@ class Flow {
       try {
         res = await provider.generate({
           model: requestModelId(model as never, this.o.env),
-          messages: [system, ...history],
+          messages: [{ role: 'system', content: system }, ...history],
           ...(providerTools.length ? { tools: providerTools } : {}),
           ...(prompt.toolChoice ? { toolChoice: prompt.toolChoice as 'auto' } : {}),
           ...(prompt.parallelToolCalls !== undefined ? { parallelToolCalls: prompt.parallelToolCalls as boolean } : {}),
@@ -273,27 +347,40 @@ class Flow {
 
       // 4. Persist the response.
       const calls = res.toolCalls ?? [];
-      this.persist({
+      await this.persist({
         ...newMessage({ role: roleOf(side), content: res.content }, side),
         prompt: prompt.name as string,
         reasoning_content: res.reasoning ?? null,
         tool_calls: calls.length ? JSON.stringify(calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.arguments) } }))) : null,
-      } as Message);
+      } as Message, side, prompt);
       this.store.writeThread(this.t);
       this.log({ ev: 'step', side, step: this.t.counters.stepCount, toolCalls: calls.map((c) => c.name), finishReason: res.finishReason, usage: res.usage });
 
       // 5./6. Execute tool calls sequentially in returned order (§5.1); persist each result before the next (§5.2).
+      // The tool-execution hooks fire in trigger order (Hooks §5): started, then
+      // the success/failure transform, then before_store_tool_result, then the
+      // persist, then done. Each fires exactly once per call.
       const ran: { name: string; args: Record<string, unknown>; result: ToolResult }[] = [];
       for (const call of calls) {
+        const hookCall: HookToolCall = { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } };
+        await runner.observe('tool_call_started', hstate, [hookCall, this.progressOf(call.name, call.arguments)]); // §5.1
         const raw = (call.extraContent as Record<string, unknown> | undefined)?.rawArguments;
-        const result = raw !== undefined
+        let result: ToolResult = raw !== undefined
           ? errResult(`the tool call's arguments are not a JSON object: ${String(raw).slice(0, 200)}`, 'invalid_arguments')
           : !offered.has(call.name)
             ? errResult(`tool '${call.name}' is not available to prompt '${String(prompt.name)}'`, 'tool_not_available')
             : await this.execTool(call.name, call.arguments, side);
-        this.persistToolResult(call.id, call.name, result, side);
+        // §5.3/§5.4: the matching transform; null keeps the original. §5.2: before storage.
+        result = result.status === 'success'
+          ? await runner.transform('after_tool_call_success', hstate, result, hookPred.toolResult, [hookCall])
+          : await runner.transform('after_tool_call_failure', hstate, result, hookPred.toolResult, [hookCall]);
+        result = await runner.transform('before_store_tool_result', hstate, result, hookPred.toolResult, [hookCall]);
+        await this.persistToolResult(call.id, call.name, result, side, prompt);
         ran.push({ name: call.name, args: call.arguments, result });
         this.log({ ev: 'tool', name: call.name, status: result.status, ...(result.error ? { error: result.error } : {}) });
+        // A copy: the observational payload must not alias the result object
+        // the stop bindings (evaluateStop) still read from `ran`.
+        await runner.observe('tool_call_done', hstate, [hookCall, structuredClone(result)]); // §5.5: success or failure, observational
         if (this.stopped) return new Settle('idle', 'aborted');
       }
 
@@ -336,20 +423,32 @@ class Flow {
   }
 
   /** Step 1: drain the durable queue in FIFO order. A message is appended once (by id) before the queue entry is removed. */
-  private async drain(side: 'a' | 'b'): Promise<void> {
+  private async drain(side: 'a' | 'b', prompt: Loaded): Promise<void> {
     while (this.queue.length) {
       const item = this.queue[0];
       if (item.kind === 'message') {
-        if (!this.messages.some((m) => m.id === item.message.id)) this.persist({ ...item.message, status: 'completed' });
+        if (!this.messages.some((m) => m.id === item.message.id)) await this.persist({ ...item.message, status: 'completed' }, side, prompt);
       } else {
         // A queued tool is persisted as the call plus its result, so the thread history stays a valid call/result pair.
         if (!this.messages.some((m) => m.tool_call_id === item.id)) {
-          this.persist({
+          // Hooks §5: a queued tool call fires the same tool-execution
+          // positions, exactly once, as a model-returned one.
+          const runner = this.runnerFor(side, prompt);
+          const hstate = this.hookState(side);
+          const hookCall: HookToolCall = { id: item.id, type: 'function', function: { name: item.name, arguments: JSON.stringify(item.args) } };
+          await this.persist({
             ...newMessage({ role: roleOf(side), content: null }, side),
             tool_calls: JSON.stringify([{ id: item.id, type: 'function', function: { name: item.name, arguments: JSON.stringify(item.args) } }]),
             metadata: { side, queued: true },
-          } as Message);
-          this.persistToolResult(item.id, item.name, await this.execTool(item.name, item.args, side), side);
+          } as Message, side, prompt);
+          await runner.observe('tool_call_started', hstate, [hookCall, this.progressOf(item.name, item.args)]);
+          let result = await this.execTool(item.name, item.args, side);
+          result = result.status === 'success'
+            ? await runner.transform('after_tool_call_success', hstate, result, hookPred.toolResult, [hookCall])
+            : await runner.transform('after_tool_call_failure', hstate, result, hookPred.toolResult, [hookCall]);
+          result = await runner.transform('before_store_tool_result', hstate, result, hookPred.toolResult, [hookCall]);
+          await this.persistToolResult(item.id, item.name, result, side, prompt);
+          await runner.observe('tool_call_done', hstate, [hookCall, structuredClone(result)]);
         }
       }
       this.queue.shift();
@@ -357,14 +456,14 @@ class Flow {
     }
   }
 
-  private persistToolResult(id: string, name: string, r: ToolResult, side: 'a' | 'b'): void {
-    this.persist({
+  private async persistToolResult(id: string, name: string, r: ToolResult, side: 'a' | 'b', prompt: Loaded): Promise<void> {
+    await this.persist({
       ...newMessage({ role: 'tool', content: r.status === 'success' ? (r.result ?? '') : (r.error ?? 'error') }, side),
       name,
       tool_call_id: id,
       tool_status: r.status,
       ...(r.error_code ? { metadata: { side, error_code: r.error_code } } : {}),
-    } as Message);
+    } as Message, side, prompt);
   }
 
   /** Run one function tool: args validated (Tools §9), errors become results (Runtime §5.2). */
@@ -404,8 +503,34 @@ class Flow {
     });
   }
 
-  /** The ThreadState a tool sees (Threads §1.2). Methods of later slices throw, naming the slice. */
-  private stateFor(tool: Loaded, toolName: string, side: 'a' | 'b'): Record<string, unknown> {
+  /**
+   * The ThreadState a hook sees: the full ThreadState (Hooks §2.1; HookContext
+   * = ThreadState), including unrestricted queueTool/invokeTool — the spec's
+   * HookExecutionSource names state.invokeTool() / state.queueTool() from
+   * hook context. Tools see the `uses`-restricted versions instead (Tools
+   * §2.1, stateFor).
+   */
+  private hookState(side: 'a' | 'b'): Record<string, unknown> {
+    const flow = this;
+    return {
+      ...this.baseState(side),
+      queueTool: (target: string, args: Record<string, unknown>) => {
+        flow.queue.push({ kind: 'tool', id: `queued-${randomUUID()}`, name: target, args: args ?? {} });
+        flow.store.writeQueue(flow.queue);
+      },
+      invokeTool: async (target: string, args: Record<string, unknown>) => flow.execTool(target, args ?? {}, side),
+    };
+  }
+
+  /**
+   * The ThreadState common to hooks and tools (Threads §1.2): identity,
+   * message access and operations (SA3: injectMessage / updateMessage /
+   * deleteMessage are live), execution state, and the package read surface.
+   * queueTool/invokeTool are added by the caller: unrestricted for hooks
+   * (hookState), `uses`-restricted for tools (stateFor). Methods of later
+   * slices throw, naming the slice.
+   */
+  private baseState(side: 'a' | 'b'): Record<string, unknown> {
     const flow = this;
     const seam = (method: string, slice: string) => () => {
       throw new Error(`ThreadState.${method} is not available yet (${slice})`);
@@ -418,7 +543,13 @@ class Flow {
       get sideBStepCount() { return flow.t.counters.sideBStepCount; },
       get stopped() { return flow.stopped; },
       stoppedBy: undefined,
-      get messageHistory() { return flow.messages; },
+      get messageHistory() {
+        // A fresh window over the CURRENT persisted history (spec: "live
+        // chronological persisted history"): each read reflects what is
+        // persisted now, and the copies keep hook and tool mutations out of
+        // the store.
+        return flow.messages.map((m) => structuredClone(m));
+      },
       forceTurn: (s: 'a' | 'b') => { flow.forced = s; },
       stop: () => { flow.stopped = true; },
       abortSignal: this.o.signal ?? new AbortController().signal,
@@ -439,22 +570,18 @@ class Flow {
         if (opt.order === 'desc') all = [...all].reverse();
         const off = opt.offset ?? 0;
         const page = all.slice(off, opt.limit !== undefined ? off + opt.limit : undefined);
-        return { messages: page, total: all.length, hasMore: off + page.length < all.length };
+        // Copies: the read surface cannot be used to reach into the persisted
+        // messages (spec: message operations receive payloads that "cannot
+        // mutate messages").
+        return { messages: page.map((m) => structuredClone(m)), total: all.length, hasMore: off + page.length < all.length };
       },
-      getMessage: async (id: string) => flow.messages.find((m) => m.id === id) ?? null,
+      getMessage: async (id: string) => {
+        const found = flow.messages.find((m) => m.id === id);
+        return found ? structuredClone(found) : null;
+      },
       queueMessage: async (input: QueueMessageInput) => {
         flow.queue.push({ kind: 'message', message: newMessage(input, input.role === 'user' ? 'b' : 'a', 'pending') });
         flow.store.writeQueue(flow.queue);
-      },
-      // Tools §2.1: queueTool throws for a target outside `uses`; invokeTool returns an error result.
-      queueTool: (target: string, args: Record<string, unknown>) => {
-        if (!flow.allowedBy(tool, target)) throw new Error(`tool '${toolName}' may not queue '${target}': it is not in its uses list`);
-        flow.queue.push({ kind: 'tool', id: `queued-${randomUUID()}`, name: target, args: args ?? {} });
-        flow.store.writeQueue(flow.queue);
-      },
-      invokeTool: async (target: string, args: Record<string, unknown>) => {
-        if (!flow.allowedBy(tool, target)) return errResult(`tool '${toolName}' may not invoke '${target}': it is not in its uses list`, 'uses_violation');
-        return flow.execTool(target, args ?? {}, side);
       },
       status: async () => ({ ...flow.t.status }),
       loadModel: async (n: string) => flow.resolveOrThrow('models', n),
@@ -464,9 +591,56 @@ class Flow {
       getAgentNames: () => [...flow.o.pkg.defs.agents.keys()],
       getModelNames: () => [...flow.o.pkg.defs.models.keys()],
       env: async (p: string) => flow.envValue(side, p),
-      injectMessage: seam('injectMessage', 'SA3'),
-      updateMessage: seam('updateMessage', 'SA3'),
-      deleteMessage: seam('deleteMessage', 'SA3'),
+      // Messages §3: a persisted message. before/after_create_message MUST run
+      // (Hooks §4.1/§4.2); a before_create_message that throws rejects and no
+      // message is persisted (the gate mode — the failure prevents the
+      // operation). It MUST NOT restart the request-context hooks: it only
+      // persists, and the next assembly's snapshot picks it up (Runtime §4;
+      // Messages §3.4).
+      injectMessage: async (input: InjectMessageInput) => {
+        const runner = flow.runnerFor(side);
+        const st = flow.hookState(side);
+        const m = newMessage(input, input.role === 'user' ? 'b' : 'a', 'completed');
+        const created = await runner.gate('before_create_message', st, m, hookPred.message);
+        flow.messages.push(created);
+        flow.store.writeMessages(flow.messages);
+        await runner.observe('after_create_message', st, [structuredClone(created)]);
+        return created;
+      },
+      // Hooks §4.3/§4.4: before_update_message transforms the update data
+      // (a throw rejects and the message keeps its stored value);
+      // after_update_message observes. metadata merges with the existing.
+      updateMessage: async (messageId: string, updates: MessageUpdates) => {
+        const idx = flow.messages.findIndex((m) => m.id === messageId);
+        if (idx === -1) throw new Error(`message '${messageId}' is not found`);
+        const runner = flow.runnerFor(side);
+        const st = flow.hookState(side);
+        const u = await runner.gate('before_update_message', st, updates as Record<string, unknown>, hookPred.updates, [messageId]);
+        const m = flow.messages[idx];
+        const updated: Message = {
+          ...m,
+          ...(typeof u.content === 'string' ? { content: u.content } : {}),
+          ...(isRecord(u.metadata) ? { metadata: { ...(m.metadata as Record<string, unknown>), ...u.metadata } } : {}),
+        };
+        flow.messages[idx] = updated;
+        flow.store.writeMessages(flow.messages);
+        await runner.observe('after_update_message', st, [structuredClone(updated)]);
+        return updated;
+      },
+      // Threads: tool call results are cascade-deleted when their parent
+      // message is removed. There is no hook position on delete (Hooks §1.1).
+      deleteMessage: async (messageId: string) => {
+        const idx = flow.messages.findIndex((m) => m.id === messageId);
+        if (idx === -1) return false;
+        const parent = flow.messages[idx];
+        flow.messages.splice(idx, 1);
+        if (parent.tool_calls) {
+          const ids = new Set((JSON.parse(parent.tool_calls) as { id: string }[]).map((c) => c.id));
+          flow.messages = flow.messages.filter((m) => !(m.role === 'tool' && typeof m.tool_call_id === 'string' && ids.has(m.tool_call_id)));
+        }
+        flow.store.writeMessages(flow.messages);
+        return true;
+      },
       runCode: seam('runCode', 'SA4'),
       getValue: seam('getValue', 'SA4'),
       setValue: seam('setValue', 'SA4'),
@@ -478,6 +652,28 @@ class Flow {
       scheduleEffect: seam('scheduleEffect', 'SA6'),
       decide: seam('decide', 'SA6'),
       emit: seam('emit', 'SA7'),
+    };
+  }
+
+  /**
+   * The ThreadState a TOOL sees: the base state plus the `uses`-restricted
+   * queueTool/invokeTool (Tools §2.1). Hooks receive the full state — with
+   * the unrestricted queueTool/invokeTool — via hookState (Hooks §2.1).
+   */
+  private stateFor(tool: Loaded, toolName: string, side: 'a' | 'b'): Record<string, unknown> {
+    const flow = this;
+    return {
+      ...this.baseState(side),
+      // Tools §2.1: queueTool throws for a target outside `uses`; invokeTool returns an error result.
+      queueTool: (target: string, args: Record<string, unknown>) => {
+        if (!flow.allowedBy(tool, target)) throw new Error(`tool '${toolName}' may not queue '${target}': it is not in its uses list`);
+        flow.queue.push({ kind: 'tool', id: `queued-${randomUUID()}`, name: target, args: args ?? {} });
+        flow.store.writeQueue(flow.queue);
+      },
+      invokeTool: async (target: string, args: Record<string, unknown>) => {
+        if (!flow.allowedBy(tool, target)) return errResult(`tool '${toolName}' may not invoke '${target}': it is not in its uses list`, 'uses_violation');
+        return flow.execTool(target, args ?? {}, side);
+      },
     };
   }
 

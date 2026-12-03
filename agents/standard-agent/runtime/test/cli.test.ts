@@ -72,6 +72,19 @@ test('CLI: COX_MODEL is the model sent (the Loop picks the model)', async () => 
   assert.equal(fm.requests[0].model, 'loop-model');
 });
 
+// SA3 end to end: the packed hello bundle carries a hookcheck
+// after_system_message hook; through the real CLI and the real bundle, the
+// system message the model receives must carry the hook-injected instruction.
+test('CLI / Hooks §3.1 (SA3): a packed bundle hook rewrites the system message the model receives', async () => {
+  fm.script = [reply('hooks OK')];
+  fm.requests.length = 0;
+  const r = await cli([bundle, newThreadDir(), 'What is 6 times 7? HOOKCHECK']);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  assert.equal(r.stdout, 'hooks OK\n');
+  const systemMessage = (fm.requests[0].messages as { role: string; content: string }[])[0].content;
+  assert.ok(systemMessage.includes('HOOKCHECK'), `the system message the model received does not carry the hook-injected instruction: ${systemMessage}`);
+});
+
 test('CLI: usage errors exit 2 (missing args; no prompt and nothing queued)', async () => {
   assert.equal((await cli([])).code, EXIT.usage);
   const r = await cli([bundle, newThreadDir()]);

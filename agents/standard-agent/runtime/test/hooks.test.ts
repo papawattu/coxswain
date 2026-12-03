@@ -17,6 +17,7 @@ type TS = {
   updateMessage: (id: string, updates: Record<string, unknown>) => Promise<Msg>;
   deleteMessage: (id: string) => Promise<boolean>;
   queueTool: (target: string, args: Record<string, unknown>) => void;
+  invokeTool: (target: string, args: Record<string, unknown>) => Promise<{ status: string; result: string | null; error?: string }>;
 };
 
 const system = (req: Record<string, unknown>) => (req.messages as { role: string; content: string }[])[0].content;
@@ -296,6 +297,39 @@ test('Hooks §4.2: an after_create_message observer cannot mutate the stored mes
   // messages").
   assert.equal((onDisk(dir, 'messages.json') as { content: string }[])[0].content, 'go');
   assert.deepEqual(userContents(fm.requests[0]), ['go']);
+});
+
+test('Hooks §2.1: a hook receives the full ThreadState, with unrestricted queueTool and invokeTool', async () => {
+  let queuedOnce = false;
+  let invokedOnce = false;
+  const invoked: { status: string; result: string | null }[] = [];
+  const pkg = await pkgWith({
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], hooks: ['queue_it', 'invoke_it'] } },
+    hooks: {
+      queue_it: {
+        hook: 'after_system_message', id: 'queue_it',
+        execute: async (s: TS) => { if (!queuedOnce) { queuedOnce = true; s.queueTool('multiply', { a: 6, b: 7 }); } return null; },
+      },
+      invoke_it: {
+        hook: 'filter_messages', id: 'invoke_it',
+        execute: async (s: TS, m: unknown[]) => {
+          if (!invokedOnce) { invokedOnce = true; const r = await s.invokeTool('multiply', { a: 5, b: 6 }); invoked.push({ status: r.status, result: r.result }); }
+          return m;
+        },
+      },
+    },
+  });
+  const fm = await fakeModel([reply(null, [['multiply', { a: 1, b: 2 }]]), reply('done')]);
+  const dir = newThreadDir();
+  await run(pkg, fm, dir, 'go');
+  await fm.close();
+  // invokeTool: a synchronous ToolResult to the hook.
+  assert.deepEqual(invoked, [{ status: 'success', result: '30' }]);
+  // queueTool: the queued call runs on the next step's drain and its result is
+  // persisted (42), after the model-returned call's result (2).
+  const results = (onDisk(dir, 'messages.json') as { role: string; name?: string; content: string }[])
+    .filter((m) => m.role === 'tool' && m.name === 'multiply').map((m) => m.content);
+  assert.deepEqual(results, ['2', '42']);
 });
 
 test('Hooks §4.3/§4.4: updateMessage applies the before_update_message-transformed update and fires after_update_message', async () => {

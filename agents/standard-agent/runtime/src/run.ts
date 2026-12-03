@@ -242,7 +242,7 @@ class Flow {
    */
   private async persist(m: Message, side: 'a' | 'b', prompt: Loaded): Promise<Message> {
     const runner = this.runnerFor(side, prompt);
-    const state = this.baseState(side);
+    const state = this.hookState(side);
     const created = await runner.transform('before_create_message', state, m, hookPred.message);
     this.messages.push(created);
     this.store.writeMessages(this.messages);
@@ -259,7 +259,7 @@ class Flow {
     // failed/fatal_error (fail closed).
     if (this.fresh) {
       const set = resolveHookSet(this.o.pkg, this.o.registry, this.ns, undefined, this.agent, { atRest: true });
-      await new HookRunner(set, this.log).observe('after_thread_created', this.baseState('a'), []);
+      await new HookRunner(set, this.log).observe('after_thread_created', this.hookState('a'), []);
     }
     // The first queued message's perspective picks the side that acts on it (Messages §4).
     const first = this.queue.find((q) => q.kind === 'message');
@@ -311,7 +311,7 @@ class Flow {
       // filter_messages exactly once (step 4), the provider-message transform
       // (step 5), prefilter_llm_history (step 6), then dispatch (step 7).
       const runner = this.runnerFor(side, prompt);
-      const hstate = this.baseState(side);
+      const hstate = this.hookState(side);
       const env = async (p: string) => this.envValue(side, p);
       const loadPrompt = (n: string) => this.resolve('prompts', n) as unknown as PromptLike | undefined;
       // Hooks §3.1: a returned string replaces the rendered system message; null/undefined keeps it.
@@ -434,7 +434,7 @@ class Flow {
           // Hooks §5: a queued tool call fires the same tool-execution
           // positions, exactly once, as a model-returned one.
           const runner = this.runnerFor(side, prompt);
-          const hstate = this.baseState(side);
+          const hstate = this.hookState(side);
           const hookCall: HookToolCall = { id: item.id, type: 'function', function: { name: item.name, arguments: JSON.stringify(item.args) } };
           await this.persist({
             ...newMessage({ role: roleOf(side), content: null }, side),
@@ -504,9 +504,31 @@ class Flow {
   }
 
   /**
-   * The ThreadState a hook or tool sees (Threads §1.2). Message operations
-   * (SA3): injectMessage / updateMessage / deleteMessage are live. Methods
-   * of later slices throw, naming the slice.
+   * The ThreadState a hook sees: the full ThreadState (Hooks §2.1; HookContext
+   * = ThreadState), including unrestricted queueTool/invokeTool — the spec's
+   * HookExecutionSource names state.invokeTool() / state.queueTool() from
+   * hook context. Tools see the `uses`-restricted versions instead (Tools
+   * §2.1, stateFor).
+   */
+  private hookState(side: 'a' | 'b'): Record<string, unknown> {
+    const flow = this;
+    return {
+      ...this.baseState(side),
+      queueTool: (target: string, args: Record<string, unknown>) => {
+        flow.queue.push({ kind: 'tool', id: `queued-${randomUUID()}`, name: target, args: args ?? {} });
+        flow.store.writeQueue(flow.queue);
+      },
+      invokeTool: async (target: string, args: Record<string, unknown>) => flow.execTool(target, args ?? {}, side),
+    };
+  }
+
+  /**
+   * The ThreadState common to hooks and tools (Threads §1.2): identity,
+   * message access and operations (SA3: injectMessage / updateMessage /
+   * deleteMessage are live), execution state, and the package read surface.
+   * queueTool/invokeTool are added by the caller: unrestricted for hooks
+   * (hookState), `uses`-restricted for tools (stateFor). Methods of later
+   * slices throw, naming the slice.
    */
   private baseState(side: 'a' | 'b'): Record<string, unknown> {
     const flow = this;
@@ -577,7 +599,7 @@ class Flow {
       // Messages §3.4).
       injectMessage: async (input: InjectMessageInput) => {
         const runner = flow.runnerFor(side);
-        const st = flow.baseState(side);
+        const st = flow.hookState(side);
         const m = newMessage(input, input.role === 'user' ? 'b' : 'a', 'completed');
         const created = await runner.gate('before_create_message', st, m, hookPred.message);
         flow.messages.push(created);
@@ -592,7 +614,7 @@ class Flow {
         const idx = flow.messages.findIndex((m) => m.id === messageId);
         if (idx === -1) throw new Error(`message '${messageId}' is not found`);
         const runner = flow.runnerFor(side);
-        const st = flow.baseState(side);
+        const st = flow.hookState(side);
         const u = await runner.gate('before_update_message', st, updates as Record<string, unknown>, hookPred.updates, [messageId]);
         const m = flow.messages[idx];
         const updated: Message = {
@@ -635,8 +657,8 @@ class Flow {
 
   /**
    * The ThreadState a TOOL sees: the base state plus the `uses`-restricted
-   * queueTool/invokeTool (Tools §2.1). Hooks receive the base state: their
-   * state is the full ThreadState (Hooks §2.1) and they do not queue tools.
+   * queueTool/invokeTool (Tools §2.1). Hooks receive the full state — with
+   * the unrestricted queueTool/invokeTool — via hookState (Hooks §2.1).
    */
   private stateFor(tool: Loaded, toolName: string, side: 'a' | 'b'): Record<string, unknown> {
     const flow = this;

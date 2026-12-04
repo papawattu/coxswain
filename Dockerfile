@@ -28,6 +28,13 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ma
 # passes its own image to --memory-writer-image so the Job runs this binary).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-memory-write ./cmd/memory-writer
 
+# D154 (a): the sandbox's shell-free init containers (phase-init,
+# memory-copy-in) run the operator's own binary (cmd/coxswain-init), the same
+# pattern as coxswain-memory-write — the init containers exec
+# /usr/local/bin/coxswain-init directly (no /bin/sh -c), so the init work is
+# operator-controlled code at the same trust level as the operator.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-init ./cmd/coxswain-init
+
 # The P7 Judge Job (ADR-0011) runs the operator's own binary (the judge
 # entrypoint, cmd/judge). Build it into the SAME image as the manager (the
 # Job's container runs /usr/local/bin/coxswain-judge).
@@ -43,6 +50,7 @@ FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/coxswain-memory-write /usr/local/bin/coxswain-memory-write
+COPY --from=builder /workspace/coxswain-init /usr/local/bin/coxswain-init
 COPY --from=builder /workspace/coxswain-judge /usr/local/bin/coxswain-judge
 COPY --from=builder /workspace/coxswain-subvert-scan /usr/local/bin/coxswain-subvert-scan
 USER 65532:65532

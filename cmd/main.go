@@ -162,17 +162,24 @@ func main() {
 		"StorageClass for the per-(namespace, git-URL) memory PVC (P5a). "+
 			"Empty = cluster default. Set to a RWX-capable class on clusters "+
 			"whose default StorageClass does not support ReadWriteMany.")
-	// P5b: the image the memory-writer Job's container runs (the operator's own
-	// image, which contains the /usr/local/bin/coxswain-memory-write binary —
-	// built into the same image as the manager by the Dockerfile). When empty,
-	// the reconciler falls back to the workspace git image (a real deployment
-	// MUST set this flag to the operator image, or the Job's container will
-	// not find the binary and the write will fail).
+	// P5b (D154 (a)): the operator's own image. It is the image EVERY
+	// operator-binary container runs — the memory-writer Job, the verify-scan
+	// init and judge Job, AND (D154 (a)) the sandbox's phase-init and
+	// memory-copy-in init containers (run on every sandbox). The operator
+	// builds all of those binaries into this image (the Dockerfile). REQUIRED:
+	// the operator image is the only deployment image guaranteed to carry the
+	// operator binaries, so there is no safe default an empty value could fall
+	// back to; an empty --memory-writer-image is FATAL at startup (fail fast
+	// rather than wedge every sandbox's init phase silently, R26 I90).
 	var memoryWriterImage string
 	flag.StringVar(&memoryWriterImage, "memory-writer-image", "",
-		"Image for the P5b memory-writer Job (the operator's own image, which "+
-			"contains /usr/local/bin/coxswain-memory-write). Empty = the workspace "+
-			"git image (the Job's container will not find the binary).")
+		"Image for the operator's own binaries (REQUIRED). The memory-writer Job, "+
+			"the verify-scan init, the judge Job, and the sandbox's phase-init and "+
+			"memory-copy-in init containers (every sandbox) exec these binaries, which "+
+			"only the operator image carries. Set it to the operator image, e.g. "+
+			"<registry>/coxswain-controller:<tag>. An empty value makes the operator "+
+			"refuse to start (it would otherwise wedge every sandbox's init phase with "+
+			"no Event or condition).")
 	var cniProbeImage string
 	flag.StringVar(&cniProbeImage, "cni-probe-image", pinnedCNIProbeImage,
 		"The image the CNI probe pod runs (D38). Must be pullable by the probe node. "+
@@ -323,6 +330,19 @@ func main() {
 	}
 	if err := leTimings.validate(); err != nil {
 		setupLog.Error(err, "Invalid leader-election timings")
+		os.Exit(1)
+	}
+	// D154 (a) review P2-1 (round-2 note 3): an empty --memory-writer-image is
+	// fatal, and this check runs before the cluster is reachable (post
+	// flag.Parse, before NewManager) so a missing flag fails without a cluster.
+	// The sandbox's phase-init and memory-copy-in init containers (every
+	// sandbox) plus the memory-writer/verify/judge Jobs need the operator image;
+	// without it every sandbox wedges at init with no Event or condition (R26
+	// I90).
+	if err := validateNewLoopReconcilerOptions(newLoopReconcilerOptions{
+		MemoryWriterImage: memoryWriterImage,
+	}); err != nil {
+		setupLog.Error(err, "Invalid --memory-writer-image")
 		os.Exit(1)
 	}
 
@@ -515,6 +535,30 @@ func main() {
 	// function (newLoopReconciler, loop_reconciler.go) so main's wiring of the
 	// parsed flags into the reconciler is covered by a cmd test — a missed
 	// SecretOptInRequired wiring fails the test, not a production install.
+	config := newLoopReconcilerOptions{
+		SecretOptInRequired:    *optIn,
+		AllowUnenforced:        allowUnenforced,
+		AllowUnenforcedNetwork: allowUnenforcedNetwork,
+		FenceWaitImage:         cniProbeImage,
+		FenceWaitBudget:        cniFenceWaitBudget,
+		MemoryStorageClass:     memoryStorageClass,
+		MemoryWriterImage:      memoryWriterImage,
+		ClusterDomain:          clusterDomain,
+		WorkspaceGitImage:      workspaceGitImage,
+		RunnerImage:            runnerImage,
+		AgentHarnesses:         agentHarnesses.images,
+		AgentHarnessLimits:     agentHarnesses.limits,
+		AgentHarnessShellFree:  agentHarnesses.shellFree,
+		VerifyImage:            verifyImage,
+		ToolProxyImage:         toolProxyImage,
+		EgressProxyImage:       egressProxyImage,
+		ProxyImage:             proxyImage,
+		OperatorNamespace:      operatorNamespace,
+		// C2 + D101: the Loop node-placement flags (parsed above; empty =
+		// no placement, today's behaviour).
+		LoopNodeSelector: loopNodeSelectorMap,
+		LoopTolerations:  loopTolerationsList,
+	}
 	loopReconciler := newLoopReconciler(mgr.GetClient(), mgr.GetScheme(),
 		// GetEventRecorderFor is deprecated in controller-runtime v0.25 in
 		// favour of GetEventRecorder (new events.k8s.io/v1 API) — but that
@@ -523,30 +567,7 @@ func main() {
 		// record.EventRecorder). Keep the old (v1 Event, still fully
 		// supported) API until the recorder is ported.
 		mgr.GetEventRecorderFor("loop-controller"), //nolint:staticcheck
-		newLoopReconcilerOptions{
-			SecretOptInRequired:    *optIn,
-			AllowUnenforced:        allowUnenforced,
-			AllowUnenforcedNetwork: allowUnenforcedNetwork,
-			FenceWaitImage:         cniProbeImage,
-			FenceWaitBudget:        cniFenceWaitBudget,
-			MemoryStorageClass:     memoryStorageClass,
-			MemoryWriterImage:      memoryWriterImage,
-			ClusterDomain:          clusterDomain,
-			WorkspaceGitImage:      workspaceGitImage,
-			RunnerImage:            runnerImage,
-			AgentHarnesses:         agentHarnesses.images,
-			AgentHarnessLimits:     agentHarnesses.limits,
-			AgentHarnessShellFree:  agentHarnesses.shellFree,
-			VerifyImage:            verifyImage,
-			ToolProxyImage:         toolProxyImage,
-			EgressProxyImage:       egressProxyImage,
-			ProxyImage:             proxyImage,
-			OperatorNamespace:      operatorNamespace,
-			// C2 + D101: the Loop node-placement flags (parsed above; empty =
-			// no placement, today's behaviour).
-			LoopNodeSelector: loopNodeSelectorMap,
-			LoopTolerations:  loopTolerationsList,
-		}, kaEnforcer, cniProber, cniRegateSrc, auditHolder)
+		config, kaEnforcer, cniProber, cniRegateSrc, auditHolder)
 	if err := loopReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "loop")
 		os.Exit(1)

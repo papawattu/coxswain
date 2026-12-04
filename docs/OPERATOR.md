@@ -273,10 +273,15 @@ kubectl cox logs <loop> --component deliver  # the deliver Job log
 
 ### Memory flags
 
-- `--memory-writer-image` (required for lesson writes): the memory-writer Job
-  runs a binary that exists only in the operator's own image, so this flag
-  should point at the operator image — which the shipped kustomize base,
-  `install.yaml` and the Helm chart already do; `hack/memory-writer-image-test.sh`
+- `--memory-writer-image` (REQUIRED — the operator refuses to start without
+  it): the operator's own image. It is the image EVERY operator-binary
+  container runs — the memory-writer Job, the verify-scan init and judge Job,
+  and (D154 (a)) the sandbox's phase-init and memory-copy-in init containers
+  (run on every sandbox). Those binaries exist only in the operator image, so
+  an empty value (no default, no fallback) would wedge every sandbox's init
+  phase with no Event or condition; the operator therefore fails at startup
+  instead (R26 I90). The shipped kustomize base, `install.yaml` and the Helm
+  chart already set it to the operator image, and `hack/memory-writer-image-test.sh`
   guards that. Only override it with another build of the operator image.
 - `--memory-storage-class` (optional): an RWX-capable StorageClass for the
   memory PVC (kind's default `rancher.io/local-path` is RWO-only). On the
@@ -639,8 +644,10 @@ Common causes:
 
 - **Pod stuck in ContainerCreating**: the PVC is not bound (check the
   PVC's status), or the node is not schedulable.
-- **Pod is CrashLooping**: the init container (workspace clone, phase-init)
-  is failing. Check the init container logs.
+- **Pod is CrashLooping**: the init container (phase-init) is failing, or
+  the first clone is failing (check the `<loop>-clone` Job's pod:
+  `kubectl logs job/<loop>-clone -c clone`; a terminal failure surfaces as
+  `WorkspaceCloneFailed=True` on the Loop).
 - **Pod is Running but the agent is idle**: the agent may be waiting on a
   model call that never returns. Check the proxy log and the model
   endpoint.
@@ -766,8 +773,8 @@ is mounted into the per-Loop proxy pod only, so the agent container never
 carries a model key (0006-A1 row 17).
 
 The network allows, through the egress proxy. When the effective policy has
-network allows — or when the workspace-init clone must traverse the egress
-proxy (an external repo before the first clone, see below) — the agent's
+network allows — the first clone's external fetch runs through it too,
+see below — the agent's
 egress to the outside world runs through the per-Loop egress proxy, which
 enforces the `host:port` allowlist at the CONNECT / SNI / Host layer
 (ADR-0007, "I42 resolution": the per-Loop proxy decision and the CONNECT +
@@ -776,31 +783,22 @@ cases, and 0006-A1 row 16).
 DNS is allowed to the agent pod (the `dnsPeer()` egress rule built in
 `ensureNetworkPolicy`; 0006-A1 row 16).
 
-The repo host — for an in-cluster repo only, on a namespace-wide widening.
-When the repo is in-cluster (an IP-literal host or a `<svc>.<ns>.svc` host),
-the agent pod's egress allowlist gets a repo peer (`repoPeer` in
-`internal/controller/loop_controller.go`) so the workspace init container's
-first clone can fetch. That peer is a **namespace-wide** rule: for a
-`<svc>.<ns>.svc` host it is a `NamespaceSelector` on the repo's namespace, so
-the agent container can reach **every pod in that namespace on the repo
-port**, not just the git Service; for an IP-literal host it is a `/32`
-IPBlock. NetworkPolicy has no per-container scoping, so the rule is
-pod-wide, and the in-place "P3 (known limitation, MVP)" comment in
-`ensureNetworkPolicy` records it as "Accepted for the MVP". The comment's
-phrasing ("the AGENT container can also reach the repo host") understates
-what the peer expresses — the widening is to the whole namespace on the
-repo port. Note the adjacent "S3a" comment says the repo rule "does NOT
-widen the agent's runtime egress" because the init container runs to
-completion before the agent starts; that claim is the inaccurate one: the
-rule the CNI enforces is pod-wide, so the widening is real. The two in-code
-comments contradict each other; the current enforcement is the pod-wide rule
-(the init-container-only claim in the S3a comment is inaccurate). In practice:
-while the agent runs, it can reach every pod in the repo's namespace on the
-repo port. For
-an **external** repo (the default in the shipped samples) there is **no** repo
-rule at all — NetworkPolicy cannot name a hostname — and the first clone goes
-through the egress proxy (`workspaceInitProxyCreated`; the F55 gate above
-waits for that proxy to be Ready).
+The repo host — the clone Job's pod only, never the agent. I284 / D146 (a)
+removed the repo egress from the agent pod's netpol entirely (pre-I284 the
+`init-workspace` init container's clone ran in the sandbox pod, and the
+pod-wide repo peer let the agent container reach the repo host for the
+whole Loop's life — the I284 finding). The first clone now runs in the
+operator-owned Job `<loop>-clone`, whose pod carries its OWN netpol
+(`<loop>-clone-netpol`; `ensureCloneNetworkPolicy`): ingress deny-all;
+egress = DNS + (in-cluster repo: the repo peer on the repo port — for a
+`<svc>.<ns>.svc` host a `NamespaceSelector` on the repo's namespace, so the
+widening to the namespace on the repo port now applies to the transient
+operator-owned clone pod, not the agent; for an IP-literal host a `/32`
+IPBlock; external repo: the egress proxy peer — NetworkPolicy cannot name
+a hostname, so the clone's git fetch traverses the proxy's SNI allowlist,
+`workspaceInitProxyCreated`; the F55 gate above waits for that proxy to be
+Ready). Once `status.baseCommit` is pinned the clone pod and its netpol are
+deleted and no pod in the Loop can reach the repo host at all.
 
 The tool proxies. The allowlist adds one egress peer per tool proxy, one per
 tool in the effective policy (the `toolProxyNetpolPeer` rule in
@@ -1079,20 +1077,20 @@ or an in-CIDR IP literal is rejected at policy-validation time, and the
 proxy's resolved-IP check rejects private/link-local/cluster-CIDR IPs as a
 backstop (ADR-0007, "Resolved-IP check (SSRF defence)").
 
-No credentials in the agent container. The only Secret volume the sandbox
-pod ever carries is the git credential: it is mounted read-only into the
-workspace init container for the first clone only — once the base SHA is
-pinned it is omitted from the pod (the "credential volume exists ONLY for
-the first clone" comment in `agentPodSpec`; asserted in
-`loop_s3_workspace_test.go`), and the agent container never mounts it. The
-agent container therefore holds no model key and no git credential at
-runtime, and the pod sets `shareProcessNamespace: false`, so the init
-container runs in its own PID namespace — the agent cannot see its processes
-or read its memory. Two caveats, both recorded in the code:
-the Basic-auth header built from the credential is visible in the init
+No credentials in the agent container. The sandbox pod carries NO Secret
+volume at all: I284 / D146 (a) moved the first clone out of the pod, so the
+git credential is no longer a volume on the sandbox pod — it is mounted
+read-only into the `<loop>-clone` Job's pod only (while a first clone is
+needed; `buildCloneJob`), and the agent container never mounts it (ADR-0006:
+zero credentials in the agent). The agent container therefore holds no model
+key and no git credential at runtime, and the pod sets
+`shareProcessNamespace: false`, so the phase-init container runs in its own
+PID namespace — the agent cannot see its processes or read its memory. Two
+caveats about the clone step, both recorded in the code:
+the Basic-auth header built from the credential is visible in the clone
 git process's argv for that one command (a known limitation noted in
-`workspaceInitContainer`), and the credential is readable in-process by the
-init container itself while it runs. The agent container also carries no
+`buildWorkspaceInitContainer`), and the credential is readable in-process by
+the clone container itself while it runs. The agent container also carries no
 service-account token: the pod sets `automountServiceAccountToken: false`
 explicitly (asserted in `loop_c1_hardening_test.go`), so the agent has no API-server
 identity at all.
@@ -1129,9 +1127,10 @@ and reads no pod logs (0005-A1 row 8).
 ## Reading the egress proxy log
 
 Not every Loop has an egress proxy: the operator creates it only when the
-effective policy has network allows, or when the workspace-init clone of an
-external repo must traverse it (and for the verify/deliver Jobs' external-repo
-traffic). A Loop with an in-cluster repo and no network allows has no egress
+effective policy has network allows, or when the first clone of an
+external repo must traverse it (the `<loop>-clone` Job's pod — the clone
+no longer runs in the sandbox pod, I284 / D146 (a)) (and for the
+verify/deliver Jobs' external-repo traffic). A Loop with an in-cluster repo and no network allows has no egress
 proxy pod and therefore no log.
 
 Each Loop with an egress proxy gets one long-lived proxy pod. In the common
@@ -1148,7 +1147,7 @@ kubectl logs -n <ns> -l coxswain.io/egress-proxy-for=<loop> --tail=20
 proxy pod, not this one. Use `kubectl logs` for the egress proxy.
 
 Every connection attempt — allowed **and** blocked — emits one Q4 audit
-record as a single JSON line on the pod's stdout; the workspace-init clone's
+record as a single JSON line on the pod's stdout; the clone pod's
 first-fetch attempts appear in the same log, since the repo host is appended
 to the proxy's allowlist for it. A 403 the agent sees from the proxy has a
 matching `blocked` record here. Records are written to the container's stdout

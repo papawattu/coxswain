@@ -57,24 +57,15 @@ func TestShellQuoteRoundTripsThroughSh(t *testing.T) {
 	}
 }
 
-// TestPhaseInitScriptApostropheFeedback runs the REAL generated phase-init
-// script (only /workspace substituted) with plan feedback carrying
-// apostrophes and an injection payload, and asserts the feedback file holds
-// the value byte for byte and nothing else ran.
-func TestPhaseInitScriptApostropheFeedback(t *testing.T) {
+// TestPhaseInitApostropheFeedback runs the REAL generated phase-init binary
+// (D154 (a): the container execs coxswain-init, no sh) with plan feedback
+// carrying apostrophes and an injection payload, and asserts the feedback
+// file holds the value byte for byte and nothing else ran (the value travels
+// as ONE argv entry — the F37 injection-safety property now holds by
+// construction: there is no shell to quote for).
+func TestPhaseInitApostropheFeedback(t *testing.T) {
 	for _, fb := range []string{"the plan doesn't cover the user's case", "x'; touch PWNED; echo '"} {
-		ws := t.TempDir()
-		script := phaseInitScript(coxv1alpha1.LoopPhasePlanning, 1, 2, strings.Repeat("a", 64), fb)
-		script = strings.ReplaceAll(script, "DEST=/workspace", "DEST="+ws)
-		path := filepath.Join(t.TempDir(), "init.sh")
-		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("sh", path)
-		cmd.Dir = ws
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("feedback %q: phase-init failed: %v: %s", fb, err, out)
-		}
+		ws := d154PhaseInitExec(t, coxv1alpha1.LoopPhasePlanning, 1, 2, strings.Repeat("a", 64), fb)
 		got, err := os.ReadFile(filepath.Join(ws, ".coxswain", coxPlanFeedbackFile))
 		if err != nil {
 			t.Fatalf("feedback %q: %v", fb, err)

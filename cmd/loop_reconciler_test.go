@@ -178,4 +178,30 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 	}
 }
 
+// TestNewLoopReconcilerRequiresMemoryWriterImage asserts the D154 (a) review
+// P2-1 startup guard: an empty --memory-writer-image is FATAL
+// (validateNewLoopReconcilerOptions returns an error) because the sandbox's
+// phase-init and memory-copy-in init containers (run on EVERY sandbox) and the
+// memory-writer / verify-scan / judge Jobs exec the operator's own binaries,
+// which only the operator image carries. Without the flag every sandbox wedges
+// at init with no Event or condition (R26 I90). The guard removed (validate
+// returns nil for an empty image) fails the fatal-case assertion below.
+func TestNewLoopReconcilerRequiresMemoryWriterImage(t *testing.T) {
+	// The fatal case: an empty --memory-writer-image must produce an error.
+	if err := validateNewLoopReconcilerOptions(newLoopReconcilerOptions{}); err == nil {
+		t.Fatal("validateNewLoopReconcilerOptions(empty MemoryWriterImage) = nil, want an " +
+			"error: an empty --memory-writer-image wedges every sandbox's init phase " +
+			"(phase-init and memory-copy-in run on every sandbox) with no Event or " +
+			"condition (R26 I90) and must make the operator refuse to start")
+	}
+	// Positive control: a configured operator image passes validation, so the
+	// error above is the guard, not a constant that rejects everything.
+	if err := validateNewLoopReconcilerOptions(newLoopReconcilerOptions{
+		MemoryWriterImage: "coxswain-controller:tag",
+	}); err != nil {
+		t.Fatalf("validateNewLoopReconcilerOptions(set MemoryWriterImage) = %v, want nil "+
+			"(a configured operator image must pass)", err)
+	}
+}
+
 var _ = controller.LoopReconciler{} // the construction under test

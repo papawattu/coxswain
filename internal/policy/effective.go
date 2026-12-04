@@ -73,6 +73,18 @@ const (
 	// modelEndpoint is the proxy's always-allowed network target: the model
 	// endpoint (platform infrastructure, not the user's AgentPolicy).
 	modelEndpoint = "model-endpoint"
+	// InitBinaryPath is the operator-image binary the sandbox pod's
+	// SHELL-FREE init containers exec (D154, mechanism (a)): the phase-init
+	// and memory-copy-in inits run ONE exec of this binary (no /bin/sh -c),
+	// so a shell-free exec allowlist under Block enforcement does not wedge
+	// the sandbox. The operator adds it to the agent container's exec
+	// allows in Translate when the user's exec list is non-empty (the KAP
+	// process rule is pod-wide: it covers the inits' execs too, and a
+	// shell-free Block allowlist must name the init binary or the inits are
+	// blocked). It is platform infrastructure, not part of the user's
+	// AgentPolicy (same as the proxy FQDNs and DNSAllow: not in
+	// EffectiveHash).
+	InitBinaryPath = "/usr/local/bin/coxswain-init"
 )
 
 // Allow is a single allow rule in the engine policy.
@@ -164,6 +176,18 @@ func Translate(p EffectivePolicy, proxyFQDN, egressProxyFQDN string) EnginePolic
 	agentAllows = append(agentAllows, Allow{Type: AllowNetwork, Match: dnsAllow})
 	for _, c := range p.Exec {
 		agentAllows = append(agentAllows, Allow{Type: AllowExec, Match: c})
+	}
+	// D154 (a): the shell-free init containers' exec. The KAP process rule is
+	// pod-wide (KubeArmor v1.7.5 has no per-container scoping): when the
+	// user's exec list is non-empty, the Block allowlist must ALSO allow the
+	// operator-image init binary, or the phase-init / memory-copy-in inits
+	// are blocked and the sandbox wedges. Added only when the exec list is
+	// non-empty (an empty list emits no process rule at all, so nothing is
+	// blocked and the entry must not be added — adding it would turn a no-
+	// policy pod into an all-block pod with one allowed exec). Platform
+	// infrastructure, not part of EffectiveHash.
+	if len(p.Exec) > 0 {
+		agentAllows = append(agentAllows, Allow{Type: AllowExec, Match: InitBinaryPath})
 	}
 	for _, h := range p.Network {
 		agentAllows = append(agentAllows, Allow{Type: AllowNetwork, Match: h})

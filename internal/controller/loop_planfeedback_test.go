@@ -1,7 +1,8 @@
 package controller
 
 import (
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,15 +15,18 @@ import (
 // the SOLE WRITER of the .coxswain/plan-feedback file (the phase-init
 // container, from the PlanRejected condition's message); the runner is the
 // SOLE READER (the planning prompt). These execution tests prove the operator
-// writes the reason to the file (planApprovalFiles + the phaseInitScript the
-// phase-init container runs). AGENTS.md: "Every gate spec must FAIL when the
-// gate is disabled" — mutation (b) (write an empty plan-feedback) must make
+// writes the reason to the file (planApprovalFiles + the coxswain-init
+// phase-init binary the phase-init container execs). AGENTS.md: "Every gate
+// spec must FAIL when the gate is disabled" — mutation (b) (write an empty
+// plan-feedback) must make
 // these FAIL.
 //
-// The phase-init container is the execution seam: the phaseInitScript is the
-// exact sh -c body it runs (the operator writes the file, the runner reads it
-// from the PVC). The tests run the operator's decision (planApprovalFiles) +
-// the script it generates, asserting the file write carries the reason.
+// The phase-init container is the execution seam: the coxswain-init
+// phase-init binary (D154 (a), shell-free — no sh -c script) is what it
+// execs (the operator writes the file, the runner reads it from the PVC).
+// The tests run the operator's decision (planApprovalFiles) + the REAL
+// binary with the argv the container carries (only the path constant
+// substituted), asserting the file write carries the reason.
 
 const b3ReplanReason = "the plan misses the edge case: it does not handle empty input"
 
@@ -70,7 +74,7 @@ func b3LoopWithRejectedCondition(reason string) *coxv1alpha1.Loop {
 // to .coxswain/plan-feedback (the runner reads it into the planning prompt).
 // The reason is read from the DURABLE status.approval.lastRejectionReason (the
 // B3 Replan requirement — it survives the PlanRejected clear).
-func TestPhaseInitScriptWritesRejectionReason(t *testing.T) {
+func TestPhaseInitWritesRejectionReason(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := b3LoopWithDurableRejection(b3ReplanReason)
 	planHash, planFeedback := r.planApprovalFiles(loop)
@@ -94,30 +98,23 @@ func TestPhaseInitScriptWritesRejectionReason(t *testing.T) {
 	if _, fb := r.planApprovalFiles(b3LoopWithRejectedCondition(b3ReplanReason)); fb != "Rejected: "+b3ReplanReason {
 		t.Fatalf("planApprovalFiles fallback (condition present, no durable field) = %q, want the condition's reason", fb)
 	}
-	// The phase-init script (the phase-init container's sh -c body) writes the
-	// file with that content. The script is the execution seam — the operator
-	// is the sole writer.
-	script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
-	if !strings.Contains(script, coxPlanFeedbackFile) {
-		t.Fatalf("the phase-init script does not reference %s;\nscript:\n%s", coxPlanFeedbackFile, script)
+	// The REAL phase-init binary (the phase-init container's argv, the
+	// execution seam — the operator is the sole writer) writes the file with
+	// that content, verbatim (no shell to mangle the reason).
+	dest := d154PhaseInitExec(t, loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
+	b, err := os.ReadFile(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile))
+	if err != nil {
+		t.Fatalf("the phase-init binary did not write %s: %v", coxPlanFeedbackFile, err)
 	}
-	// The reason must appear in the script (shell-quoted, written to the file).
-	if !strings.Contains(script, b3ReplanReason) {
-		t.Fatalf("the phase-init script does not carry the rejection reason %q;\nscript:\n%s", b3ReplanReason, script)
-	}
-	// It writes (printf >), not removes (rm -f), the feedback file.
-	if strings.Contains(script, "rm -f \"+\"${DEST}/.coxswain/"+coxPlanFeedbackFile) || strings.Contains(script, `rm -f "${DEST}/.coxswain/`+coxPlanFeedbackFile+`"`) {
-		t.Fatalf("the phase-init script REMOVES %s instead of writing it (the Replan action must write the reason);\nscript:\n%s", coxPlanFeedbackFile, script)
-	}
-	if !strings.Contains(script, `printf '%s'`) {
-		t.Fatalf("the phase-init script does not printf the file contents;\nscript:\n%s", script)
+	if string(b) != "Rejected: "+b3ReplanReason {
+		t.Fatalf("the phase-init binary wrote %q, want the rejection reason verbatim", string(b))
 	}
 }
 
 // When there is no rejection (no PlanRejected condition), the phase-init
 // container REMOVES .coxswain/plan-feedback (a stale file from a prior run
 // must not leak into the next plan).
-func TestPhaseInitScriptRemovesFeedbackWhenNoRejection(t *testing.T) {
+func TestPhaseInitRemovesFeedbackWhenNoRejection(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := &coxv1alpha1.Loop{
 		ObjectMeta: metav1.ObjectMeta{Name: "b3", Namespace: "b3"},
@@ -128,16 +125,24 @@ func TestPhaseInitScriptRemovesFeedbackWhenNoRejection(t *testing.T) {
 	if planFeedback != "" {
 		t.Fatalf("planApprovalFiles feedback = %q, want \"\" (no rejection)", planFeedback)
 	}
-	script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, "", planFeedback)
-	if !strings.Contains(script, `rm -f "${DEST}/.coxswain/`+coxPlanFeedbackFile+`"`) {
-		t.Fatalf("the phase-init script does not remove %s when there is no rejection;\nscript:\n%s", coxPlanFeedbackFile, script)
+	// The REAL binary REMOVES the (stale) file when there is no rejection.
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest, ".coxswain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d154PhaseInitExecOn(t, loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, "", "", dest)
+	if _, err := os.Stat(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile)); !os.IsNotExist(err) {
+		t.Fatalf("the phase-init binary did not remove %s when there is no rejection (stat err=%v)", coxPlanFeedbackFile, err)
 	}
 }
 
 // A rejection while the Loop is NOT at Planning (e.g. Implementing) does not
 // write the feedback file (the runner only reads it in Planning; a stale file
 // must not leak into a non-Planning phase).
-func TestPhaseInitScriptNoFeedbackWhenNotPlanning(t *testing.T) {
+func TestPhaseInitNoFeedbackWhenNotPlanning(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := b3LoopWithRejectedCondition(b3ReplanReason)
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseImplementing
@@ -145,8 +150,16 @@ func TestPhaseInitScriptNoFeedbackWhenNotPlanning(t *testing.T) {
 	if planFeedback != "" {
 		t.Fatalf("planApprovalFiles feedback at Implementing = %q, want \"\" (the runner reads the feedback only in Planning)", planFeedback)
 	}
-	script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, "", planFeedback)
-	if !strings.Contains(script, `rm -f "${DEST}/.coxswain/`+coxPlanFeedbackFile+`"`) {
-		t.Fatalf("the phase-init script does not remove %s at a non-Planning phase;\nscript:\n%s", coxPlanFeedbackFile, script)
+	// The REAL binary REMOVES the (stale) file at a non-Planning phase.
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest, ".coxswain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d154PhaseInitExecOn(t, loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, "", "", dest)
+	if _, err := os.Stat(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile)); !os.IsNotExist(err) {
+		t.Fatalf("the phase-init binary did not remove %s at a non-Planning phase (stat err=%v)", coxPlanFeedbackFile, err)
 	}
 }

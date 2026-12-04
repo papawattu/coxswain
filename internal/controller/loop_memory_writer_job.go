@@ -176,10 +176,13 @@ func loopFailedReasonStalled(loop *coxv1alpha1.Loop) bool {
 // memoryWriterImage returns the image the memory-writer Job's container runs
 // (the operator-controlled memory-write entrypoint). It is the operator's
 // own image (the memory-writer subcommand is built into the operator's
-// binary — cmd/memory-writer). When the operator has not been given a
-// memory-writer image (envtests / minimal setups), fall back to the
-// workspace git image (the Job still builds; a real run uses the operator
-// image). The image must contain the memory-write entrypoint (a
+// binary — cmd/memory-writer). The operator is REQUIRED to be given this
+// image (--memory-writer-image; main fails at startup if it is empty, see
+// validateNewLoopReconcilerOptions), so a real deployment returns a
+// configured operator image. The workspace-git-image fallback below is
+// ENVTEST-ONLY: envtests do not run real containers, so the image value is
+// irrelevant there; production never reaches the fallback (the startup
+// guard). The image must contain the memory-write entrypoint (a
 // /usr/local/bin/coxswain-memory-write binary, or the operator binary with a
 // memory-write subcommand — the entrypoint is configured by the
 // memoryWriterEntrypoint).

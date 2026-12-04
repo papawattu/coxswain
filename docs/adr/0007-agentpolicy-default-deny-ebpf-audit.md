@@ -90,10 +90,37 @@ store it. Capture is the cluster's choice (e.g. an existing Alloy/Loki
 pipeline).
 
 - **Trusted sources only:** the **model proxy** (each model request/response
-  metadata + token counts), the **eBPF engine** (process exec, file access,
-  network connects — allowed and blocked), and the **operator** (its own
-  decisions, already events + `status.history`). The agent's own traces are
-  **not** audit.
+  metadata + token counts), the **eBPF engine** (KubeArmor: process exec,
+  file access, and the network events its BPF agent emits (scope limit
+  below)), and the **operator** (its own decisions, already events +
+  `status.history`). The agent's own traces are **not** audit.
+  - **eBPF source scope limit (I285; lab-verified on kind-ref, KubeArmor
+    v1.7.5, 2026-11-30 and 2026-12-03):** the eBPF source records only what
+    KubeArmor's BPF agent emits, and the lab shows that omits **network
+    events for short-lived user processes in the sandbox, to any
+    destination**. The model proxy's connects are one instance: in one full
+    Loop (`sa3-hookcheck`, 2026-11-30, the pre-restart agent) the runner's
+    TCP connects to the model proxy never appear in the audit — 1307 events,
+    identical op-for-op in the BPF daemon's stdout and the relay output (so
+    the relay drops nothing), with the clone init container's git connect to
+    the in-cluster git server recorded and zero runner proxy-connect
+    records. The controlled probes (2026-12-03, the post-restart agents —
+    restarted 2026-12-03 21:03–21:06 UTC, 0 restarts since; the ones with
+    the observed `sched_process_fork` perf-link WARN) show it is not
+    destination-specific: immediate, A/B, and 30 s-delayed connects from
+    `node`/`python3` in a pod with a tracked KAP, to the in-cluster git
+    server (10.96.241.68:3000) and to public 1.1.1.1:443 — every connect
+    verified successful — each produced zero network events, while network
+    events from a long-lived python pod and from kind's startup helper
+    appeared in the same captures. The cause inside the KubeArmor BPF agent
+    is unproven (upstream component; the post-restart `sched_process_fork`
+    perf-link WARN is observed but not proven to be the cause). Which
+    destinations *do* have an independent record: model traffic (the model
+    proxy audits every request, one JSON line with token counts) and
+    egress-proxy traffic (the egress proxy audits each tunnel it carries).
+    Connections the BPF agent does not emit — including blocked raw-TCP
+    attempts (see the Q5 `blockedCount` note below) — have no independent
+    record in the lab evidence.
 - *Implementation choice (reviewer rec):* **JSON lines** on each source's
   stdout with a common envelope —
   `{time, loop, namespace, iteration, source, action, target, verdict,
@@ -646,15 +673,21 @@ time window). A record captured between two iterations is attributed to the
 iteration in effect at capture time; the `policy` hash in `detail`
 disambiguates if the effective policy changed mid-iteration.
 
-This gives the activity audit (Q4) a **single point** to record all egress:
-every external connection the agent makes goes through the egress proxy, so
-every connection is audited. The KubeArmor audit records (blocked raw TCP
-connections that bypass the proxy) are the **second source** — they catch
-the tools-that-ignore-the-proxy case (raw TCP to a non-proxy IP, blocked by
-the NetworkPolicy, recorded by KubeArmor).
+This gives the activity audit (Q4) a **single point** to record all *allowed*
+egress: every external connection the agent makes goes through the egress
+proxy, so every allowed connection is audited at the proxy that carries it.
+The KubeArmor audit records (blocked raw TCP connections that bypass the
+proxy) are the **second source** for the tools-that-ignore-the-proxy case
+(raw TCP to a non-proxy IP, blocked by the NetworkPolicy) — but per the Q4
+scope note the lab shows the BPF agent emits no network events for
+one-shot-process connects, so whether a blocked raw connect produces a
+KubeArmor record at all is unproven in the lab.
 
 The `status.policy.blockedCount` (Q5, C8) counts **both** sources: the
-egress proxy's blocked records **and** the KubeArmor blocked-network records.
+egress proxy's blocked records **and** the KubeArmor blocked-network records
+— with the Q4 caveat that the count only sees what the BPF agent actually
+emits, and the lab evidence shows it emits no network events for
+one-shot-process connects (blocked or allowed).
 The relay outage rule (I32) applies: a relay outage shows "count unknown,"
 not zero.
 
@@ -667,7 +700,7 @@ not zero.
 | AgentPolicy network allows are empty (no `spec.network` entries) | The egress proxy pod is **not created** — the gate for the egress proxy is "the effective policy has `spec.network` allows", **distinct from** the model proxy's gate (`endpointSecretRef` is set). The agent's NetworkPolicy has only the model-proxy + DNS egress rules. No `*_PROXY` env vars are set. The agent has no external egress (fail-closed). |
 | AgentPolicy network allows change mid-Loop | The effective policy is carried on the egress proxy pod's env (immutable after creation). The operator deletes and recreates the pod when the effective policy changes (same drift-recreate pattern as D33's model proxy). The sandbox stays Running during the recreate: in-flight agent connections to the old pod are dropped, and the agent retries against the new pod via the Service (whose stable name keeps the agent's `HTTPS_PROXY` value unchanged). The `status.policy.effectiveHash` is updated on the next reconcile. |
 | Egress proxy bug: CONNECT check skipped (e.g. a deserialisation error) | The egress proxy's NetworkPolicy egress is the `ipBlock` with cluster-internal carve-outs (above), so the NetworkPolicy layer stops a skipped check from reaching the cluster but not from reaching the public internet — the D35 part 2 KubeArmor policy for the egress proxy (above) is the backstop for the public-internet case. Until D35 part 2 lands, the observable signal is the per-connection audit record: a `verdict: allowed` for a host outside the effective allows is anomalous. Once D35 part 2 lands, a bypassed CONNECT check that connects to a disallowed host:port is blocked by KubeArmor and recorded in the audit. This is the "inner fence catches the outer fence's bug" pattern. |
-| Agent uses a tool that ignores `HTTPS_PROXY` (raw TCP, `/dev/tcp`, `nc`) | The NetworkPolicy blocks the raw egress (the agent pod's egress is default-deny except to the proxy pods + DNS). KubeArmor records the blocked connection. The tool gets a connection timeout (exit 28) or connection refused (exit 7, if the target is a cluster-internal pod on a non-allowed port). |
+| Agent uses a tool that ignores `HTTPS_PROXY` (raw TCP, `/dev/tcp`, `nc`) | The NetworkPolicy blocks the raw egress (the agent pod's egress is default-deny except to the proxy pods + DNS). The tool gets a connection timeout (exit 28) or connection refused (exit 7, if the target is a cluster-internal pod on a non-allowed port). Whether the BPF agent emits a record for the blocked connection is unproven in the lab: per the Q4 scope note the BPF agent emits no network events for one-shot-process connects, so the audit trail for this row may be only the tool's failure, not a record. |
 | DNS resolution for an allowed host fails (the host doesn't exist) | The agent's HTTP client (honouring `HTTPS_PROXY`) sends a CONNECT; the egress proxy resolves the host via kube-dns, gets NXDOMAIN, and returns an error to the client. No tunnel is opened, and a **blocked** audit record is emitted (`verdict: blocked`, `detail: dns=nxdomain`). This is correct behaviour: the host is allowed but doesn't exist. |
 | **DNS rebinding:** an allowlisted host's resolution flips to a private/cluster IP between the allowlist check and the dial (an attacker-controlled or rebind-prone name) | The proxy resolves **once**, rejects private/link-local/cluster-CIDR IPs **before** the dial, and dials **the same IP it checked** (no TOCTOU re-resolution). A rebind that lands in a carved-out range is **blocked** and audited (`verdict: blocked`, `detail` records the rejected IP). A rebind that lands in the **public** range is dialled to the new IP — but that is within the allowlist's intent (the hostname is allowed); the `detail` IP makes any rebind visible after the fact. The NetworkPolicy `ipBlock` carve-outs are the backstop for the in-cluster/private cases at the pod level. |
 | Egress proxy's egress is abused by a compromised egress proxy pod | The egress proxy runs as UID 65534, read-only rootfs, no privilege escalation, no SA token. Its NetworkPolicy egress is the `ipBlock` with cluster-internal + link-local carve-outs (above), so a compromised proxy **cannot** reach the apiserver, other Loops' model proxies **and their keys**, node/kubelet ports, or `169.254.169.254` — the SSRF pivot is closed at the NetworkPolicy layer. It **cannot** read the model credentials (not mounted), **cannot** write to the agent's workspace (not mounted), and **cannot** exec any binary other than its own (KubeArmor D35 part 2). Its blast radius is public-internet exfiltration of data the agent has already sent through the proxy (the proxy sees the CONNECT/Host/SNI and the resolved IP but not the TLS payload, since it tunnels bytes). This is **less** privileged than the model proxy (no secrets mounted, no cluster-internal reach). |

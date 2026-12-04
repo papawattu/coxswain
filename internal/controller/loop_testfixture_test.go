@@ -17,17 +17,23 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
 	"time"
 
+	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 )
 
 // testRepoURL is the fixture workspace repo used across the controller tests.
-// It's a placeholder that the tests never actually clone (envtest has no
-// git), so one shared constant avoids goconst churn. It is deliberately an
+// I284 / D146 (a): a repo on the fixture means the first-clone Job is needed
+// until status.baseCommit is pinned (the clone gate holds the sandbox); specs
+// that test other gates pre-mark the clone as done with seedLoopBaseCommit.
+// It is deliberately an
 // IN-CLUSTER host (F55): an external repo makes the sandbox gate wait for the
 // egress proxy pod (workspaceInitProxyCreated), which envtest never makes
 // Ready, so specs that expect a Running sandbox must not use one. Specs about
@@ -42,6 +48,21 @@ const agentPolicyExecGit = "/usr/bin/git"
 // repo, so the individual test files don't each repeat the literal.
 func testWorkspace() coxv1alpha1.Workspace {
 	return coxv1alpha1.Workspace{Repo: testRepoURL}
+}
+
+// seedLoopBaseCommit pre-sets status.baseCommit on an already-created Loop
+// (I284 / D146 (a) test seam). The clone gate holds the sandbox Suspended
+// while the first clone is needed (spec.workspace.repo set + baseCommit
+// empty) and the <loop>-clone Job has not Succeeded; envtest has no Job
+// controller, so the real clone never runs. Specs that test something else
+// (a proxy gate, the CNI gate, a phase hold) pre-mark the clone as already
+// done, so the sandbox is not held for an unrelated reason. The value is a
+// 40-hex SHA so the isCommitSHA validation path is also exercised.
+func seedLoopBaseCommit(ctx context.Context, c client.Client, name, ns string) {
+	loop := &coxv1alpha1.Loop{}
+	ExpectWithOffset(1, c.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+	loop.Status.BaseCommit = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	ExpectWithOffset(1, c.Status().Update(ctx, loop)).To(Succeed())
 }
 
 // nowSuffix returns a unique-enough suffix (nanoseconds) for self-contained

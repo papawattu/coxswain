@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -514,25 +516,21 @@ var _ = Describe("I93 plan-hash check at Implementing start", func() {
 		Expect(feedback).To(Equal(""),
 			"planApprovalFiles at Implementing must return an EMPTY feedback (the planning prompt's read channel — no stale rejection/replan leaks into the Implementing run)")
 
-		// The phase-init script (the phase-init container's sh -c body) WRITES
-		// the hash file (printf >), not removes it (rm -f).
-		script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, hash, feedback)
-		Expect(script).To(ContainSubstring(coxPlanHashFile),
-			"the phase-init script must reference the plan-hash file")
-		Expect(script).To(ContainSubstring(wantHash),
-			"the phase-init script must carry the approved hash")
-		// It writes (printf >), not removes (rm -f), the plan-hash file.
-		hashRemove := `rm -f "${DEST}/.coxswain/` + coxPlanHashFile + `"`
-		Expect(script).ToNot(ContainSubstring(hashRemove),
-			"the phase-init script must NOT remove .coxswain/plan-hash at the Implementing start (it must write the approved hash); the runner's check needs the hash to detect a post-approval edit")
-		Expect(script).To(ContainSubstring(`printf '%s'`),
-			"the phase-init script must printf the file contents")
+		// The REAL phase-init binary (the phase-init container's argv, D154 (a):
+		// no sh -c body) WRITES the hash file, not removes it — the runner's
+		// planHashMismatchAtStart needs the hash to detect a post-approval edit.
+		dest := d154PhaseInitExec(GinkgoT(), loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, hash, feedback)
+		hashData, err := os.ReadFile(filepath.Join(dest, ".coxswain", coxPlanHashFile))
+		Expect(err).NotTo(HaveOccurred(),
+			"the phase-init binary must WRITE .coxswain/plan-hash at the Implementing start (the runner's check needs the hash)")
+		Expect(string(hashData)).To(Equal(wantHash),
+			"the phase-init binary must carry the approved hash in the plan-hash file")
 		// The feedback file is still removed (empty feedback) — the planning
 		// prompt's read channel must not carry a stale rejection into the
 		// Implementing run.
-		feedbackRemove := `rm -f "${DEST}/.coxswain/` + coxPlanFeedbackFile + `"`
-		Expect(script).To(ContainSubstring(feedbackRemove),
-			"the phase-init script must remove .coxswain/plan-feedback at the Implementing start (no stale rejection/replan feedback)")
+		if _, err := os.Stat(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile)); !os.IsNotExist(err) {
+			Fail("the phase-init binary must remove .coxswain/plan-feedback at the Implementing start (no stale rejection/replan feedback)")
+		}
 
 		// Planning still carries BOTH the hash and the feedback (the existing
 		// behaviour is preserved — the planning prompt reads the feedback, the

@@ -111,10 +111,10 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 
 		// Egress rule 0: to this Loop's proxy on 8080 (per-Loop peer, P1-1).
 		// Egress rule 1: DNS to kube-dns in kube-system (P1-3).
-		// Egress rule 2: the in-cluster repo's direct repo-peer rule (S3a/S6:
-		// a .svc host gets a namespaceSelector over the Service's namespace on
-		// the URL port; no egress proxy hop).
-		Expect(np.Spec.Egress).To(HaveLen(3))
+		// I284 / D146 (a): the agent netpol carries NO repo egress rule — the
+		// first clone runs in the <loop>-clone Job with its own netpol
+		// (<loop>-clone-netpol), so the agent pod can never reach the repo host.
+		Expect(np.Spec.Egress).To(HaveLen(2))
 		proxyEgress := np.Spec.Egress[0]
 		Expect(proxyEgress.To).To(HaveLen(1))
 		Expect(proxyEgress.To[0].PodSelector).ToNot(BeNil())
@@ -143,19 +143,27 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 			Port:     intstrPtr(53),
 		}))
 
-		// Egress rule 2: the in-cluster repo's direct repo-peer rule (S3a/S6:
-		// a .svc host gets a namespaceSelector over the Service's namespace on
-		// the URL port; no egress proxy hop).
-		repoEgress := np.Spec.Egress[2]
-		Expect(repoEgress.To).To(HaveLen(1))
-		Expect(repoEgress.To[0].NamespaceSelector).ToNot(BeNil())
-		Expect(repoEgress.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue(
-			"kubernetes.io/metadata.name", nsSamples,
-		), "the repo peer must be the repo .svc Service's namespace")
-		Expect(repoEgress.Ports).To(ContainElement(networkingv1.NetworkPolicyPort{
-			Protocol: new(corev1.ProtocolTCP),
-			Port:     intstrPtr(3000),
-		}))
+		// I284 / D146 (a): the repo rule moved to the CLONE pod's netpol. The
+		// clone netpol exists and carries the repo peer (a .svc host gets a
+		// namespaceSelector over the Service's namespace on the URL port); the
+		// agent netpol above carries no such rule.
+		cloneNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "agent-np-clone-netpol"}, cloneNP)).To(Succeed(),
+			"the operator must create the <loop>-clone-netpol for the clone Job's pod")
+		cloneRepoRule := false
+		for i := range cloneNP.Spec.Egress {
+			for j := range cloneNP.Spec.Egress[i].To {
+				peer := cloneNP.Spec.Egress[i].To[j]
+				if peer.NamespaceSelector != nil && peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == nsSamples {
+					cloneRepoRule = true
+					Expect(cloneNP.Spec.Egress[i].Ports).To(ContainElement(networkingv1.NetworkPolicyPort{
+						Protocol: new(corev1.ProtocolTCP),
+						Port:     intstrPtr(3000),
+					}), "the clone netpol's repo peer must target the repo URL port")
+				}
+			}
+		}
+		Expect(cloneRepoRule).To(BeTrue(), "the clone netpol must carry the repo peer (moved out of the agent netpol, I284)")
 	})
 
 	It("proxy NetworkPolicy: per-Loop podSelector, ingress from own agent, egress to model peer + kube-dns", func() {

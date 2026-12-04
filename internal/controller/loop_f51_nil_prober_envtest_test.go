@@ -98,6 +98,7 @@ var _ = Describe("F51 P2-3: no CNI prober wired fails closed", func() {
 		rec := record.NewFakeRecorder(8)
 		r := newReconciler(rec, false)
 		Expect(k8sClient.Create(ctx, buildLoop())).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(r)
 		reconcileLoop(r) // I43: the state must hold across a second reconcile
@@ -131,6 +132,7 @@ var _ = Describe("F51 P2-3: no CNI prober wired fails closed", func() {
 		rec := record.NewFakeRecorder(8)
 		r := newReconciler(rec, true)
 		Expect(k8sClient.Create(ctx, buildLoop())).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(r)
 		reconcileLoop(r)

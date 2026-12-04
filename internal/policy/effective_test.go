@@ -76,7 +76,9 @@ func TestTranslateAgentAllowsCoverThePolicy(t *testing.T) {
 	if agent.Default != Deny {
 		t.Errorf("the agent container must default to deny (got %q)", agent.Default)
 	}
-	// Every user allow must be present exactly once.
+	// Every user allow must be present exactly once. The operator adds the
+	// init binary's exec (D154 (a): the shell-free phase-init / memory-copy-in
+	// inits exec coxswain-init, and the KAP is pod-wide).
 	expectAgent := map[string]int{
 		AllowNetwork + ":l1-proxy.ns.svc":      1,
 		AllowNetwork + ":" + dnsAllow:          1,
@@ -84,6 +86,7 @@ func TestTranslateAgentAllowsCoverThePolicy(t *testing.T) {
 		AllowNetwork + ":sum.golang.org:443":   1,
 		AllowExec + ":/usr/bin/git":            1,
 		AllowExec + ":/usr/bin/go":             1,
+		AllowExec + ":" + InitBinaryPath:       1,
 		AllowFile + ":/workspace":              1,
 	}
 	count := map[string]int{}

@@ -80,6 +80,7 @@ var _ = Describe("D35: proxy readiness gate + ProxyConflict", func() {
 	It("D35a: sandbox is Suspended until the proxy pod is Ready", func() {
 		loop := buildD35Loop(d35LoopName, d35Namespace)
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, d35LoopName, d35Namespace) // I284: the clone is not the gate under test
 
 		// First reconcile: sandbox is created, proxy is created.
 		// The proxy is NOT Ready yet (fresh pod), so the sandbox must be
@@ -152,6 +153,7 @@ var _ = Describe("D35: proxy readiness gate + ProxyConflict", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "d35-nogate", d35Namespace) // I284: the clone is not the gate under test
 		reconcileLoop("d35-nogate", d35Namespace)
 
 		sb := &sandboxv1beta1.Sandbox{}

@@ -222,11 +222,15 @@ rollback target is a fork, not a re-task of the same Loop.
 
 `--memory-storage-class` (P5a, PR #191) sets the StorageClass for the
 per-(namespace, git-URL) memory PVC; empty is the cluster default.
-`--memory-writer-image` (P5b, PR #182) sets the image for the memory-writer
-Job; it must be the operator image, because only the operator image contains
-the `/usr/local/bin/coxswain-memory-write` binary. `config/default`
+`--memory-writer-image` (P5b, PR #182; D154 (a)) sets the operator's own
+image — the image every operator-binary container runs (the memory-writer
+Job, the verify-scan init and judge Job, and the sandbox's phase-init and
+memory-copy-in init containers). It is REQUIRED: the operator refuses to
+start without it (the operator image is the only one that carries those
+binaries, and an empty value would otherwise wedge every sandbox's init
+phase). `config/default`
 (`config/manager/manager.yaml`) passes `--memory-writer-image`; if your
-install is not `config/default`, set it. Set `--memory-storage-class` to a
+install is not `config/default`, set it (or the operator will not start). Set `--memory-storage-class` to a
 ReadWriteMany-capable class if your cluster's default StorageClass does not
 support ReadWriteMany.
 

@@ -1,8 +1,9 @@
 // Runtime §4 (context assembly), Prompts §2 (structured prompts), Messages §4 (perspective).
+// The request-context hook positions are proved end to end in hooks.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeModel, newThreadDir, ok, onDisk, pkgWith, reply, run } from './run-helpers.ts';
-import { hookSeam, toProviderMessages } from '../src/context.ts';
+import { toProviderMessages } from '../src/context.ts';
 
 const roles = (req: Record<string, unknown>) => (req.messages as { role: string; content: unknown }[]).map((m) => `${m.role}:${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`);
 
@@ -88,38 +89,6 @@ test('Runtime §4 (#557 P2): includeChat/includePastTools false do not filter a 
   await run(pkg, fm, dir, 'second question');
   await fm.close();
   assert.deepEqual(roles(fm.requests[2]), ['system:You are p.', 'user:first question', 'assistant:null', 'tool:2', 'assistant:first answer', 'user:second question']);
-});
-
-test('Runtime §4.2/§4.4/§4.6: the three hook positions are seams called in order on every assembly (SA3 fills them)', async () => {
-  const calls: string[] = [];
-  const saved = { ...hookSeam };
-  hookSeam.after_system_message = async (m) => { calls.push('after_system_message'); return m; };
-  hookSeam.filter_messages = async (s) => { calls.push('filter_messages'); return s; };
-  hookSeam.prefilter_llm_history = async (h) => { calls.push('prefilter_llm_history'); return h; };
-  try {
-    const fm = await fakeModel([reply(null, [['multiply', { a: 1, b: 2 }]]), reply('ok')]);
-    await run(await pkgWith(), fm, newThreadDir(), 'go');
-    await fm.close();
-  } finally {
-    Object.assign(hookSeam, saved);
-  }
-  assert.deepEqual(calls, ['after_system_message', 'filter_messages', 'prefilter_llm_history', 'after_system_message', 'filter_messages', 'prefilter_llm_history']);
-});
-
-test('Execution State §2.2: what filter_messages returns stays in the request; persisted history is unchanged', async () => {
-  const saved = { ...hookSeam };
-  // mutate the snapshot IN PLACE: only a real copy keeps the persisted history unchanged
-  hookSeam.filter_messages = async (s) => { for (const m of s) if (m.content) m.content = `[filtered] ${m.content}`; return s; };
-  const dir = newThreadDir();
-  try {
-    const fm = await fakeModel([reply('ok')]);
-    await run(await pkgWith(), fm, dir, 'go');
-    await fm.close();
-    assert.deepEqual(roles(fm.requests[0]).slice(1), ['user:[filtered] go']);
-  } finally {
-    Object.assign(hookSeam, saved);
-  }
-  assert.equal(onDisk(dir, 'messages.json')[0].content, 'go');
 });
 
 test('Runtime §4.5: stored system messages are not sent (the rendered prompt replaces them)', () => {

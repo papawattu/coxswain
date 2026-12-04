@@ -67,8 +67,18 @@ func TestEmitKubeArmorPolicyExecPathIsAbsoluteNotSpoofable(t *testing.T) {
 	}
 	first := items[0].(map[string]any)
 	// The path must be an absolute location for the real go binary, not /**/go.
-	if first["path"] != "/usr/local/go/bin/go" {
-		t.Errorf("exec allow %q must be emitted as the absolute path /usr/local/go/bin/go (not the spoofable /**/go), got %q", "go", first["path"])
+	// (D154 (a): the init binary's exec is also in the list — the allowlist is
+	// deduped and SORTED, so look the go entry up instead of assuming [0].)
+	goPath := ""
+	for _, it := range items {
+		m := it.(map[string]any)
+		if p, _ := m["path"].(string); p == "/usr/local/go/bin/go" {
+			goPath = p
+			first = m
+		}
+	}
+	if goPath != "/usr/local/go/bin/go" {
+		t.Errorf("exec allow %q must be emitted as the absolute path /usr/local/go/bin/go (not the spoofable /**/go), got items %v", "go", items)
 	}
 	// No execname key: with execname set, v1.7.5's rule key is the execname and
 	// path is ignored, so any file named "go" anywhere would satisfy the allow.
@@ -267,8 +277,8 @@ func TestEmitKubeArmorPolicyUnionsContainers(t *testing.T) {
 	for _, it := range items {
 		paths = append(paths, it.(map[string]any)["path"].(string))
 	}
-	if len(paths) != 1 || paths[0] != "/usr/bin/git" {
-		t.Fatalf("union across containers must keep the agent's exec allow (/usr/bin/git), got %v", paths)
+	if len(paths) != 2 || paths[0] != "/usr/bin/git" || paths[1] != policy.InitBinaryPath {
+		t.Fatalf("union across containers must keep the agent's exec allow (/usr/bin/git) and the operator's init-binary exec (D154), got %v", paths)
 	}
 }
 

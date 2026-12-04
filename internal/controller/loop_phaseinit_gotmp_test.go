@@ -18,74 +18,59 @@ package controller
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 )
 
-// TestPhaseInitEmptiesGOTMPDir executes the REAL generated phase-init script
-// (AGENTS.md: "Any shell script embedded in Go ... has an execution test: it
-// runs the real generated script with only path or host constants
-// substituted"). It plants a leftover go-build* dir under
-// /workspace/.coxswain/gotmp (the F13 GOTMPDIR on the workspace PVC) and
-// asserts the phase-init REMOVES it and recreates the empty dir: on the fixed
-// 1Gi PVC (workspacePVCSpec), a run of leftover go-build* dirs from a killed /
-// timed-out / `go test -work` run would otherwise grow to ENOSPC the agent in
-// the repo itself — worse than the /tmp eviction F13 replaces. Go's temp dirs
-// from an earlier phase are always garbage, so the rm-then-mkdir bounds them
-// at every phase start.
+// TestPhaseInitEmptiesGOTMPDir executes the REAL generated phase-init binary
+// (AGENTS.md execution-test norm, binary form: run the real generated
+// artifact with only the path constants substituted). It plants a leftover
+// go-build* dir under /workspace/.coxswain/gotmp (the F13 GOTMPDIR on the
+// workspace PVC) and asserts the phase-init REMOVES it and recreates the
+// empty dir: on the fixed 1Gi PVC (workspacePVCSpec), a run of leftover
+// go-build* dirs from a killed / timed-out / `go test -work` run would
+// otherwise grow to ENOSPC the agent in the repo itself — worse than the
+// /tmp eviction F13 replaces. Go's temp dirs from an earlier phase are always
+// garbage, so the rm-then-mkdir bounds them at every phase start.
 //
-// Mutation: drop the `rm -rf` line from the phase-init — a planted
+// D154 (a): the init is the operator-image binary coxswain-init (no sh -c
+// script); the execution seam is the binary itself.
+//
+// Mutation: drop the RemoveAll from initcmds.ApplyPhaseInit — a planted
 // go-build* dir survives, and this test FAILS.
 func TestPhaseInitEmptiesGOTMPDir(t *testing.T) {
-	// The real generated script, both the empty-phase and non-empty-phase
-	// branches (both carry the rm-then-mkdir).
+	// Both the empty-phase and non-empty-phase branches (both carry the
+	// rm-then-mkdir).
 	for _, tc := range []struct {
-		name string
-		s    string
+		name  string
+		phase coxv1alpha1.LoopPhase
 	}{
-		{"empty-phase", phaseInitScript("", 0, 0, "", "")},
-		{"implementing", phaseInitScript(coxv1alpha1.LoopPhaseImplementing, 1, 0, "", "")},
+		{"empty-phase", ""},
+		{"implementing", coxv1alpha1.LoopPhaseImplementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The script must rm the dir strictly before it mkdirs it.
-			idxRm := strings.Index(tc.s, `rm -rf "${DEST}/.coxswain/gotmp"`)
-			if idxRm < 0 {
-				t.Fatalf("phase-init (case %s) does not rm .coxswain/gotmp; got:\n%s", tc.name, tc.s)
-			}
-			idxMkdir := strings.Index(tc.s, `mkdir -p "${DEST}/.coxswain/gotmp"`)
-			if idxMkdir <= idxRm {
-				t.Fatalf("phase-init (case %s): the mkdir of .coxswain/gotmp must come AFTER the rm (rm at %d, mkdir at %d); got:\n%s",
-					tc.name, idxRm, idxMkdir, tc.s)
-			}
-
-			// Execute the REAL generated script (only the DEST path constant
-			// substituted, per AGENTS.md). Plant a leftover go-build* dir
-			// under the gotmp path and a file OUTSIDE gotmp the init must keep.
 			dest := t.TempDir()
 			gotmp := filepath.Join(dest, ".coxswain", "gotmp")
 			leftover := filepath.Join(gotmp, "go-build123")
+			// Plant a leftover go-build* dir under the gotmp path and a file
+			// OUTSIDE gotmp the init must keep.
 			if err := os.MkdirAll(leftover, 0o755); err != nil {
 				t.Fatalf("planting leftover go-build dir: %v", err)
 			}
 			if err := os.WriteFile(filepath.Join(leftover, "a.log"), []byte("leftover"), 0o644); err != nil {
 				t.Fatalf("planting leftover file: %v", err)
 			}
+			if err := os.MkdirAll(filepath.Join(dest, ".coxswain"), 0o755); err != nil {
+				t.Fatalf("planting .coxswain dir: %v", err)
+			}
 			if err := os.WriteFile(filepath.Join(dest, ".coxswain", "desired-phase"), []byte("Planning"), 0o644); err != nil {
 				t.Fatalf("planting desired-phase file: %v", err)
 			}
-
-			script := strings.Replace(tc.s, "DEST=/workspace", "DEST="+dest, 1)
-			if !strings.Contains(script, "DEST="+dest) {
-				t.Fatalf("the DEST constant was not substituted (case %s)", tc.name)
-			}
-			out, err := exec.Command("sh", "-c", script).CombinedOutput()
-			if err != nil {
-				t.Fatalf("phase-init script exited non-zero: %v\noutput:\n%s", err, out)
-			}
+			// Run the REAL binary with the planted state (the production
+			// argv, only the --dest path constant substituted).
+			d154PhaseInitExecOn(t, tc.phase, 1, 0, "", "", dest)
 
 			// The planted go-build dir is GONE and gotmp is recreated empty.
 			if _, err := os.Stat(leftover); !os.IsNotExist(err) {

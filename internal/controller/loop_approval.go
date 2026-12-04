@@ -192,7 +192,7 @@ func clearLastRejectionReason(loop *coxv1alpha1.Loop) {
 
 // planApprovalFiles returns the (planHash, planFeedback) the phase-init
 // container should write to the workspace for THIS phase run. Both are ""
-// when there is nothing to write (the phase-init script then REMOVES the
+// when there is nothing to write (the phase-init binary then REMOVES the
 // file — a stale file from a prior phase run must not leak into the next
 // plan).
 //
@@ -223,7 +223,7 @@ func clearLastRejectionReason(loop *coxv1alpha1.Loop) {
 //     file is removed (no stale feedback leaks into the next plan).
 //
 // Both are written ONLY when the phase is Planning (the only phase the
-// runner reads them in) — the other phases write "" (the phase-init script
+// runner reads them in) — the other phases write "" (the phase-init binary
 // removes the files, so an Implementing phase does not carry a stale
 // feedback into the conversation).
 // I93 (R29, kind finding): the approved hash must reach the workspace at the
@@ -416,8 +416,8 @@ func (r *LoopReconciler) applyApprovalGate(loop *coxv1alpha1.Loop) bool {
 				changed = true
 			}
 		} else if planApproved {
-			// Approved: advance to Implementing. The phase-init script
-			// (written on the next pod recreation) carries the hash to the
+			// Approved: advance to Implementing. The phase-init binary
+			// (re-run on the next pod recreation) carries the hash to the
 			// runner (the plan-change check on the next Planning run, if any).
 			// CLEAR the durable rejection reason (the user accepted the plan —
 			// the prior rejection is no longer relevant; a later Planning run

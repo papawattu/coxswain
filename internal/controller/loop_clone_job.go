@@ -98,6 +98,31 @@ func cloneJobNeeded(loop *csxv1alpha1.Loop) bool {
 	return loop.Spec.Workspace.Repo != "" && loop.Status.BaseCommit == ""
 }
 
+// baseCommitPinnedInAPI re-reads the Loop's status.baseCommit through the
+// non-cached apiReader (the same seam readBaseCommitFromTerminationMessage
+// uses) and reports whether it is already pinned in the API server. This is
+// the after-pin re-create guard: the cached `loop` handed to ensureCloneJob
+// can hold a STALE (empty) baseCommit — a lost-update / cache-lag race where
+// the baseCommit was written by a concurrent pass but this pass's view predates
+// it — and re-creating the clone Job + NetworkPolicy on that stale view would
+// re-fence the workspace AFTER the clone already completed (observed live: the
+// operator re-created <loop>-clone-netpol ~10 min after the baseCommit had
+// been pinned, because the reconcile's baseCommit view was empty). Re-reading
+// baseCommit from the API server (not the cache) before the creation side-effect
+// closes that window: if baseCommit is pinned in etcd, creation is skipped and
+// the cleanup path runs instead. When no apiReader is wired (a bare test
+// reconciler), it falls back to the cached value (no guard).
+func (r *LoopReconciler) baseCommitPinnedInAPI(ctx context.Context, loop *csxv1alpha1.Loop) (string, bool, error) {
+	if r.apiReader == nil {
+		return loop.Status.BaseCommit, loop.Status.BaseCommit != "", nil
+	}
+	fresh := &csxv1alpha1.Loop{}
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		return "", false, err
+	}
+	return fresh.Status.BaseCommit, fresh.Status.BaseCommit != "", nil
+}
+
 // buildCloneJob builds the per-Loop clone Job. The clone container is the
 // same trusted container the sandbox pod used to run (workspaceInitContainer:
 // the pinned --workspace-git-image, the I73 wipe / I77 marker guards, the
@@ -231,6 +256,22 @@ func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.L
 				logf.FromContext(ctx).Info("Holding clone Job creation: the egress proxy is not Ready", "job", jobName, "loop", loop.Name)
 				return nil
 			}
+		}
+		// After-pin re-create guard (I284 follow-up): the cached `loop` may hold
+		// a stale empty baseCommit while the API server already has it pinned
+		// (a lost-update / cache-lag race). Re-reading from the API server (not
+		// the cache) before the creation side-effect: if baseCommit is already
+		// pinned, do NOT create the clone Job + netpol (that would re-fence the
+		// workspace after the clone completed) — sync the in-memory value and run
+		// the cleanup path instead. A re-read failure is returned (requeue), not
+		// treated as "unpinned", so a transient API error cannot trigger a
+		// spurious fence.
+		if sha, pinned, gerr := r.baseCommitPinnedInAPI(ctx, loop); gerr != nil {
+			return fmt.Errorf("re-read Loop %s baseCommit before creating clone Job %s: %w", loop.Name, jobName, gerr)
+		} else if pinned {
+			logf.FromContext(ctx).Info("Skipping clone Job creation: baseCommit is already pinned (stale cached view)", "job", jobName, "loop", loop.Name, "baseCommit", sha)
+			loop.Status.BaseCommit = sha
+			return r.cleanupCloneJob(ctx, loop)
 		}
 		job := r.buildCloneJob(loop)
 		if err := controllerutil.SetControllerReference(loop, job, r.Scheme); err != nil {

@@ -45,6 +45,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -612,5 +613,50 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 			}
 		}
 		Expect(newNS).To(Equal("tools"), "the netpol's repo peer must follow the repo to its new namespace")
+	})
+
+	// I284 follow-up (after-pin re-create guard): the cached `loop` handed to
+	// ensureCloneJob can hold a STALE empty baseCommit (a lost-update /
+	// cache-lag race) while the API server already has it pinned. Without the
+	// guard, the NotFound creation branch would re-create the clone Job +
+	// netpol on that stale view, re-fencing the workspace AFTER the clone had
+	// already completed (observed live: <loop>-clone-netpol re-created ~10 min
+	// after the baseCommit was pinned). The guard re-reads baseCommit through
+	// the non-cached apiReader before the creation side-effect; if it is
+	// pinned in etcd, creation is skipped and the cleanup path runs instead.
+	It("does NOT re-create the clone Job + netpol when the cached baseCommit is stale-empty but the API server has it pinned (after-pin re-create guard)", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "cg-apin"
+		Expect(k8sClient.Create(ctx, cgLoop(name, ns))).To(Succeed())
+		// The clone has completed: baseCommit is pinned in the API server.
+		seedLoopBaseCommit(ctx, k8sClient, name, ns)
+
+		// Precondition: no clone Job exists (deleted, or the operator restarted
+		// after the pin) — this is the NotFound creation branch.
+		job := &batchv1.Job{}
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "precondition: the clone Job is absent")
+
+		// The stale cached view this pass would have: baseCommit EMPTY, while the
+		// API server has it pinned. The reconciler's apiReader reads the real
+		// (pinned) Loop; r.Client drives the Job/pod/netpol lookups.
+		r := cgReconciler()
+		stale := cgGetLoop(ns, name)
+		stale.Status.BaseCommit = ""
+
+		// The guard must re-read baseCommit from the API server (pinned) and
+		// NOT create the clone Job + netpol (that would re-fence the workspace
+		// after the clone completed).
+		Expect(r.ensureCloneJob(ctx, stale)).To(Succeed())
+
+		job = &batchv1.Job{}
+		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the guard skipped creation: no clone Job was re-created")
+		np := &networkingv1.NetworkPolicy{}
+		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-netpol"}, np)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the guard skipped creation: no clone netpol was re-created")
 	})
 })

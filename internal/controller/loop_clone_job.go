@@ -227,8 +227,7 @@ func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.L
 		// peer rule) and does not wait.
 		if r.workspaceInitNeedsProxy(loop) && !restoreCompletedForSpec(loop) {
 			egPod := &corev1.Pod{}
-			if gerr := r.Get(ctx, types.NamespacedName{Name: egressProxyPodName(loop.Name), Namespace: loop.Namespace}, egPod);
-				gerr != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
+			if gerr := r.Get(ctx, types.NamespacedName{Name: egressProxyPodName(loop.Name), Namespace: loop.Namespace}, egPod); gerr != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
 				logf.FromContext(ctx).Info("Holding clone Job creation: the egress proxy is not Ready", "job", jobName, "loop", loop.Name)
 				return nil
 			}

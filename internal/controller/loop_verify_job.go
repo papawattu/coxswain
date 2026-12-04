@@ -2397,10 +2397,9 @@ const verifyReplanEventReason = "PhaseReplanned"
 // so it survives to the phase-init (which reads the Loop AFTER the reconcile
 // that set it) and feeds the next planning prompt via the B3 plan-feedback
 // channel (.coxswain/plan-feedback). The output tail is capped at 2KB (the
-// plan-feedback file is a shell-quoted string in the phase-init script; a
-// huge output would make the script unreadable, and the planning prompt has
-// a cap — the model does not need the full log, just the tail that explains
-// the failure).
+// plan-feedback file is written by the phase-init binary; a huge output would
+// bloat that file and the planning prompt, which has a cap — the model does
+// not need the full log, just the tail that explains the failure).
 const verifyFailureSummaryTailCap = 2048
 
 // clearLastFailureSummary clears the durable failure summary (B4). It is

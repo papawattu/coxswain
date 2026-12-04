@@ -2511,9 +2511,9 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// phase-init per pod recreation is the mechanism that re-writes the
 	// desired phase after a phase advance (recycleSandboxForPhase deletes the
 	// sandbox; this init re-runs on the new pod). The phase value is a fixed
-	// enum (CRD-validated on status.desiredPhase), but it is shell-quoted
-	// anyway (the init script is sh -c; an unusual-but-valid value must not
-	// inject). The iteration value is the authoritative iteration count
+	// enum (CRD-validated on status.desiredPhase), passed verbatim to the init
+	// binary as an argv element (no shell interpolation, so an unusual-but-
+	// valid value cannot inject). The iteration value is the authoritative iteration count
 	// (CRD-validated integer): a verify iterate (failed check -> Implementing,
 	// iteration+1) writes a NEW value, so the runner's stale-iteration guard
 	// (ADR-0005 D11) discards the prior success result.json and does fresh
@@ -2644,8 +2644,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 
 	// S4 conditional recycle: if the live Sandbox exists and its annotation
 	// is SET and differs from status.desiredPhase (a genuine phase advance),
-	// delete it. The next reconcile creates a fresh Sandbox with the new
-	// phase's phase-init script. A no-change re-reconcile leaves the Sandbox
+	// delete it. The next reconcile creates a fresh Sandbox whose phase-init
+	// re-writes the new phase. A no-change re-reconcile leaves the Sandbox
 	// untouched (the annotation matches). An EMPTY annotation (a fresh sandbox
 	// or a spec that doesn't manage the annotation) is NOT a mismatch — the
 	// CreateOrUpdate below sets it for the first time.

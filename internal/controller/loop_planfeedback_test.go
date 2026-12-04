@@ -74,7 +74,7 @@ func b3LoopWithRejectedCondition(reason string) *coxv1alpha1.Loop {
 // to .coxswain/plan-feedback (the runner reads it into the planning prompt).
 // The reason is read from the DURABLE status.approval.lastRejectionReason (the
 // B3 Replan requirement — it survives the PlanRejected clear).
-func TestPhaseInitScriptWritesRejectionReason(t *testing.T) {
+func TestPhaseInitWritesRejectionReason(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := b3LoopWithDurableRejection(b3ReplanReason)
 	planHash, planFeedback := r.planApprovalFiles(loop)
@@ -114,7 +114,7 @@ func TestPhaseInitScriptWritesRejectionReason(t *testing.T) {
 // When there is no rejection (no PlanRejected condition), the phase-init
 // container REMOVES .coxswain/plan-feedback (a stale file from a prior run
 // must not leak into the next plan).
-func TestPhaseInitScriptRemovesFeedbackWhenNoRejection(t *testing.T) {
+func TestPhaseInitRemovesFeedbackWhenNoRejection(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := &coxv1alpha1.Loop{
 		ObjectMeta: metav1.ObjectMeta{Name: "b3", Namespace: "b3"},
@@ -142,7 +142,7 @@ func TestPhaseInitScriptRemovesFeedbackWhenNoRejection(t *testing.T) {
 // A rejection while the Loop is NOT at Planning (e.g. Implementing) does not
 // write the feedback file (the runner only reads it in Planning; a stale file
 // must not leak into a non-Planning phase).
-func TestPhaseInitScriptNoFeedbackWhenNotPlanning(t *testing.T) {
+func TestPhaseInitNoFeedbackWhenNotPlanning(t *testing.T) {
 	r := &LoopReconciler{CNIProber: testCNIProber()}
 	loop := b3LoopWithRejectedCondition(b3ReplanReason)
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseImplementing

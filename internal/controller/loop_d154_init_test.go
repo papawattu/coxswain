@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -93,6 +94,7 @@ func d154ModuleRoot() (string, error) {
 var (
 	d154BinOnce sync.Once
 	d154BinPath string
+	d154BinDir  string // the MkdirTemp dir holding the binary (removed in TestMain)
 	d154BinErr  error
 )
 
@@ -103,6 +105,7 @@ func d154InitBinary() (string, error) {
 			d154BinErr = err
 			return
 		}
+		d154BinDir = dir // cleaned up by TestMain after the whole run
 		bin := filepath.Join(dir, "coxswain-init")
 		root, rerr := d154ModuleRoot()
 		if rerr != nil {
@@ -121,6 +124,17 @@ func d154InitBinary() (string, error) {
 		return "", d154BinErr
 	}
 	return d154BinPath, nil
+}
+
+// TestMain runs the whole package (Ginkgo suite + plain tests via m.Run) and
+// then removes the coxswain-init build dir so the d154InitBinary helper does
+// not leak an os.MkdirTemp dir on every test run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if d154BinDir != "" {
+		_ = os.RemoveAll(d154BinDir) // best-effort: already-gone is fine
+	}
+	os.Exit(code)
 }
 
 // d154InitBinaryT is the fatal wrapper for the exec helpers.

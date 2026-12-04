@@ -96,6 +96,7 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 		AgentHarnesses:         map[string]string{"pi": "pi:pin"},
 		AgentHarnessLimits: map[string]corev1.ResourceList{"pi": {
 			corev1.ResourceMemory: resource.MustParse("2Gi")}},
+		AgentHarnessShellFree: map[string]bool{"pi": true},
 		VerifyImage:       "go:pin",
 		ToolProxyImage:    "tp:tag",
 		EgressProxyImage:  "ep:tag",
@@ -135,6 +136,8 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 		t.Errorf("RunnerImage not wired: %q", r.RunnerImage)
 	case r.AgentHarnesses["pi"] != "pi:pin":
 		t.Errorf("AgentHarnesses not wired: %v", r.AgentHarnesses)
+	case !r.AgentHarnessShellFree["pi"]:
+		t.Errorf("AgentHarnessShellFree not wired: %v", r.AgentHarnessShellFree)
 	case func() string { q := r.AgentHarnessLimits["pi"][corev1.ResourceMemory]; return q.String() }() != "2Gi":
 		t.Errorf("AgentHarnessLimits not wired: %v", r.AgentHarnessLimits)
 	case r.VerifyImage != "go:pin":

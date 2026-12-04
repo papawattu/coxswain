@@ -14,21 +14,31 @@ import (
 // entry a Loop could never name is rejected at startup, not silently unused.
 var harnessNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
-// agentHarnessFlag is the repeatable --agent-harness flag (D147,
+// agentHarnessFlag is the repeatable --agent-harness flag (D147, D154 (b),
 // docs/PLAN-AGENT-ADAPTERS.md, docs/AGENT-HARNESSES.md):
 //
-//	--agent-harness name=image[,memory=<quantity>][,cpu=<quantity>]
+//	--agent-harness name=image[,memory=<quantity>][,cpu=<quantity>][,shell=none]
 //
 // It lists the agent adapters the operator runs, each pinned to an image, and
 // optionally the agent container's memory and CPU limits for that adapter
 // (the default is the reference runner's 512Mi and 500m; some CLIs need more).
+//
+// shell=none (D154 (b)) is the operator's attestation that the adapter runs
+// no shell at all: its tool calls, engine and harness code exec only pinned
+// binaries. A Loop whose harness is declared shell-free is exempted from
+// D46's /bin/sh-in-exec-list requirement — its AgentPolicy exec list can
+// fence the shell out of the whole sandbox pod, init containers included.
+// The operator image's own init containers (phase-init, memory-copy-in) are
+// shell-free too (D154 (a), the coxswain-init binary) or the exemption
+// would wedge the sandbox under a Block policy.
 type agentHarnessFlag struct {
-	images map[string]string
-	limits map[string]corev1.ResourceList
+	images    map[string]string
+	limits    map[string]corev1.ResourceList
+	shellFree map[string]bool
 }
 
 func newAgentHarnessFlag() *agentHarnessFlag {
-	return &agentHarnessFlag{images: map[string]string{}, limits: map[string]corev1.ResourceList{}}
+	return &agentHarnessFlag{images: map[string]string{}, limits: map[string]corev1.ResourceList{}, shellFree: map[string]bool{}}
 }
 
 func (f *agentHarnessFlag) String() string {
@@ -48,6 +58,9 @@ func (f *agentHarnessFlag) String() string {
 		}
 		if q, ok := f.limits[k][corev1.ResourceCPU]; ok {
 			p += ",cpu=" + q.String()
+		}
+		if f.shellFree[k] {
+			p += ",shell=none"
 		}
 		parts = append(parts, p)
 	}
@@ -78,8 +91,21 @@ func (f *agentHarnessFlag) Set(v string) error {
 			res = corev1.ResourceMemory
 		case "cpu":
 			res = corev1.ResourceCPU
+		case "shell":
+			// D154 (b): the operator's attestation that this adapter runs no
+			// shell (its tool calls, engine and harness code exec only pinned
+			// binaries). "none" is the only accepted value, and a second
+			// shell= is a duplicate.
+			if val != "none" {
+				return fmt.Errorf("--agent-harness %q: shell= takes only the value none (the attested shell-free mode)", v)
+			}
+			if f.shellFree[name] {
+				return fmt.Errorf("--agent-harness %q: shell= is given twice", v)
+			}
+			f.shellFree[name] = true
+			continue // not a quantity: handled above, skip the quantity parse
 		default:
-			return fmt.Errorf("--agent-harness %q: unknown option %q (want memory= or cpu=)", v, kv)
+			return fmt.Errorf("--agent-harness %q: unknown option %q (want memory=, cpu= or shell=none)", v, kv)
 		}
 		q, err := resource.ParseQuantity(val)
 		if !ok || err != nil || q.Sign() <= 0 {

@@ -39,6 +39,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -456,6 +457,51 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		cgReconcile(r, ns, name)
 		Expect(cgGetLoop(ns, name).Status.BaseCommit).To(Equal(shaNew),
 			"only the current Job's pod's SHA may be pinned; the lingering old-Job pod is skipped")
+	})
+
+	It("surfaces a foreign/orphaned clone-for pod's indefinite hold with a Warning Event (R26 I90), not just an Info log", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		// A dedicated recorder so the emitted Event can be asserted (cgReconciler's
+		// recorder is not reachable).
+		recorder := record.NewFakeRecorder(64)
+		r := &LoopReconciler{
+			CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(),
+			apiReader: k8sClient, AllowUnenforced: true, Recorder: recorder,
+		}
+		name := "cgate11"
+
+		By("a FOREIGN pod with the clone-for label - but NO owner ref (like a probe pod) - exists BEFORE the Loop, so the clone Job's first creation hits the NotFound branch and sees it")
+		foreign := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-clone-foreign", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name}}, // NO OwnerReferences: foreign/orphaned
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
+		}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		Expect(k8sClient.Create(ctx, cgLoop(name, ns))).To(Succeed())
+
+		By("the reconcile must NOT create the clone Job while the foreign pod lingers (it holds the RWO workspace PVC)")
+		cgReconcile(r, ns, name) // Job NotFound, foreign pod present -> the new-creation hold fires
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
+			To(MatchError(ContainSubstring("not found")),
+				"the clone Job must not be created while a foreign clone-for pod holds the RWO workspace PVC")
+
+		By("the hold is surfaced with a Warning Event (R26 I90): CloneJobCreationHeld, naming the pod so the remedy is visible")
+		found := false
+		for i := 0; i < 64; i++ {
+			select {
+			case ev := <-recorder.Events:
+				if strings.Contains(ev, "CloneJobCreationHeld") {
+					found = true
+				}
+			default:
+				i = 64 // no more events queued
+			}
+		}
+		Expect(found).To(BeTrue(), "a foreign/orphaned clone-for pod that indefinitely blocks clone Job creation must be surfaced with a Warning Event (CloneJobCreationHeld), not left as an Info log only")
 	})
 
 	It("does not pin a finished old-Job pod's SHA while the new Job is absent (the drift window: Job NotFound, P1-b / RV-C)", func() {

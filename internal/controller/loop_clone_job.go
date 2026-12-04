@@ -214,6 +214,15 @@ func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.L
 		for i := range pods {
 			if pods[i].DeletionTimestamp == nil {
 				logf.FromContext(ctx).Info("Holding clone Job creation: a clone pod still exists (it holds the RWO workspace PVC)", "job", jobName, "loop", loop.Name, "pod", pods[i].Name)
+				// R26 I90: a foreign or orphaned clone-for pod (not owned by a live
+				// clone Job) holds this forever while baseCommit is empty — nothing
+				// cleans it up (cleanupCloneJob only runs once pinned) — so surface
+				// the hold with a Warning Event (not just the Info log) and name the
+				// pod so the remedy (delete it) is visible.
+				if r.Recorder != nil {
+					r.Recorder.Eventf(loop, corev1.EventTypeWarning, "CloneJobCreationHeld",
+						"holding clone Job %s creation: clone pod %s still exists and holds the RWO workspace PVC (delete the pod to unblock)", jobName, pods[i].Name)
+				}
 				return nil
 			}
 		}
@@ -486,8 +495,11 @@ func (r *LoopReconciler) cloneGateSuspended(ctx context.Context, loop *csxv1alph
 // clonePodStillPresent reports whether a live clone pod (the RWO workspace
 // PVC holder) still exists for the Loop, by the clone-for label through the
 // APIReader (the pod-blind pattern, as listClonePods). An unreadable list
-// fails closed (hold). A foreign pod with the same label also holds:
-// cleanupCloneJob deletes it on the same pass, so the hold always resolves.
+// fails closed (hold). A foreign pod with the same label also holds. In THIS
+// (pinned) path cleanupCloneJob runs on the same pass and deletes it, so the
+// hold always resolves. (The NEW-CREATION hold in ensureCloneJob — Job
+// NotFound, baseCommit empty — does NOT clean a foreign pod; it is surfaced
+// with a CloneJobCreationHeld Warning Event so the remedy is visible.)
 func (r *LoopReconciler) clonePodStillPresent(ctx context.Context, loop *csxv1alpha1.Loop) bool {
 	pods, err := r.listClonePods(ctx, loop)
 	if err != nil {

@@ -119,8 +119,11 @@ A terminal clone failure (the Job's `JobFailed` condition is True — the Job
 controller sets it only when retries are EXHAUSTED or the active deadline
 passed; keying on `status.failed >= spec.backoffLimit` would declare
 failure one attempt too early, R65 review P3-a) holds the sandbox and is
-surfaced on the Loop as `WorkspaceCloneFailed=True` plus one Warning Event
-on the transition (the F84 / R26 I90 pattern: the hold is visible on the
+surfaced on the Loop as `WorkspaceCloneFailed=True` plus one Warning Event,
+emitted only on the transition to the failed state (transition-gated by
+`if !was`: NOT re-emitted on every subsequent reconcile, while the
+`WorkspaceCloneFailed=True` condition itself is re-set on every reconcile
+until it clears — the F84 / R26 I90 pattern: the hold is visible on the
 object, not silent). The condition clears when `status.baseCommit` is
 recorded or the repo is removed.
 

@@ -538,8 +538,9 @@ build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+run: manifests generate fmt vet ## Run a controller from your host. Requires IMG = the operator image (--memory-writer-image; the operator now refuses to start without it, D154 review P2-1).
+	@IMG="$(IMG)" TARGET=run hack/require-img.sh
+	go run ./cmd/main.go --memory-writer-image=$(IMG)
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.

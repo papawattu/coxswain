@@ -414,12 +414,13 @@ type LoopReconciler struct {
 	// no tolerations.
 	LoopTolerations []corev1.Toleration
 
-	// MemoryWriterImage is the image the P5b memory-writer Job's container
-	// runs (the operator-controlled memory-write entrypoint — the operator's
-	// own binary with the memory-write subcommand, cmd/memory-writer). When
-	// empty (envtests / minimal setups), the operator falls back to the
-	// workspace git image (the Job still builds; a real run uses the operator
-	// image, which contains the memory-write entrypoint).
+	// MemoryWriterImage is the image every operator-binary container runs
+	// (the memory-writer Job, the verify-scan init and judge Job, and — D154
+	// (a) — the sandbox's phase-init and memory-copy-in init containers): the
+	// operator's own image. It is REQUIRED (main fails at startup when it is
+	// empty, see validateNewLoopReconcilerOptions); the workspace-git-image
+	// fallback in memoryWriterImage() is envtest-only (envtests do not run
+	// real containers, so the image value is irrelevant there).
 	MemoryWriterImage string
 
 	// CNIRegateSource is the source the Loop controller watches for CNI probe

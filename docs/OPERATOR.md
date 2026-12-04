@@ -273,10 +273,15 @@ kubectl cox logs <loop> --component deliver  # the deliver Job log
 
 ### Memory flags
 
-- `--memory-writer-image` (required for lesson writes): the memory-writer Job
-  runs a binary that exists only in the operator's own image, so this flag
-  should point at the operator image — which the shipped kustomize base,
-  `install.yaml` and the Helm chart already do; `hack/memory-writer-image-test.sh`
+- `--memory-writer-image` (REQUIRED — the operator refuses to start without
+  it): the operator's own image. It is the image EVERY operator-binary
+  container runs — the memory-writer Job, the verify-scan init and judge Job,
+  and (D154 (a)) the sandbox's phase-init and memory-copy-in init containers
+  (run on every sandbox). Those binaries exist only in the operator image, so
+  an empty value (no default, no fallback) would wedge every sandbox's init
+  phase with no Event or condition; the operator therefore fails at startup
+  instead (R26 I90). The shipped kustomize base, `install.yaml` and the Helm
+  chart already set it to the operator image, and `hack/memory-writer-image-test.sh`
   guards that. Only override it with another build of the operator image.
 - `--memory-storage-class` (optional): an RWX-capable StorageClass for the
   memory PVC (kind's default `rancher.io/local-path` is RWO-only). On the

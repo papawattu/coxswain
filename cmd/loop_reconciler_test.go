@@ -97,12 +97,12 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 		AgentHarnessLimits: map[string]corev1.ResourceList{"pi": {
 			corev1.ResourceMemory: resource.MustParse("2Gi")}},
 		AgentHarnessShellFree: map[string]bool{"pi": true},
-		VerifyImage:       "go:pin",
-		ToolProxyImage:    "tp:tag",
-		EgressProxyImage:  "ep:tag",
-		ProxyImage:        "proxy:tag",
-		OperatorNamespace: "coxswain-system",
-		LoopNodeSelector:  map[string]string{"pool": "loops", "zone": "a"},
+		VerifyImage:           "go:pin",
+		ToolProxyImage:        "tp:tag",
+		EgressProxyImage:      "ep:tag",
+		ProxyImage:            "proxy:tag",
+		OperatorNamespace:     "coxswain-system",
+		LoopNodeSelector:      map[string]string{"pool": "loops", "zone": "a"},
 		LoopTolerations: []corev1.Toleration{{
 			Key: "pool", Operator: corev1.TolerationOpEqual,
 			Value: "loops", Effect: corev1.TaintEffectNoSchedule,

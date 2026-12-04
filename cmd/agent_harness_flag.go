@@ -38,7 +38,11 @@ type agentHarnessFlag struct {
 }
 
 func newAgentHarnessFlag() *agentHarnessFlag {
-	return &agentHarnessFlag{images: map[string]string{}, limits: map[string]corev1.ResourceList{}, shellFree: map[string]bool{}}
+	return &agentHarnessFlag{
+		images:    map[string]string{},
+		limits:    map[string]corev1.ResourceList{},
+		shellFree: map[string]bool{},
+	}
 }
 
 func (f *agentHarnessFlag) String() string {

@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/papawattu/coxswain/internal/policy"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/pkg/memkey"
@@ -104,9 +105,6 @@ const (
 	// matches the sibling surfaces (F48b's events-unreadable, F83b's foreign
 	// verify Job) rather than being its own number.
 	memoryPVCUnboundQuiet = 5 * time.Minute
-	// memoryCopyInScriptPath: the copy-in script's fixed DEST (the /workspace
-	// mount). A named constant so the execution test can substitute it.
-	memoryCopyInDestSub = "__DEST__"
 )
 
 // memoryPVCName returns the Loop's memory PVC name: memory-<url-hash>, keyed
@@ -257,70 +255,53 @@ func (r *LoopReconciler) surfaceMemoryPVCUnbound(ctx context.Context, loop *coxv
 	return memoryPVCUnboundQuiet
 }
 
-// memoryCopyInScript returns the copy-in init container's sh script: copy the
-// memory PVC's contents (mounted read-only at /memory) into the workspace's
-// .coxswain/memory/ (on the workspace PVC, mounted at /workspace). The script
-// is a real, executable shell script (the execution test runs the ACTUAL
-// generated script with /memory and /workspace substituted to tmp dirs — the
-// AGENTS.md test norm: no paraphrased logic).
+// memoryCopyInCommand returns the copy-in init container's argv (D154,
+// mechanism (a)): ONE exec of the operator-image binary
+// /usr/local/bin/coxswain-init (internal/initcmds.ApplyMemoryCopyIn), no
+// shell. It copies the memory PVC's contents (mounted read-only at /memory)
+// into the workspace's .coxswain/memory/ (on the workspace PVC, mounted at
+// /workspace). It replaces the memoryCopyInScript sh script one-for-one:
 //
-// Semantics:
-//   - An EMPTY /memory (a fresh repo, no lessons yet) leaves NO .coxswain/
-//     memory dir at all (the runner's prompt is unchanged when the dir is
-//     absent). The dir is created ONLY when there is something to copy.
+//   - An EMPTY /memory (a fresh repo, no lessons yet) leaves NO
+//     .coxswain/memory dir at all (the runner's prompt is unchanged when the
+//     dir is absent). The dir is created ONLY when there is something to
+//     copy.
 //   - A NON-EMPTY /memory is copied in, ADDING files (never deleting an
 //     existing file that is not in the PVC — memory files are written only by
 //     P5b's writer Job, and the copy-in runs at every phase start, so a
 //     lesson written between phase starts lands in the PVC and the next
 //     copy-in adds it; a file that exists in the workspace but not the PVC
 //     is left alone — the copy-in is an additive read of the PVC).
-//   - Idempotent: a second copy-in on the same contents is a no-op (cp -a
+//   - Idempotent: a second copy-in on the same contents is a no-op (the copy
 //     overwrites files with the same name; the contents are identical).
 //
-// The DEST is a placeholder (memoryCopyInDestSub) so the execution test can
-// substitute the workspace path without re-implementing the script.
-func memoryCopyInScript() string {
-	return `#!/bin/sh
-set -eu
-DEST=` + memoryCopyInDestSub + `
-SRC=/memory
-# A fresh repo: the memory PVC is empty (no lessons yet). Leave NO
-# .coxswain/memory dir at all — the runner's prompt is unchanged when the
-# dir is absent (the P5a spec: "unchanged when absent (a fresh repo)").
-if [ -z "$(find "${SRC}" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
-  exit 0
-fi
-mkdir -p "${DEST}"
-# Additive copy: copy the PVC's files into DEST, never deleting a file that
-# is not in the PVC (memory is written only by P5b's writer Job; a file in
-# the workspace but not the PVC is left alone). cp -a preserves the tree.
-find "${SRC}" -mindepth 1 -maxdepth 1 | while IFS= read -r p; do
-  cp -a "${p}" "${DEST}/"
-done
-`
+// The binary is operator-controlled code at the same trust level as the
+// operator (the coxswain-memory-write pattern); its path is the
+// operator-owned KAP exec entry (policy.InitBinaryPath) the enforcer adds to
+// the pod-wide process allowlist when the user's exec list is non-empty.
+func memoryCopyInCommand() []string {
+	return []string{
+		policy.InitBinaryPath, "memory-copy-in",
+		"--src=" + memoryMountPath,
+		"--dest=" + memoryCopyDestPath,
+	}
 }
 
-// memoryCopyInScriptForWorkspace returns the copy-in script with the DEST
-// placeholder substituted to the workspace's .coxswain/memory path (the
-// sandbox pod's real path; the execution test substitutes its own tmp path).
-func memoryCopyInScriptForWorkspace() string {
-	return strings.Replace(memoryCopyInScript(), memoryCopyInDestSub, memoryCopyDestPath, 1)
-}
 
-// memoryCopyInContainer returns the copy-in init container: the trusted
-// --workspace-git-image (busybox sh + cp + find; the same trusted image the
-// workspace init runs — the operator selects it, the agent's image never
-// controls the copy), running the real generated script. It mounts the memory
-// PVC READ-ONLY at /memory and the workspace PVC (RW, the operator-owned
-// .coxswain dir) at /workspace. It runs as non-root (65532, the coxswain
-// non-root UID) with a read-only rootfs, all caps dropped, and seccomp — the
-// same hardening as the workspace init container (ADR-0006: a trusted,
-// hardened boundary; no credentials here, the PVC is read-only).
+// memoryCopyInContainer returns the copy-in init container: the operator's
+// OWN image (--memory-writer-image, D154 mechanism (a)), running the
+// operator-image binary /usr/local/bin/coxswain-init memory-copy-in (ONE
+// exec, no /bin/sh -c — shell-free). It mounts the memory PVC READ-ONLY at
+// /memory and the workspace PVC (RW, the operator-owned .coxswain dir) at
+// /workspace. It runs as non-root (65532, the coxswain non-root UID) with a
+// read-only rootfs, all caps dropped, and seccomp — the same hardening as
+// the other init containers (ADR-0006: a trusted, hardened boundary; no
+// credentials here, the PVC is read-only).
 //
-// The image is the WORKSPACE GIT image, not the runner: the copy-in needs
-// only sh + cp + find (no model, no git), and the git image is the
-// operator-selected trusted image already present on the cluster (the
-// workspace init uses it). It deliberately does NOT reuse the runner image
+// The image is the OPERATOR's (not the workspace git image, not the runner):
+// the copy-in needs only the operator binary (no model, no git, no shell),
+// and the operator image is the only deployment image guaranteed to carry
+// the operator binaries. It deliberately does NOT reuse the runner image
 // (the copy-in must not depend on the runner's build).
 func (r *LoopReconciler) memoryCopyInContainer() corev1.Container {
 	nonRootUID := int64(65532)
@@ -330,8 +311,8 @@ func (r *LoopReconciler) memoryCopyInContainer() corev1.Container {
 	readOnlyRootfs := true
 	return corev1.Container{
 		Name:    memoryCopyInContainerName,
-		Image:   r.workspaceGitImage(),
-		Command: []string{verifySh, "-c", memoryCopyInScriptForWorkspace()},
+		Image:   r.memoryWriterImage(),
+		Command: memoryCopyInCommand(),
 		VolumeMounts: []corev1.VolumeMount{
 			// The memory PVC, READ-ONLY (the copy-in is a pure read of the PVC;
 			// the agent never mounts the memory PVC).

@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -509,15 +511,15 @@ var _ = Describe("B3 plan approval gate", func() {
 		planHash, planFeedback := r.planApprovalFiles(loop)
 		Expect(planFeedback).To(Equal(reason),
 			"the phase-init writes the DURABLE reason to plan-feedback (the condition was cleared on the prior reconcile)")
-		// The phase-init script carries the reason (shell-quoted, written to the
-		// file) and references the feedback file.
-		script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
-		Expect(script).To(ContainSubstring(coxPlanFeedbackFile),
-			"the phase-init script references the plan-feedback file")
-		Expect(script).To(ContainSubstring("the plan misses the edge case"),
-			"the phase-init script carries the rejection reason")
-		Expect(script).NotTo(ContainSubstring("rm -f \"${DEST}/.coxswain/"+coxPlanFeedbackFile+"\""),
-			"the phase-init WRITES (not removes) the plan-feedback file on a Replan re-plan")
+		// The REAL phase-init binary (the phase-init container's argv, D154 (a):
+		// the operator is the sole writer) WRITES the DURABLE reason to the
+		// plan-feedback file (not removes it) — verbatim, the value travelling
+		// as one argv entry (no shell in between).
+		dest := d154PhaseInitExec(GinkgoT(), loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
+		b, err := os.ReadFile(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile))
+		Expect(err).NotTo(HaveOccurred(), "the phase-init binary must WRITE the plan-feedback file on a Replan re-plan")
+		Expect(string(b)).To(ContainSubstring("the plan misses the edge case"),
+			"the phase-init binary must carry the rejection reason in the plan-feedback file")
 	})
 
 	// B3 (R1 review P1, second round): the DURABLE rejection reason must be

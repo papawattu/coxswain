@@ -336,26 +336,67 @@ test('coding runCommand: output past the cap is bounded while the stream is read
   // `seq 1 3000` is 13893 chars: past the 8000 cap, and position-dependent,
   // so a tail cut from the first 8000 characters (accumulate-then-cut) ends
   // at 1821 and fails the tail assertion below.
+  // The content assertions must run in the fake-model callback (the tool
+  // result only exists in the model request); a failure is caught there and
+  // re-thrown AFTER the CLI returns, so the real AssertionError — not the
+  // fail-fast hang message — is what the spec reports (N2).
+  let cbErr: unknown;
   fm.script = [
     reply(null, [['runCommand', { command: 'seq 1 3000' }]]),
     (body) => {
-      const m = JSON.stringify(lastMessage(body));
-      assert.match(m, /\[truncated: 13893 chars total\]/);
-      // The head is the stream's START ...
-      assert.match(m, /--- stdout ---\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n/);
-      // ... and the tail is the stream's END (a first-8000-char tail stops
-      // at 1821 and cannot contain 3000). The double newline is the stream's
-      // own final newline + the format's separator.
-      assert.match(m, /2998\\n2999\\n3000\\n\\n--- stderr ---/);
-      // Bounded: the tool result carries the 8000 kept chars + marker, not
-      // the full 13893.
-      const content = (lastMessage(body) as { content: string }).content;
-      assert.ok(content.length < 9_000, `the tool result must stay bounded: ${content.length} chars`);
+      try {
+        const m = JSON.stringify(lastMessage(body));
+        assert.match(m, /\[truncated: 13893 chars total\]/);
+        // The head is the stream's START ...
+        assert.match(m, /--- stdout ---\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n/);
+        // ... and the tail is the stream's END (a first-8000-char tail stops
+        // at 1821 and cannot contain 3000). The double newline is the
+        // stream's own final newline + the format's separator.
+        assert.match(m, /2998\\n2999\\n3000\\n\\n--- stderr ---/);
+        // Bounded: the tool result carries the 8000 kept chars + marker, not
+        // the full 13893.
+        const content = (lastMessage(body) as { content: string }).content;
+        assert.ok(content.length < 9_000, `the tool result must stay bounded: ${content.length} chars`);
+      } catch (e) { cbErr = e; }
       return reply('big output');
     },
   ];
   const r = await within(cli('Run a chatty command.', ws), 10_000,
     'the capped command never returned its tool result (the stream handling hung)');
+  if (cbErr !== undefined) throw cbErr;
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].status, 'success');
+});
+
+test('coding runCommand: a 700 MB output stays bounded in memory (a whole-stream buffer cannot survive it)', async () => {
+  const ws = workspace();
+  // `yes | head -c 700000000` is exactly 700,000,000 characters ("y\n" x
+  // 350,000,000). Any implementation that keeps the whole stream in one
+  // string dies: a JS string is capped at 2^28-1 chars (~268 MB), so the
+  // first concat past the limit throws RangeError: Invalid string length
+  // and the CLI exits 1 — mutation R3b (head keeps the whole stream, text()
+  // unchanged) passes every other spec here and fails exactly this way
+  // (the reviewer's scratch run: exit 1 through Readable.push in 2.5 s).
+  // The streaming implementation keeps only the 4000+4000 head/tail, so
+  // the tool result stays 8036 chars no matter how big the stream is.
+  let cbErr: unknown;
+  fm.script = [
+    reply(null, [['runCommand', { command: 'yes | head -c 700000000' }]]),
+    (body) => {
+      try {
+        const m = JSON.stringify(lastMessage(body));
+        assert.match(m, /\[truncated: 700000000 chars total\]/);
+        const content = (lastMessage(body) as { content: string }).content;
+        assert.ok(content.length < 9_000, `the tool result must stay bounded: ${content.length} chars`);
+      } catch (e) { cbErr = e; }
+      return reply('huge output');
+    },
+  ];
+  const r = await within(cli('Run a huge command.', ws), 15_000,
+    'the 700 MB command never returned (the stream handling is not bounded)');
+  if (cbErr !== undefined) throw cbErr;
   assert.equal(r.code, EXIT.ok, r.stderr);
   const ev = toolResults(r.stderr);
   assert.equal(ev.length, 1);

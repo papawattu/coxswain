@@ -203,11 +203,6 @@ const (
 	// status.desiredPhase into <workspace>/.coxswain/desired-phase (the
 	// runner's read channel; the operator is the sole writer of the phase).
 	phaseInitContainerName = "init-phase"
-	// coxDesiredPhaseFile is the .coxswain filename the phase-init container
-	// writes (the operator's desired-phase hint to the one-shot runner) and the
-	// runner reads. Single source of truth for the operator and the runner
-	// (the runner's own constant mirrors this; both read/write the same name).
-	coxDesiredPhaseFile = "desired-phase"
 	// coxPlanHashFile / coxPlanFeedbackFile (B3, PLAN-BETA / PLAN.md Phase 4):
 	// the .coxswain files the phase-init container writes for the runner's
 	// PLANNING phase. plan-hash carries the SHA-256 (lowercase hex, 64 chars)
@@ -237,14 +232,14 @@ const (
 	// value in its own constant (runner.gotmpPath); the two must stay in sync
 	// — the controller and the runner are separate binaries and the
 	// controller must not import the runner (same convention as
-	// coxDesiredPhaseFile). Nothing hashes or size-limits the dir as a whole.
+	// coxPlanHashFile). Nothing hashes or size-limits the dir as a whole.
 	gotmpDir = ".coxswain/gotmp"
-	// coxPlanAttemptFile (I42b): the .coxswain filename the phase-init
-	// container writes for the runner's plan-attempt marker. The runner reads
-	// it and echoes it into its claim; advancePhaseFromClaim rejects a claim
-	// whose planAttempt does not match status.planAttempt (a stale Planning
-	// success claim from a prior attempt cannot satisfy the new phase).
-	coxPlanAttemptFile = "plan-attempt"
+	// plan-attempt (I42b; the .coxswain filename the phase-init container
+	// writes for the runner's plan-attempt marker, defined in internal/initcmds
+	// as planAttemptFile): the runner reads it and echoes it into its claim;
+	// advancePhaseFromClaim rejects a claim whose planAttempt does not match
+	// status.planAttempt (a stale Planning success claim from a prior attempt
+	// cannot satisfy the new phase).
 	// workspaceCredsUsernameKey / workspaceCredsPasswordKey are the keys the
 	// spec.workspace.gitCredentialSecret Secret MUST carry: a standard
 	// kubernetes.io/basic-auth Secret (the same shape as the samples
@@ -419,12 +414,13 @@ type LoopReconciler struct {
 	// no tolerations.
 	LoopTolerations []corev1.Toleration
 
-	// MemoryWriterImage is the image the P5b memory-writer Job's container
-	// runs (the operator-controlled memory-write entrypoint — the operator's
-	// own binary with the memory-write subcommand, cmd/memory-writer). When
-	// empty (envtests / minimal setups), the operator falls back to the
-	// workspace git image (the Job still builds; a real run uses the operator
-	// image, which contains the memory-write entrypoint).
+	// MemoryWriterImage is the image every operator-binary container runs
+	// (the memory-writer Job, the verify-scan init and judge Job, and — D154
+	// (a) — the sandbox's phase-init and memory-copy-in init containers): the
+	// operator's own image. It is REQUIRED (main fails at startup when it is
+	// empty, see validateNewLoopReconcilerOptions); the workspace-git-image
+	// fallback in memoryWriterImage() is envtest-only (envtests do not run
+	// real containers, so the image value is irrelevant there).
 	MemoryWriterImage string
 
 	// CNIRegateSource is the source the Loop controller watches for CNI probe
@@ -2515,9 +2511,9 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// phase-init per pod recreation is the mechanism that re-writes the
 	// desired phase after a phase advance (recycleSandboxForPhase deletes the
 	// sandbox; this init re-runs on the new pod). The phase value is a fixed
-	// enum (CRD-validated on status.desiredPhase), but it is shell-quoted
-	// anyway (the init script is sh -c; an unusual-but-valid value must not
-	// inject). The iteration value is the authoritative iteration count
+	// enum (CRD-validated on status.desiredPhase), passed verbatim to the init
+	// binary as an argv element (no shell interpolation, so an unusual-but-
+	// valid value cannot inject). The iteration value is the authoritative iteration count
 	// (CRD-validated integer): a verify iterate (failed check -> Implementing,
 	// iteration+1) writes a NEW value, so the runner's stale-iteration guard
 	// (ADR-0005 D11) discards the prior success result.json and does fresh
@@ -2530,14 +2526,22 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// approval signals, the runner is the sole reader. The values are read
 	// from the Loop's status conditions (PlanApproved.message carries the
 	// plan's SHA-256; PlanRejected.message carries the rejection reason) and
-	// passed to phaseInitScript. An empty value REMOVES the file (the
-	// runner reads the file as the "current" signal; a stale file from a
-	// prior phase run must not leak into the next plan).
+	// passed to the phase-init binary as argv. An empty value REMOVES the
+	// file (the runner reads the file as the "current" signal; a stale file
+	// from a prior phase run must not leak into the next plan).
+	//
+	// D154 (mechanism (a), owner decision 12-03): the phase-init is
+	// SHELL-FREE — the container execs the operator-image binary
+	// /usr/local/bin/coxswain-init directly (ONE exec, no /bin/sh -c), so a
+	// shell-free exec allowlist under KubeArmor Block enforcement does not
+	// block the init and wedge the sandbox. The image is the operator's own
+	// (--memory-writer-image: the only deployment image guaranteed to carry
+	// the operator binaries).
 	planHash, planFeedback := r.planApprovalFiles(loop)
 	initContainers = append(initContainers, corev1.Container{
 		Name:    phaseInitContainerName,
-		Image:   r.workspaceGitImage(),
-		Command: []string{verifySh, "-c", phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)},
+		Image:   r.memoryWriterImage(),
+		Command: phaseInitCommand(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: workspaceVolumeName, MountPath: agentWorkspaceMount},
 		},
@@ -2640,8 +2644,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 
 	// S4 conditional recycle: if the live Sandbox exists and its annotation
 	// is SET and differs from status.desiredPhase (a genuine phase advance),
-	// delete it. The next reconcile creates a fresh Sandbox with the new
-	// phase's phase-init script. A no-change re-reconcile leaves the Sandbox
+	// delete it. The next reconcile creates a fresh Sandbox whose phase-init
+	// re-writes the new phase. A no-change re-reconcile leaves the Sandbox
 	// untouched (the annotation matches). An EMPTY annotation (a fresh sandbox
 	// or a spec that doesn't manage the annotation) is NOT a mismatch — the
 	// CreateOrUpdate below sets it for the first time.
@@ -7041,96 +7045,41 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// phaseInitScript (S4, ADR-0004; B3 approval files) returns the sh script
-// the phase-init container runs. It materialises the operator's
-// status.desiredPhase into <workspace>/.coxswain/desired-phase (the one-shot
-// runner's read channel), status.iteration into
-// <workspace>/.coxswain/iteration (the runner's iteration marker), and —
-// for the B3 approval gate — the plan-hash + plan-feedback files into
-// <workspace>/.coxswain/. The operator is the sole writer of all four files
-// (ADR-0004: the phase is the operator's; B3: the approval signals are the
-// operator's); the runner is the sole reader.
+// phaseInitCommand (S4, ADR-0004; B3 approval files; D154 mechanism (a))
+// returns the phase-init container's argv: ONE exec of the operator-image
+// binary /usr/local/bin/coxswain-init (internal/initcmds), no shell. The
+// binary materialises status.desiredPhase into <workspace>/.coxswain/
+// desired-phase (the one-shot runner's read channel), status.iteration into
+// .coxswain/iteration, the I42b plan-attempt marker into .coxswain/
+// plan-attempt, and — for the B3 approval gate — the plan-hash +
+// plan-feedback files (written when non-empty, REMOVED when empty — a stale
+// file from a prior plan run must not leak into the next plan). The operator
+// is the sole writer of all the files (ADR-0004 / B3); the runner is the
+// sole reader.
 //
-// The value is a CRD-validated enum (status.desiredPhase), but it is
-// shell-quoted anyway (the script is sh -c; an unusual-but-valid value must
-// not inject). An EMPTY desired phase writes nothing (the runner waits for
-// the operator to set one; the operator's first reconcile sets
-// status.desiredPhase = Planning for a fresh Loop — see the S4 advance path).
+// The values travel as separate argv entries, so a plan-feedback reason with
+// quotes, newlines or shell metacharacters is written VERBATIM — the F37
+// injection-safety property now holds by construction (there is no shell to
+// quote for). An EMPTY desired phase writes no phase files (the runner waits
+// for the operator to set one), still emptying the F13 gotmp dir.
 //
-// The plan-hash + plan-feedback writes are the B3 approval files. Each is
-// written when non-empty and REMOVED when empty (a stale file from a prior
-// phase run must not leak into the next plan): the runner reads the file as
-// the "current" signal for THIS phase, and a Loop that was rejected and then
-// re-planned must not carry the prior rejection reason into the new plan
-// (the new plan's feedback file is written ONLY by the Replan action, not by
-// a fresh Planning run with no rejection). The values are passed in already
-// validated (the hash is 64-hex or ""; the feedback is a CRD-length-bounded
-// string) so shell-quoting is the only escaping needed.
-func phaseInitScript(desiredPhase coxv1alpha1.LoopPhase, iteration int, planAttempt int, planHash, planFeedback string) string {
-	if desiredPhase == "" {
-		return `#!/bin/sh
-set -eu
-# No desired phase set yet: the operator has not advanced this Loop past
-# Pending (a fresh Loop's first reconcile sets status.desiredPhase =
-# Planning). Write nothing so the one-shot runner waits (it exits 0 with no
-# claim until a desired phase appears) instead of erroring.
-# F13: create the Go build temp dir on the workspace PVC (GOTMPDIR points at
-# /workspace/.coxswain/gotmp; Go's MkdirTemp requires the parent to exist).
-# It lives inside .coxswain so commitWorkspace's exclusion keeps a leftover
-# go-build* work dir out of the verified commit (F13 P1 fix, review #178).
-# The workspace PVC is a FIXED 1Gi (workspacePVCSpec), so leftover go-build*
-# dirs from a killed, timed-out, or go-test-with-work run are garbage that
-# would eventually fill the PVC and ENOSPC the agent in the repo itself
-# (worse than the /tmp eviction this replaces). Go's temp dirs from an
-# earlier phase are always garbage, so empty the dir at every phase start
-# (rm then mkdir).
-DEST=/workspace
-rm -rf "${DEST}/.coxswain/gotmp"
-mkdir -p "${DEST}/.coxswain/gotmp"
-exit 0
-`
+// D154: this replaces the phaseInitScript sh script. The binary is
+// operator-controlled code at the same trust level as the operator (the
+// coxswain-memory-write pattern); its path is the operator-owned KAP exec
+// entry (policy.InitBinaryPath) the enforcer adds to the pod-wide process
+// allowlist when the user's exec list is non-empty.
+func phaseInitCommand(desiredPhase coxv1alpha1.LoopPhase, iteration, planAttempt int, planHash, planFeedback string) []string {
+	// The --flag=value form: a value that starts with a dash (a user
+	// rejection reason) is still the flag's value, not a flag name.
+	return []string{
+		policy.InitBinaryPath, "phase-init",
+		"--dest=" + agentWorkspaceMount,
+		"--phase=" + string(desiredPhase),
+		"--iteration=" + strconv.Itoa(iteration),
+		"--plan-attempt=" + strconv.Itoa(planAttempt),
+		"--plan-hash=" + planHash,
+		"--plan-feedback=" + planFeedback,
 	}
-	// Build the script. The desired-phase + iteration writes are unconditional
-	// (the runner's core channel). The plan-hash + plan-feedback writes are
-	// the B3 approval files: each is written when non-empty, removed when
-	// empty (a stale file from a prior run must not leak into the next plan).
-	sb := []string{
-		`#!/bin/sh`,
-		`set -eu`,
-		`DEST=/workspace`,
-		`mkdir -p "${DEST}/.coxswain"`,
-		// F13: the Go build temp dir on the workspace PVC (the agent container
-		// sets GOTMPDIR=/workspace/.coxswain/gotmp; Go's MkdirTemp requires the
-		// parent to exist, and this phase-init container always runs before the
-		// agent with /workspace mounted, so it is the reliable place to create
-		// it). Inside .coxswain so the commit exclusion covers a leftover dir.
-		// The workspace PVC is a FIXED 1Gi (workspacePVCSpec), so leftover
-		// go-build* dirs from a killed / timed-out / `go test -work` run are
-		// garbage that would eventually fill the PVC and ENOSPC the agent in the
-		// repo itself (worse than the /tmp eviction this replaces). Go's temp
-		// dirs from an earlier phase are always garbage, so empty the dir at
-		// every phase start (rm then mkdir).
-		`rm -rf "${DEST}/.coxswain/gotmp"`,
-		`mkdir -p "${DEST}/.coxswain/gotmp"`,
-		`printf '%s' ` + shellQuote(string(desiredPhase)) + ` > "${DEST}/.coxswain/` + coxDesiredPhaseFile + `"`,
-		`printf '%s' ` + shellQuote(fmt.Sprintf("%d", iteration)) + ` > "${DEST}/.coxswain/iteration"`,
-		// I42b: the plan-attempt marker (the runner echoes it into its claim;
-		// advancePhaseFromClaim rejects a claim whose planAttempt does not match
-		// status.planAttempt, so a stale Planning success claim from a prior
-		// attempt cannot satisfy the new Planning phase).
-		`printf '%s' ` + shellQuote(fmt.Sprintf("%d", planAttempt)) + ` > "${DEST}/.coxswain/` + coxPlanAttemptFile + `"`,
-	}
-	if planHash != "" {
-		sb = append(sb, `printf '%s' `+shellQuote(planHash)+` > "${DEST}/.coxswain/`+coxPlanHashFile+`"`)
-	} else {
-		sb = append(sb, `rm -f "${DEST}/.coxswain/`+coxPlanHashFile+`"`)
-	}
-	if planFeedback != "" {
-		sb = append(sb, `printf '%s' `+shellQuote(planFeedback)+` > "${DEST}/.coxswain/`+coxPlanFeedbackFile+`"`)
-	} else {
-		sb = append(sb, `rm -f "${DEST}/.coxswain/`+coxPlanFeedbackFile+`"`)
-	}
-	return strings.Join(sb, "\n") + "\n"
 }
 
 // proxyImage returns the model proxy pod image. It is the reconciler's

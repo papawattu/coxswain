@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -442,14 +444,14 @@ var _ = Describe("B3 plan approval gate", func() {
 	// B3 (R1 review P1): the FULL Replan sequence — AwaitingApproval ->
 	// PlanRejected (Replan) -> reconcile -> the operator makes the reason
 	// DURABLE (status.approval.lastRejectionReason) AND clears the PlanRejected
-	// condition on the same reconcile -> the phase-init script (run on the next
+	// condition on the same reconcile -> the phase-init init container (run on the next
 	// Planning sandbox) writes the reason to .coxswain/plan-feedback from the
 	// DURABLE field (the condition is already cleared — the durable field is
 	// what survives to the phase-init). This is the handoff the kind finding
 	// proved was broken (the condition did not survive the clear); it FAILS
 	// against the pre-fix code (dc0ee8c: planApprovalFiles read the transient
 	// condition, which the Replan branch had cleared).
-	It("Manual mode, onReject=Replan: the rejection reason is DURABLE (status.approval.lastRejectionReason) and the phase-init script writes it to plan-feedback even after the PlanRejected condition is cleared (the full AwaitingApproval -> Replan -> phase-init sequence)", func() {
+	It("Manual mode, onReject=Replan: the rejection reason is DURABLE (status.approval.lastRejectionReason) and the phase-init init container writes it to plan-feedback even after the PlanRejected condition is cleared (the full AwaitingApproval -> Replan -> phase-init sequence)", func() {
 		ns := "b3-replan-durable-" + nowSuffix()
 		nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 		Expect(k8sClient.Create(ctx, nsObj)).To(Succeed())
@@ -496,7 +498,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning),
 			"the operator moved the phase to Planning on the Replan reconcile (the re-plan runs now)")
 
-		// Now the phase-init script (the operator's sole writer of
+		// Now the phase-init init container (the operator's sole writer of
 		// .coxswain/plan-feedback) runs on the next Planning sandbox. It reads
 		// the DURABLE field (the condition is already cleared) and writes the
 		// reason to the file. The phase is now Planning (the re-plan).
@@ -510,15 +512,15 @@ var _ = Describe("B3 plan approval gate", func() {
 		planHash, planFeedback := r.planApprovalFiles(loop)
 		Expect(planFeedback).To(Equal(reason),
 			"the phase-init writes the DURABLE reason to plan-feedback (the condition was cleared on the prior reconcile)")
-		// The phase-init script carries the reason (shell-quoted, written to the
-		// file) and references the feedback file.
-		script := phaseInitScript(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
-		Expect(script).To(ContainSubstring(coxPlanFeedbackFile),
-			"the phase-init script references the plan-feedback file")
-		Expect(script).To(ContainSubstring("the plan misses the edge case"),
-			"the phase-init script carries the rejection reason")
-		Expect(script).NotTo(ContainSubstring("rm -f \"${DEST}/.coxswain/"+coxPlanFeedbackFile+"\""),
-			"the phase-init WRITES (not removes) the plan-feedback file on a Replan re-plan")
+		// The REAL phase-init binary (the phase-init container's argv, D154 (a):
+		// the operator is the sole writer) WRITES the DURABLE reason to the
+		// plan-feedback file (not removes it) — verbatim, the value travelling
+		// as one argv entry (no shell in between).
+		dest := d154PhaseInitExec(GinkgoT(), loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback)
+		b, err := os.ReadFile(filepath.Join(dest, ".coxswain", coxPlanFeedbackFile))
+		Expect(err).NotTo(HaveOccurred(), "the phase-init binary must WRITE the plan-feedback file on a Replan re-plan")
+		Expect(string(b)).To(ContainSubstring("the plan misses the edge case"),
+			"the phase-init binary must carry the rejection reason in the plan-feedback file")
 	})
 
 	// B3 (R1 review P1, second round): the DURABLE rejection reason must be

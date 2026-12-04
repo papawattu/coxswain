@@ -1,11 +1,12 @@
 package controller
 
 // P5a (Phase 5 shared memory, PLAN-PHASE5.md:34; D66 accepted): the copy-in
-// init container's script is a REAL shell script. This execution test runs the
-// ACTUAL generated script (memoryCopyInScriptForWorkspace) with /memory and
-// /workspace substituted to tmp dirs — not a paraphrased re-implementation
-// (AGENTS.md test norm: the test exercises the real script, not a copy of its
-// logic).
+// init container is SHELL-FREE (D154 (a)): it execs the operator-image binary
+// coxswain-init memory-copy-in (ONE exec, no sh -c script). This execution
+// test runs the ACTUAL generated binary (the production argv,
+// memoryCopyInCommand) with /memory and /workspace substituted to tmp dirs —
+// not a paraphrased re-implementation (AGENTS.md test norm: the test
+// exercises the real artifact, not a copy of its logic).
 //
 // The semantics tested:
 //   - An EMPTY /memory (a fresh repo) leaves NO .coxswain/memory dir at all.
@@ -16,7 +17,6 @@ package controller
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,44 +32,11 @@ import (
 
 func runCopyInScript(t *testing.T, src, dest string) {
 	t.Helper()
-	// Substitute the placeholder: the script's DEST is the workspace's
-	// .coxswain/memory path; the test runs it against a tmp DEST. The SRC
-	// (/memory) is a fixed path in the script — the test can't remount it, so
-	// it uses a sed substitution on the generated script (the script's text
-	// is the unit under test; the substitution is a path constant, not
-	// logic).
-	script := memoryCopyInScriptForWorkspace()
-	tmpScript := filepath.Join(t.TempDir(), "copy-in.sh")
-	patched := script
-	patched = replaceAll(patched, "DEST="+memoryCopyDestPath, "DEST="+dest)
-	patched = replaceAll(patched, "SRC=/memory", "SRC="+src)
-	if err := os.WriteFile(tmpScript, []byte(patched), 0o755); err != nil {
-		t.Fatalf("write script: %v", err)
-	}
-	cmd := exec.Command("/bin/sh", tmpScript)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("copy-in script failed: %v\noutput: %s", err, out)
-	}
-}
-
-func replaceAll(s, old, new string) string {
-	out := s
-	for {
-		i := indexOf(out, old)
-		if i < 0 {
-			return out
-		}
-		out = out[:i] + new + out[i+len(old):]
-	}
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
+	// D154 (a): the copy-in is the operator-image binary coxswain-init
+	// (shell-free). The test runs the REAL binary with the production argv,
+	// substituting only the --src / --dest path constants (the AGENTS.md
+	// execution-test norm, binary form — no paraphrased logic).
+	d154MemoryCopyInExecOn(t, src, dest)
 }
 
 // TestCopyInScriptEmptyMemoryLeavesNoDir: a fresh repo (an empty memory PVC,

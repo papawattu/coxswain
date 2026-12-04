@@ -9,6 +9,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/papawattu/coxswain/internal/alerts"
@@ -41,8 +42,14 @@ type newLoopReconcilerOptions struct {
 	// MemoryStorageClass is the memory PVC's StorageClass (--memory-storage-class;
 	// empty = the cluster default).
 	MemoryStorageClass string
-	// MemoryWriterImage is the P5b memory-writer Job image
-	// (--memory-writer-image; empty = the workspace git image).
+	// MemoryWriterImage is the operator's own image (--memory-writer-image).
+	// It is the image every operator-binary container runs: the P5b
+	// memory-writer Job, the verify-scan init and judge Job, AND (D154 (a)) the
+	// sandbox's phase-init and memory-copy-in init containers. REQUIRED — an
+	// empty value is fatal at startup (validateNewLoopReconcilerOptions): the
+	// operator image is the only deployment image guaranteed to carry the
+	// operator binaries, so an empty value would wedge every sandbox's init
+	// phase with no Event or condition (R26 I90).
 	MemoryWriterImage string
 	// ClusterDomain is the cluster's service DNS domain (--cluster-domain;
 	// empty = cluster.local).
@@ -140,4 +147,34 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		// supported) API until the recorder is ported.
 		Recorder: recorder,
 	}
+}
+
+// validateNewLoopReconcilerOptions checks the flag-derived options that MUST
+// be configured for the operator to build working sandboxes and returns an
+// error for the first missing one. main calls this before newLoopReconciler
+// and exits non-zero on an error — fail at startup, not a silent degradation
+// (R26 I90: surface the failure before it wedges every sandbox).
+//
+// D154 (a) follow-up (review P2-1): the sandbox's phase-init and
+// memory-copy-in init containers (run on EVERY sandbox) and the memory-writer
+// / verify-scan / judge Jobs exec the operator's own binaries
+// (/usr/local/bin/coxswain-init, coxswain-memory-write, the scan/judge
+// binaries), so they all use --memory-writer-image (the operator image — the
+// only deployment image guaranteed to carry those binaries). Before D154 an
+// empty flag broke only the terminal memory-writer Job; now it wedges EVERY
+// sandbox's init phase. The operator image is build-specific, so there is no
+// safe default an empty flag could fall back to — an empty
+// --memory-writer-image is therefore FATAL at startup.
+func validateNewLoopReconcilerOptions(o newLoopReconcilerOptions) error {
+	if o.MemoryWriterImage == "" {
+		return fmt.Errorf(
+			"--memory-writer-image must be set to the operator's own image: the sandbox's " +
+				"phase-init and memory-copy-in init containers (run on every sandbox) and the " +
+				"memory-writer / verify-scan / judge Jobs exec the operator binaries " +
+				"(e.g. /usr/local/bin/coxswain-init), which only the operator image carries. " +
+				"An empty value would wedge every sandbox's init phase with no Event or " +
+				"condition (R26 I90). Set it to the operator image, e.g. " +
+				"--memory-writer-image=<registry>/coxswain-controller:<tag>")
+	}
+	return nil
 }

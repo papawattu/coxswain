@@ -2,11 +2,16 @@
 # harness (the Standard Agent runtime and its baked agent package, run by the CLI engine:
 # agents/standard-agent/engine.json). Reference it with spec.policyRefs: [agent-standard-agent].
 #
+# SA2b (I289): the baked package is now a coding agent, so the list also carries the Go
+# toolchain (the same paths agent-pi carries) — the agent self-verifies with `go build` /
+# `go vet` / `go test` through runCommand.
+#
 # With a non-empty exec list the Loop's KubeArmorPolicy is an allowlist under Block for the
 # WHOLE sandbox pod, init containers included, so the list holds:
 #   - the platform: the adapter (/usr/local/bin/runner) and fence-wait's python3 (the
 #     pinned python:3.13-alpine probe image);
 #   - the init containers' tools (cat, cp, mkdir, base64, rm) and the runner's git;
+#   - the Go toolchain (SA2b; see above): the coding agent's self-verification;
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The
 #     enforced O3 run is what shows the list is enough;
@@ -42,3 +47,19 @@ spec:
     - /usr/libexec/git-core/git
     - /usr/libexec/git-core/git-remote-http
     - /usr/local/bin/node
+    # The Go toolchain (SA2b): the coding agent self-verifies with `go build` /
+    # `go vet` / `go test` through runCommand. The same paths agent-pi carries
+    # (go build spawns the pkg/tool compilers; the verify Job still runs the
+    # acceptance checks, so the agent's go run is a convenience, not the gate).
+    - /usr/local/go/bin/go
+    - /usr/local/bin/go
+    - /usr/local/go/bin/gofmt
+    - /usr/local/bin/gofmt
+    - /usr/local/go/pkg/tool/linux_amd64/asm
+    - /usr/local/go/pkg/tool/linux_amd64/compile
+    - /usr/local/go/pkg/tool/linux_amd64/link
+    - /usr/local/go/pkg/tool/linux_amd64/vet
+    - /usr/local/go/pkg/tool/linux_amd64/cgo
+    - /usr/local/go/pkg/tool/linux_amd64/buildid
+    - /usr/local/go/pkg/tool/linux_amd64/cover
+    - /usr/local/go/pkg/tool/linux_amd64/test2json

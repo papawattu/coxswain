@@ -90,6 +90,7 @@ var _ = Describe("D142 new leader before its first CNI probe (I273)", func() {
 		cni.Holder().Set(cni.CNIProbeResult{Reason: cni.ReasonCNIEnforced})
 		for _, n := range names {
 			Expect(k8sClient.Create(ctx, newLoop(ns, n))).To(Succeed())
+			seedLoopBaseCommit(ctx, k8sClient, n, ns) // I284: the clone is not the gate under test
 			reconcile1(ns, n)
 			reconcile1(ns, n)
 			Expect(mode(ns, n)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
@@ -116,6 +117,7 @@ var _ = Describe("D142 new leader before its first CNI probe (I273)", func() {
 	It("still holds a sandbox that does not exist yet before the first probe (fail-closed for new pods)", func() {
 		setup("d142-new")
 		Expect(k8sClient.Create(ctx, newLoop("d142-new", "fresh"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "fresh", "d142-new") // I284: the clone is not the gate under test
 		reconcile1("d142-new", "fresh")
 		Expect(mode("d142-new", "fresh")).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
 		Expect(cond("d142-new", "fresh").Reason).To(Equal("Unknown"))

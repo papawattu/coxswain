@@ -230,6 +230,7 @@ var _ = Describe("I74: the sandbox is stopped once the Loop is terminal (Succeed
 
 		name := "i74s"
 		i74Loop(ns, name, "")
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		i74PrimeProxy(r, i74GetLoop(ns, name))
 		i74Reconcile(r, ns, name) // bootstrap: the sandbox is built (phase Planning)
 		Expect(i74SandboxState(ns, name)).To(Equal(string(sandboxv1beta1.SandboxOperatingModeRunning)),
@@ -253,6 +254,7 @@ var _ = Describe("I74: the sandbox is stopped once the Loop is terminal (Succeed
 
 		name := "i74f"
 		i74Loop(ns, name, "")
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		i74PrimeProxy(r, i74GetLoop(ns, name))
 		i74Reconcile(r, ns, name) // bootstrap: the sandbox is built
 		Expect(i74SandboxState(ns, name)).To(Equal(string(sandboxv1beta1.SandboxOperatingModeRunning)),

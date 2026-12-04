@@ -254,6 +254,7 @@ var _ = Describe("P5f: Succeeded is held until Delivered is terminal (I98)", fun
 				Agent: coxv1alpha1.AgentConfig{Image: runnerImage, Model: testModel, EndpointSecretRef: p2fModelSecret, ModelEndpoint: p2fModelEndpoint},
 			},
 		})).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		Expect(r.ensureProxy(ctx, p5fGet(ns, name))).To(Succeed())
 		pod := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: proxyPodName(name), Namespace: ns}, pod)).To(Succeed())

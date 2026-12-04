@@ -96,6 +96,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred()) // fail-closed waits, never errors / never fails the Loop
@@ -121,6 +122,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -142,6 +144,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -169,6 +172,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -191,6 +195,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -214,6 +219,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -251,6 +257,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -271,6 +278,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -295,6 +303,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		createPolicy(ns)
 		Expect(k8sClient.Create(ctx, buildLoop(ns, "p1"))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "l1"}})
 		Expect(err).NotTo(HaveOccurred())

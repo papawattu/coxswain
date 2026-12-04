@@ -374,6 +374,7 @@ var _ = Describe("I42f: proxy KubeArmorPolicies", func() {
 
 		loop := buildLoop(i42fLoopForeign, ns, []string{i42fTestPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, i42fLoopForeign, ns) // I284: the clone is not the gate under test
 
 		// First reconcile: creates the sandbox + proxies. The D35a/I42b gates
 		// hold it Suspended (the proxy pods are not Ready yet).

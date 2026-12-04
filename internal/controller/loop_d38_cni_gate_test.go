@@ -90,6 +90,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(ns, "l1")
 
@@ -113,6 +114,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileTwice(ns, "l1") // I43 same-Loop: the state must hold across a second reconcile
 
@@ -136,6 +138,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(ns, "l1")
 
@@ -159,6 +162,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(ns, "l1")
 
@@ -184,6 +188,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileLoop(ns, "l1")
 
@@ -206,6 +211,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		// First, an enforcing CNI: the sandbox runs.
 		prober.SetResult(cni.CNIProbeResult{Reason: cni.ReasonCNIEnforced})
@@ -235,6 +241,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
 		reconcileTwice(ns, "l1")
 

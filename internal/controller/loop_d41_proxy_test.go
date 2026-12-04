@@ -389,6 +389,7 @@ var _ = Describe("D41c: ensureToolProxies", func() {
 
 		loop := buildLoop("ready-loop", ns, []string{d41cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "ready-loop", ns) // I284: the clone is not the gate under test
 		reconcileLoop("ready-loop", ns)
 
 		pod := getPod(ns, toolProxyPod("ready-loop"))
@@ -603,6 +604,7 @@ var _ = Describe("D41c: ensureToolProxies", func() {
 
 		loop := buildLoop("updel-loop", ns, []string{d41cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "updel-loop", ns) // I284: the clone is not the gate under test
 		reconcileLoop("updel-loop", ns)
 
 		// (a) Running transition: mark the tool proxy Ready and re-reconcile

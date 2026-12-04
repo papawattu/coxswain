@@ -67,10 +67,12 @@ import (
 //     {github.com, api.github.com} on the egress proxy allowlist + the
 //     deliver netpol's egress proxy rule; the in-cluster repo: the direct
 //     repo-peer rule),
-//   - assert the WORKSPACE INIT egress for an external (github.com) repo:
-//     the agent netpol gains the egress proxy rule and the init container's
-//     git fetch is routed through the proxy env (the in-cluster repo keeps
-//     the direct repo-peer rule and no proxy env).
+//   - assert the FIRST-CLONE egress for an external (github.com) repo:
+//     the <loop>-clone Job's git fetch is routed through the proxy env and
+//     the <loop>-clone-netpol carries the egress proxy rule (the in-cluster
+//     repo keeps the direct repo-peer rule on the clone netpol and no proxy
+//     env). I284: the agent netpol carries NO repo rule and the agent pod
+//     carries no init container.
 //
 // The claim's headCommit is the operator's pin source (the S5a path); the
 // deliver Job pushes ONLY the pinned verifiedCommit (a termination message
@@ -107,10 +109,17 @@ func s6Succeeded(name, ns string, repo string) *LoopReconciler {
 	loop := s6Loop(name, ns, repo)
 	Expect(k8sClient.Create(ctx, loop)).To(Succeed())
 	s6Reconcile(r, ns, name) // Pending -> Planning
+	// Pin status.baseCommit BEFORE the first reconcile: envtest has no Job
+	// controller, so the operator's own clone read-back never runs — the spec
+	// sets it directly (a 40-hex SHA). I284: pinning it before the first
+	// reconcile also means the operator never creates the <loop>-clone Job
+	// here (cloneJobNeeded is false), so the Job-list assertions in these
+	// specs see only the verify/deliver Jobs.
 	loop = &coxv1alpha1.Loop{}
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
 	loop.Status.BaseCommit = s5aBaseCommit
 	Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+	s6Reconcile(r, ns, name)
 	// Planning claim.
 	s5aClaimPod(ns, name, "Planning", "")
 	s6Reconcile(r, ns, name)
@@ -1182,7 +1191,7 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 		Expect(push.Env).To(BeEmpty(), "an in-cluster deliver push runs on the direct path (no proxy env)")
 	})
 
-	It("routes the workspace init clone of an external (github.com) repo through the egress proxy", func() {
+	It("routes the first clone of an external (github.com) repo through the egress proxy (I284: the clone Job)", func() {
 		ns := freshNS("s6-init")
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 
@@ -1192,9 +1201,18 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).NotTo(HaveOccurred())
 
-		By("giving the agent netpol the egress proxy egress rule (no expressible repo rule for the external host)")
+		By("bringing the egress proxy Ready (N1: the clone Job is held until the proxy is owned+Ready, since the clone's git fetch dials the repo through the proxy and does not retry a refused connect)")
+		eg := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, eg)).To(Succeed(),
+			"the egress proxy pod must be created for the external-repo init clone")
+		eg.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		Expect(k8sClient.Status().Update(ctx, eg)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+
+		By("giving the CLONE netpol the egress proxy egress rule (no expressible repo rule for the external host)")
 		np := &networkingv1.NetworkPolicy{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, np)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneNetpolName(name), Namespace: ns}, np)).To(Succeed())
 		foundProxy, foundRepoPeer := false, false
 		for _, rule := range np.Spec.Egress {
 			for _, to := range rule.To {
@@ -1204,36 +1222,59 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 				}
 				// A repo peer is a namespaceSelector WITHOUT a pod selector
 				// (the repo's namespace). The egress proxy rule and the
-				// kube-dns rule both carry a pod selector (the egress proxy
-				// pod, the kube-dns pod) — they are not repo peers.
+				// kube-dns rule both carry a pod selector — they are not repo
+				// peers.
 				if to.NamespaceSelector != nil && to.PodSelector == nil {
 					foundRepoPeer = true
 				}
 			}
 		}
-		Expect(foundProxy).To(BeTrue(), "an external repo host must give the agent netpol the egress proxy rule (the init clone traverses the proxy)")
+		Expect(foundProxy).To(BeTrue(), "an external repo host must give the CLONE netpol the egress proxy rule (the clone's git fetch traverses the proxy)")
 		Expect(foundRepoPeer).To(BeFalse(), "an external repo host must NOT get a namespaceSelector repo peer (fail-closed: the proxy is the only path)")
 
-		By("routing the init container's git fetch through the proxy env")
+		By("keeping the agent netpol free of the repo egress (I284: no repo rule, no init-container proxy rule)")
+		agentNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, agentNP)).To(Succeed())
+		for _, rule := range agentNP.Spec.Egress {
+			for _, to := range rule.To {
+				if to.NamespaceSelector != nil && to.PodSelector == nil {
+					Fail("the agent netpol must carry no namespaceSelector repo peer (I284)")
+				}
+				if to.PodSelector != nil && to.PodSelector.MatchLabels["app.kubernetes.io/instance"] == name &&
+					to.PodSelector.MatchLabels[policy.ComponentLabelKey] == netpolEgressProxyComponent {
+					Fail("the agent netpol must carry no egress proxy rule for a repo with no network allows (I284)")
+				}
+			}
+		}
+
+		By("routing the clone Job's git fetch through the proxy env")
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, job)).To(Succeed())
+		var clone *corev1.Container
+		for i := range job.Spec.Template.Spec.Containers {
+			if job.Spec.Template.Spec.Containers[i].Name == "clone" {
+				clone = &job.Spec.Template.Spec.Containers[i]
+			}
+		}
+		Expect(clone).ToNot(BeNil(), "the first clone must carry the clone Job's clone container")
+		proxyURL := "http://" + name + "-egress-proxy." + ns + ".svc.cluster.local:3128"
+		for _, e := range clone.Env {
+			if e.Name == "HTTPS_PROXY" || e.Name == "https_proxy" || e.Name == "HTTP_PROXY" || e.Name == "http_proxy" {
+				Expect(e.Value).To(Equal(proxyURL), "the clone container's git fetch must traverse the egress proxy")
+			}
+		}
+		Expect(clone.Env).To(HaveLen(4), "the clone container's proxy env must be the four standard names (both cases)")
+
+		By("carrying no init container on the agent pod (the first clone is the Job, I284)")
 		sb := &sandboxv1beta1.Sandbox{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
-		var init *corev1.Container
 		for i := range sb.Spec.PodTemplate.Spec.InitContainers {
-			if sb.Spec.PodTemplate.Spec.InitContainers[i].Name == workspaceInitContainerName {
-				init = &sb.Spec.PodTemplate.Spec.InitContainers[i]
-			}
+			Expect(sb.Spec.PodTemplate.Spec.InitContainers[i].Name).ToNot(Equal(workspaceInitContainerName),
+				"the agent pod must not carry the init-workspace container (I284: the first clone is the <loop>-clone Job)")
 		}
-		Expect(init).ToNot(BeNil(), "the first clone must carry the workspace init container")
-		proxyURL := "http://" + name + "-egress-proxy." + ns + ".svc.cluster.local:3128"
-		for _, e := range init.Env {
-			if e.Name == "HTTPS_PROXY" || e.Name == "https_proxy" {
-				Expect(e.Value).To(Equal(proxyURL), "the init container's git fetch must traverse the egress proxy")
-			}
-		}
-		Expect(init.Env).To(HaveLen(4), "the init container's proxy env must be the four standard names (both cases)")
 	})
 
-	It("keeps the workspace init clone of an in-cluster repo on the direct path (no proxy env)", func() {
+	It("keeps the first clone of an in-cluster repo on the direct path (no proxy env) (I284: the clone Job)", func() {
 		ns := freshNS("s6-initin")
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 
@@ -1243,9 +1284,9 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).NotTo(HaveOccurred())
 
-		By("keeping the direct repo-peer rule (no egress proxy rule for the init clone)")
+		By("keeping the direct repo-peer rule on the CLONE netpol (no egress proxy rule for the clone)")
 		np := &networkingv1.NetworkPolicy{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, np)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneNetpolName(name), Namespace: ns}, np)).To(Succeed())
 		foundRepoPeer, foundProxy := false, false
 		for _, rule := range np.Spec.Egress {
 			for _, to := range rule.To {
@@ -1258,17 +1299,23 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 				}
 			}
 		}
-		Expect(foundRepoPeer).To(BeTrue(), "an in-cluster repo must keep the direct repo-peer rule")
-		Expect(foundProxy).To(BeFalse(), "an in-cluster repo's init clone must NOT traverse the egress proxy")
+		Expect(foundRepoPeer).To(BeTrue(), "an in-cluster repo must keep the direct repo-peer rule on the clone netpol")
+		Expect(foundProxy).To(BeFalse(), "an in-cluster repo's clone must NOT traverse the egress proxy")
 
-		By("setting no proxy env on the init container")
+		By("setting no proxy env on the clone container and no init container on the agent pod")
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, job)).To(Succeed())
+		for i := range job.Spec.Template.Spec.Containers {
+			if job.Spec.Template.Spec.Containers[i].Name == "clone" {
+				Expect(job.Spec.Template.Spec.Containers[i].Env).To(BeEmpty(),
+					"an in-cluster repo's clone runs on the direct path (no proxy env)")
+			}
+		}
 		sb := &sandboxv1beta1.Sandbox{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
 		for i := range sb.Spec.PodTemplate.Spec.InitContainers {
-			if sb.Spec.PodTemplate.Spec.InitContainers[i].Name == workspaceInitContainerName {
-				Expect(sb.Spec.PodTemplate.Spec.InitContainers[i].Env).To(BeEmpty(),
-					"an in-cluster repo's init clone runs on the direct path (no proxy env)")
-			}
+			Expect(sb.Spec.PodTemplate.Spec.InitContainers[i].Name).ToNot(Equal(workspaceInitContainerName),
+				"the agent pod must not carry the init-workspace container (I284: the first clone is the <loop>-clone Job)")
 		}
 	})
 })

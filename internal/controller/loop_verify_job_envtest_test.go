@@ -296,16 +296,19 @@ func s5aDriveToVerifying(ns, name string) *LoopReconciler {
 	// A stand-in sandbox object (envtest has no agent-sandbox controller).
 	ensure := func() { s5aEnsureSandbox(ns, name) }
 	ensure()
-	// Bootstrap: Pending -> Planning on the first reconcile.
-	s5aReconcile(r, ns, name)
-	// Pin status.baseCommit (the tamper diff needs it; the verify Job's
-	// clone-base fetches both baseCommit and verifiedCommit). The envtest
-	// sandbox pod has no terminated init container, so the operator's own
-	// read-back never runs — the spec sets it directly (a 40-hex SHA).
+	// Pin status.baseCommit BEFORE the first reconcile (the tamper diff needs
+	// it; the verify Job's clone-base fetches both baseCommit and
+	// verifiedCommit). envtest has no Job controller, so the operator's own
+	// clone read-back never runs — the spec sets it directly (a 40-hex SHA).
+	// I284: pinning it before the first reconcile also means the operator
+	// never creates the <loop>-clone Job here (cloneJobNeeded is false), so
+	// the Job-list assertions in these specs see only the verify Jobs.
 	loop := &coxv1alpha1.Loop{}
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
 	loop.Status.BaseCommit = s5aBaseCommit
 	Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+	// Bootstrap: Pending -> Planning on the first reconcile.
+	s5aReconcile(r, ns, name)
 	// Planning claim (the runner executed Planning).
 	s5aClaimPod(ns, name, "Planning", "")
 	s5aReconcile(r, ns, name)
@@ -2423,14 +2426,18 @@ func s5aDriveToVerifyingWithReconciler(r *LoopReconciler, ns, name string) {
 	// A stand-in sandbox object (envtest has no agent-sandbox controller).
 	ensure := func() { s5aEnsureSandbox(ns, name) }
 	ensure()
-	// Bootstrap: Pending -> Planning on the first reconcile.
-	s5aReconcile(r, ns, name)
-	// Pin status.baseCommit (the tamper diff needs it; the verify Job's
-	// clone-base fetches both baseCommit and verifiedCommit).
+	// Pin status.baseCommit BEFORE the first reconcile (the tamper diff needs
+	// it; the verify Job's clone-base fetches both baseCommit and
+	// verifiedCommit). I284: pinning it before the first reconcile also means
+	// the operator never creates the <loop>-clone Job here (cloneJobNeeded
+	// is false), so the Job-list assertions in these specs see only the
+	// verify Jobs.
 	loop := &coxv1alpha1.Loop{}
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
 	loop.Status.BaseCommit = s5aBaseCommit
 	Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+	// Bootstrap: Pending -> Planning on the first reconcile.
+	s5aReconcile(r, ns, name)
 	// Planning claim (the runner executed Planning).
 	s5aClaimPod(ns, name, "Planning", "")
 	s5aReconcile(r, ns, name)

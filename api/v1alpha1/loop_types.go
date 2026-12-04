@@ -1653,6 +1653,20 @@ const (
 	// It returns to False (reason FenceUp) once fence-wait passes or the pod is
 	// gone. Surfacing only: the sandbox already fails closed.
 	SandboxFenceNotReadyCondition = "SandboxFenceNotReady"
+
+	// WorkspaceCloneFailedCondition (I284 / D146 (a)) signals that the clone
+	// Job (<loop>-clone) — which runs the FIRST git clone of the workspace
+	// repo (baseCommit empty) — has failed TERMINALLY (the Job controller set
+	// the JobFailed condition — retries exhausted or the active deadline
+	// passed — or the evidence is gone: a Succeeded Job whose pod was deleted
+	// before status.baseCommit was recorded). The sandbox is held Suspended by
+	// the clone gate (cloneGateSuspended) until the failure is cleared (the
+	// USER deletes the clone Job to re-run the clone; the operator surfaces the
+	// failure and keeps the failed Job in place as evidence — it never deletes
+	// it). One Warning Event
+	// on the transition (the F84 pattern: the hold is visible on the object,
+	// not silent).
+	WorkspaceCloneFailedCondition = "WorkspaceCloneFailed"
 	// BudgetReadingStaleCondition (F44) is True while the operator cannot
 	// read the model proxy's usage endpoint (consecutive failures at or past
 	// the threshold): the token and cost caps are evaluating the last

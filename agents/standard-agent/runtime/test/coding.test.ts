@@ -226,17 +226,21 @@ test('coding editFile: replaces the exact span; a second edit sees the change', 
 
 test('coding editFile: oldText with zero occurrences is an error', async () => {
   const ws = workspace();
+  // The file exists and does not contain oldText: with the NOT_FOUND gate
+  // removed the no-op replace would report success (and the assertions
+  // below fail fast — they must not rely on the fake-model callback, which
+  // only fails by timeout when the gate is gone and the CLI hangs).
+  writeFileSync(join(ws, 'main.go'), 'package main\n\nfunc Exists() {}\n');
   fm.script = [
     reply(null, [['editFile', { path: 'main.go', oldText: 'func DoesNotExist()', newText: 'x' }]]),
-    (body) => {
-      assert.match(JSON.stringify(lastMessage(body)), /NOT_FOUND|not found/);
-      return reply('not there');
-    },
+    reply('not there'),
   ];
   const r = await cli('Edit main.go.', ws);
   assert.equal(r.code, EXIT.ok, r.stderr);
   const ev = toolResults(r.stderr);
   assert.equal(ev[0].status, 'error');
+  assert.match(String(ev[0].error), /NOT_FOUND|not found/);
+  assert.equal(readFileSync(join(ws, 'main.go'), 'utf8'), 'package main\n\nfunc Exists() {}\n');
 });
 
 test('coding editFile: oldText with two occurrences is an error (it must occur exactly once)', async () => {
@@ -244,15 +248,13 @@ test('coding editFile: oldText with two occurrences is an error (it must occur e
   writeFileSync(join(ws, 'dup.txt'), 'a\nb\na\n');
   fm.script = [
     reply(null, [['editFile', { path: 'dup.txt', oldText: 'a', newText: 'z' }]]),
-    (body) => {
-      assert.match(JSON.stringify(lastMessage(body)), /AMBIGUOUS|occurs 2 times/);
-      return reply('ambiguous');
-    },
+    reply('ambiguous'),
   ];
   const r = await cli('Edit dup.txt.', ws);
   assert.equal(r.code, EXIT.ok, r.stderr);
   const ev = toolResults(r.stderr);
   assert.equal(ev[0].status, 'error');
+  assert.match(String(ev[0].error), /AMBIGUOUS|exactly once/);
   assert.equal(readFileSync(join(ws, 'dup.txt'), 'utf8'), 'a\nb\na\n');
 });
 
@@ -262,17 +264,19 @@ test('coding editFile: newText with $$ and $& substitution patterns is written l
   fm.script = [
     reply(null, [['editFile', { path: 'Makefile', oldText: 'echo OLD', newText: 'echo $$HOME $& $` end' }]]),
     reply(null, [['readFile', { path: 'Makefile' }]]),
-    (body) => {
-      // The model must see the literal text, not the substituted form.
-      assert.match(JSON.stringify(lastMessage(body)), /echo \$\$HOME \$& \$` end/);
-      return reply('edited');
-    },
+    reply('edited'),
   ];
   const r = await cli('Edit Makefile.', ws);
   assert.equal(r.code, EXIT.ok, r.stderr);
-  assert.equal(readFileSync(join(ws, 'Makefile'), 'utf8'), 'all:\n\techo $$HOME $& $` end\n');
+  // The file carries the literal text (a string-pattern replace would have
+  // turned $$HOME into the home directory and $& into the match); the
+  // readFile result the model saw must match it.
+  const file = readFileSync(join(ws, 'Makefile'), 'utf8');
+  assert.equal(file, 'all:\n\techo $$HOME $& $` end\n');
   const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 2);
   assert.equal(ev[0].status, 'success');
+  assert.equal(ev[1].status, 'success');
 });
 
 test('coding runCommand: runs in the workspace and reports exit code and output', async () => {

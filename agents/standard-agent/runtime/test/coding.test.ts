@@ -159,6 +159,29 @@ test('coding inWorkspace: a symlink the agent creates itself cannot be used to e
   assert.equal(readFileSync(outside, 'utf8'), 'top secret'); // the outside file is untouched
 });
 
+test('coding inWorkspace: a dangling symlink in the workspace is refused, not treated as a new path', async () => {
+  const ws = workspace();
+  // The target does not exist, so realpath ENOENTs: the old code walked the
+  // path up to the workspace root as a not-yet-existing tail and would have
+  // opened the (outside) target through the link.
+  const outsideDir = mkdtempSync(join(tmpdir(), 'sa2b-out-'));
+  symlinkSync(join(outsideDir, 'missing.txt'), join(ws, 'dangle'));
+  fm.script = [
+    reply(null, [['readFile', { path: 'dangle' }]]),
+    reply(null, [['writeFile', { path: 'dangle', content: 'leak' }]]),
+    reply('refused'),
+  ];
+  const r = await cli('Touch dangle.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 2);
+  for (const e of ev) {
+    assert.equal(e.status, 'error');
+    assert.match(String(e.error), /outside the workspace/);
+  }
+  assert.throws(() => readFileSync(join(outsideDir, 'missing.txt'), 'utf8')); // nothing written outside
+});
+
 test('coding writeFile: creates the file (parent dirs included) and the next readFile sees it', async () => {
   const ws = workspace();
   fm.script = [

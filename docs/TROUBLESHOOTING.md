@@ -1760,8 +1760,8 @@ VolumeSnapshot CRD is not installed, which the message names), or every
 Loop). Before D84 the operator would recreate the workspace PVC empty
 and carry on (the A2 fallback); the decision (owner, 2026-11-01, D84(c))
 is a terminal failure instead, because the agent would run in an empty
-workspace and `status.baseCommit` staying set means init-workspace never
-re-clones.
+workspace and `status.baseCommit` staying set means the clone never re-runs
+(the clone Job runs only while baseCommit is empty).
 
 **Diagnosis.**
 

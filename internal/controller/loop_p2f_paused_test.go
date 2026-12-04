@@ -361,6 +361,7 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 		recorder := record.NewFakeRecorder(64)
 		r := newP2fReconciler(recorder, nil)
 		loop := createLoop(ns, "p2f-s5", nil)
+		seedLoopBaseCommit(ctx, k8sClient, "p2f-s5", ns) // I284: the clone is not the gate under test
 		primeProxy(r, loop)
 		reconcile(r, ns, "p2f-s5")
 		setPhase(getLoop(ns, "p2f-s5"), coxv1alpha1.LoopPhaseImplementing)
@@ -767,6 +768,7 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 			// uppercase, so use a lowercase suffix.
 			name := "p2f-s13-" + strings.ToLower(string(tc))
 			loop := createLoop(ns, name, nil)
+			seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 			primeProxy(r, loop)
 			reconcile(r, ns, name)
 			setPhase(getLoop(ns, name), tc)

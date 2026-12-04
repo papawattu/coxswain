@@ -42,6 +42,22 @@ spec:
     - /bin/cp
     - /bin/mkdir
     - /bin/rm
+    # The same tools at their /usr/bin paths: on the agent images /bin is a
+    # symlink into /usr/bin and KubeArmor matches the raw path, so a policy
+    # listing only /bin/cat does not cover an exec of /usr/bin/cat (the SA2b
+    # kind run showed the agent's `cat` reads blocked 61 times until these
+    # entries were added — the same /usr/bin set agent-pi carries).
+    - /usr/bin/base64
+    - /usr/bin/cat
+    - /usr/bin/cp
+    - /usr/bin/find
+    - /usr/bin/grep
+    - /usr/bin/head
+    - /usr/bin/ls
+    - /usr/bin/mkdir
+    - /usr/bin/rm
+    - /usr/bin/touch
+    - /usr/bin/which
     - /usr/bin/git
     - /usr/lib/git-core/git
     - /usr/libexec/git-core/git

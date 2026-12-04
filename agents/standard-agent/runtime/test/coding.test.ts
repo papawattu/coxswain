@@ -5,7 +5,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,6 +108,57 @@ test('coding readFile: a path outside the workspace is refused', async () => {
   assert.match(String(ev[0].error), /outside the workspace/);
 });
 
+test('coding inWorkspace: a symlink in the workspace to an outside file is refused', async () => {
+  const ws = workspace();
+  const outside = join(mkdtempSync(join(tmpdir(), 'sa2b-out-')), 'secret.txt');
+  writeFileSync(outside, 'top secret');
+  symlinkSync(outside, join(ws, 'esc'));
+  fm.script = [
+    reply(null, [['readFile', { path: 'esc' }]]),
+    reply('refused'),
+  ];
+  const r = await cli('Read esc.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'error');
+  assert.match(String(ev[0].error), /outside the workspace/);
+  assert.equal(readFileSync(outside, 'utf8'), 'top secret'); // the outside file is untouched
+});
+
+test('coding inWorkspace: writeFile through an in-workspace symlinked directory is refused', async () => {
+  const ws = workspace();
+  const outdir = mkdtempSync(join(tmpdir(), 'sa2b-out-'));
+  symlinkSync(outdir, join(ws, 'esc'));
+  fm.script = [
+    reply(null, [['writeFile', { path: 'esc/leak.txt', content: 'leak' }]]),
+    reply('refused'),
+  ];
+  const r = await cli('Write esc/leak.txt.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'error');
+  assert.match(String(ev[0].error), /outside the workspace/);
+  assert.throws(() => readFileSync(join(outdir, 'leak.txt'), 'utf8')); // nothing written outside
+});
+
+test('coding inWorkspace: a symlink the agent creates itself cannot be used to edit outside', async () => {
+  const ws = workspace();
+  const outside = join(mkdtempSync(join(tmpdir(), 'sa2b-out-')), 'secret.txt');
+  writeFileSync(outside, 'top secret');
+  fm.script = [
+    reply(null, [['runCommand', { command: `ln -s ${outside} esc` }]]),
+    reply(null, [['editFile', { path: 'esc', oldText: 'top secret', newText: 'EDITED' }]]),
+    reply('refused'),
+  ];
+  const r = await cli('Edit esc.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'success'); // ln ran: runCommand is exec-fenced, not path-fenced
+  assert.equal(ev[1].status, 'error'); // editFile through the new symlink is refused
+  assert.match(String(ev[1].error), /outside the workspace/);
+  assert.equal(readFileSync(outside, 'utf8'), 'top secret'); // the outside file is untouched
+});
+
 test('coding writeFile: creates the file (parent dirs included) and the next readFile sees it', async () => {
   const ws = workspace();
   fm.script = [
@@ -169,6 +220,25 @@ test('coding editFile: oldText with two occurrences is an error (it must occur e
   assert.equal(readFileSync(join(ws, 'dup.txt'), 'utf8'), 'a\nb\na\n');
 });
 
+test('coding editFile: newText with $$ and $& substitution patterns is written literally', async () => {
+  const ws = workspace();
+  writeFileSync(join(ws, 'Makefile'), 'all:\n\techo OLD\n');
+  fm.script = [
+    reply(null, [['editFile', { path: 'Makefile', oldText: 'echo OLD', newText: 'echo $$HOME $& $` end' }]]),
+    reply(null, [['readFile', { path: 'Makefile' }]]),
+    (body) => {
+      // The model must see the literal text, not the substituted form.
+      assert.match(JSON.stringify(lastMessage(body)), /echo \$\$HOME \$& \$` end/);
+      return reply('edited');
+    },
+  ];
+  const r = await cli('Edit Makefile.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  assert.equal(readFileSync(join(ws, 'Makefile'), 'utf8'), 'all:\n\techo $$HOME $& $` end\n');
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'success');
+});
+
 test('coding runCommand: runs in the workspace and reports exit code and output', async () => {
   const ws = workspace();
   writeFileSync(join(ws, 'hello.txt'), 'hi\n');
@@ -218,6 +288,67 @@ test('coding runCommand: a command past timeoutMs is terminated and reported as 
   assert.equal(r.code, EXIT.ok, r.stderr);
   assert.ok(Date.now() - t0 < 5000, `the 400 ms timeout must not wait for the command: ${Date.now() - t0} ms`);
   assert.equal(r.stdout.trim(), 'timed out');
+});
+
+test('coding runCommand: output past the cap is bounded (head + tail) while the stream is read', async () => {
+  const ws = workspace();
+  fm.script = [
+    reply(null, [['runCommand', { command: 'yes a | head -c 200000' }]]),
+    (body) => {
+      const m = JSON.stringify(lastMessage(body));
+      assert.match(m, /\[truncated: 200000 chars total\]/);
+      return reply('big output');
+    },
+  ];
+  const r = await cli('Run a chatty command.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'success');
+  // The tool result must stay small: 4000 head + 4000 tail + marker, not the
+  // 200000 chars (an unbounded read dies on RangeError / OOM before the cap).
+  assert.ok(r.stderr.length < 30_000, `the CLI stderr (carrying the tool result) must stay small: ${r.stderr.length}`);
+});
+
+test('coding runCommand: a backgrounded child does not outlive the command', async () => {
+  const ws = workspace();
+  const marker = join(ws, 'bg.pid');
+  fm.script = [
+    reply(null, [['runCommand', { command: `sh -c 'sleep 300 & echo $! > ${marker}'` }]]),
+    reply('backgrounded'),
+  ];
+  const r = await cli('Background a sleep.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const pid = Number(readFileSync(marker, 'utf8').trim());
+  // The sweep kills the group, but whether the corpse is reaped depends on
+  // who is PID 1 in the container (a zombie is dead: it cannot run).
+  const sleepDead = () => {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[0] === 'Z';
+    } catch {
+      return true; // gone
+    }
+  };
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    if (sleepDead()) break;
+    if (Date.now() > deadline) assert.fail(`the backgrounded sleep ${pid} must be killed when the command ends`);
+    await new Promise((res) => setTimeout(res, 100));
+  }
+});
+
+test('coding runCommand: timeoutMs past the cap is an argument error, not a broken timer', async () => {
+  const ws = workspace();
+  const t0 = Date.now();
+  fm.script = [
+    reply(null, [['runCommand', { command: 'sleep 30', timeoutMs: 3_000_000_000 }]]),
+    reply('refused'),
+  ];
+  const r = await cli('Run a slow command.', ws);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'error');
+  assert.match(String(ev[0].error), /timeoutMs: Too big: expected number to be <=3600000/);
+  assert.ok(Date.now() - t0 < 5000, `the bad timeout must be refused before any spawn: ${Date.now() - t0} ms`);
 });
 
 // End-to-end: the scripted model reads the broken file, edits it, verifies

@@ -9,21 +9,42 @@ import { defineAgent, defineHook, defineModel, definePrompt, defineTool } from '
 import { z } from 'zod';
 import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { isAbsolute, join, resolve, sep, dirname } from 'node:path';
+import { isAbsolute, basename, dirname, join, resolve, sep } from 'node:path';
 import { openaiChat } from '../../../../src/openai-chat.ts';
 
 const lab_qwen = defineModel({ name: 'lab_qwen', provider: openaiChat, model: 'qwen3.8-27b' });
 
 // Every file tool resolves its path against the workspace (the engine runs
 // the runtime with cwd = the workspace, runner/cli_engine.go) and refuses a
-// path that resolves outside it: /workspace-creds (the git credential mount)
-// and the rest of the read-only root are not agent-readable through the
-// tools. runCommand is fenced by the sandbox's exec allowlist instead.
-function inWorkspace(p: string): string {
-  const root = process.cwd();
-  const abs = isAbsolute(p) ? resolve(p) : resolve(root, p);
-  if (abs !== root && !abs.startsWith(root + sep)) throw new Error(`path is outside the workspace: ${p}`);
-  return abs;
+// path that resolves outside it. A text-only prefix check is not a fence: a
+// symlink in any path component can point outside the workspace, so the
+// nearest EXISTING ancestor of the resolved path is realpath'd and compared
+// against the workspace root's realpath, and a not-yet-existing tail is
+// re-attached under the verified ancestor. runCommand is fenced by the
+// sandbox's exec allowlist instead. (The /workspace-creds git-credential
+// mount is not on the agent container at all: it is mounted only on the
+// first-clone init container, internal/controller/loop_controller.go, so it
+// is not agent-reachable through the tools regardless of this fence.)
+async function inWorkspace(p: string): Promise<string> {
+  const root = await realpath(process.cwd());
+  const abs = isAbsolute(p) ? resolve(p) : resolve(process.cwd(), p);
+  let probe = abs;
+  let tail: string[] = [];
+  for (;;) {
+    let real: string;
+    try {
+      real = await realpath(probe);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      const parent = dirname(probe);
+      if (parent === probe) throw new Error(`path is outside the workspace: ${p}`);
+      tail.unshift(basename(probe));
+      probe = parent;
+      continue;
+    }
+    if (real !== root && !real.startsWith(root + sep)) throw new Error(`path is outside the workspace: ${p}`);
+    return tail.length ? join(real, ...tail) : real;
+  }
 }
 
 const READ_CAP = 100_000; // characters
@@ -33,7 +54,7 @@ const readFileTool = defineTool({
   args: z.object({ path: z.string().describe('file path, relative to the workspace') }),
   execute: async (_state: unknown, args: { path: string }) => {
     try {
-      const abs = inWorkspace(args.path);
+      const abs = await inWorkspace(args.path);
       const st = await stat(abs);
       if (st.isDirectory()) return { status: 'error' as const, error: `is a directory: ${args.path}`, error_code: 'EISDIR' };
       const text = await readFile(abs, 'utf8');
@@ -53,7 +74,7 @@ const writeFileTool = defineTool({
   }),
   execute: async (_state: unknown, args: { path: string; content: string }) => {
     try {
-      const abs = inWorkspace(args.path);
+      const abs = await inWorkspace(args.path);
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, args.content, 'utf8');
       return { status: 'success' as const, result: `wrote ${args.content.length} chars to ${args.path}` };
@@ -73,12 +94,15 @@ const editFileTool = defineTool({
   execute: async (_state: unknown, args: { path: string; oldText: string; newText: string }) => {
     try {
       if (args.oldText === args.newText) return { status: 'error' as const, error: 'oldText and newText are identical', error_code: 'NO_CHANGE' };
-      const abs = inWorkspace(args.path);
+      const abs = await inWorkspace(args.path);
       const text = await readFile(abs, 'utf8');
       const count = text.split(args.oldText).length - 1;
       if (count === 0) return { status: 'error' as const, error: `oldText not found in ${args.path}`, error_code: 'NOT_FOUND' };
       if (count > 1) return { status: 'error' as const, error: `oldText occurs ${count} times in ${args.path}; it must occur exactly once`, error_code: 'AMBIGUOUS' };
-      await writeFile(abs, text.replace(args.oldText, args.newText), 'utf8');
+      // A function replacement: with a string replacement, $&, $`, $' and $$ in
+      // newText are treated as substitution patterns and the edit silently
+      // corrupts Makefiles, shell scripts and regexes (P1-b).
+      await writeFile(abs, text.replace(args.oldText, () => args.newText), 'utf8');
       return { status: 'success' as const, result: `edited ${args.path}` };
     } catch (e) {
       return { status: 'error' as const, error: String(e), error_code: 'EDIT_FAILED' };
@@ -86,45 +110,103 @@ const editFileTool = defineTool({
   },
 });
 
-const CMD_CAP = 8_000; // chars per stream kept in the result
+const CMD_CAP = 8_000; // characters kept per stream (head + tail, split)
+const CMD_HALF = CMD_CAP >> 1; // 4000 chars of head, 4000 of tail
+const CMD_MAX_TIMEOUT_MS = 3_600_000; // 1 h: past ~2^31 ms setTimeout overflows and fires at once
 const CMD_DEFAULT_TIMEOUT_MS = 120_000;
+
+// Keeps only the head and tail of a stream while it is being read. The runner
+// bounds its own buffers the same way (runner/cli_engine.go cappedBuffer /
+// tailBuffer): an unbounded accumulation dies on RangeError: Invalid string
+// length (or an OOM kill under the pod's memory limit) long before a
+// post-exit cap could apply.
+class BoundedStream {
+  private head = '';
+  private tail = '';
+  private total = 0;
+  private capped = false;
+  push(d: string) {
+    this.total += d.length;
+    if (this.capped) {
+      this.tail += d;
+      if (this.tail.length > CMD_HALF) this.tail = this.tail.slice(-CMD_HALF);
+      return;
+    }
+    this.head += d;
+    if (this.total > CMD_CAP) {
+      this.capped = true;
+      const kept = this.head.slice(0, CMD_CAP); // the first CMD_CAP characters
+      this.head = kept.slice(0, CMD_HALF);
+      this.tail = kept.slice(-CMD_HALF);
+    }
+  }
+  text(): string {
+    if (!this.capped) return this.head;
+    return `${this.head}\n[truncated: ${this.total} chars total]\n${this.tail}`;
+  }
+}
 
 const runCommandTool = defineTool({
   description: 'Run a command in the workspace (through /bin/sh) and return its exit code, stdout and stderr. Use it to build, vet and test.',
   args: z.object({
     command: z.string().describe('the command line to run'),
-    timeoutMs: z.number().int().positive().optional().describe(`wall-clock limit in ms (default ${CMD_DEFAULT_TIMEOUT_MS})`),
+    timeoutMs: z.number().int().positive().max(CMD_MAX_TIMEOUT_MS).optional().describe(`wall-clock limit in ms (default ${CMD_DEFAULT_TIMEOUT_MS}, max ${CMD_MAX_TIMEOUT_MS})`),
   }),
   execute: async (_state: unknown, args: { command: string; timeoutMs?: number }) => {
     const timeout = args.timeoutMs ?? CMD_DEFAULT_TIMEOUT_MS;
     try {
-      // detached: the command leads its own process group, so the timeout kill
-      // reaches its whole tree (sh forks its children; killing sh alone would
-      // orphan them — an orphaned `sleep` or `go test` binary would otherwise
-      // keep running in the sandbox and hold the runtime's stdio pipes).
+      // The child inherits the runtime's full environment. That is
+      // acceptable: the agent container carries no model credentials by
+      // design — the model is reached only through the model-proxy, and the
+      // proxy's key is mounted into the proxy container, not this one.
+      //
+      // detached: the command leads its own process group, so a kill reaches
+      // its whole tree (sh forks its children; killing sh alone would orphan
+      // them — an orphaned `sleep` or `go test` binary would otherwise keep
+      // running in the sandbox and hold the runtime's stdio pipes).
       const { code, signal, stdout, stderr, timedOut } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean }>((r) => {
         const child = spawn('/bin/sh', ['-c', args.command], { cwd: process.cwd(), detached: true });
-        let out = '';
-        let err = '';
+        const out = new BoundedStream();
+        const err = new BoundedStream();
         let done = false;
         const killGroup = (sig: NodeJS.Signals) => {
-          try { process.kill(-child.pid!, sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
+          try { process.kill(-child.pid!, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+        const groupAlive = () => {
+          try { process.kill(-child.pid!, 0); return true; } catch { return false; } };
+        // Sweep the group after the command's own process is gone (or after
+        // the timeout kill): a backgrounded child (sh -c 'sleep 300 &') can
+        // still hold the group and our stdio pipes. SIGTERM first, then a
+        // bounded poll, then SIGKILL — so a command's stragglers do not
+        // outlive the tool (and the poll timers keep the CLI alive until the
+        // group is actually dead, which is the guarantee).
+        const sweepGroup = async () => {
+          killGroup('SIGTERM');
+          const deadline = Date.now() + 2000;
+          while (groupAlive() && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
+          if (groupAlive()) {
+            killGroup('SIGKILL');
+            const d2 = Date.now() + 1000;
+            while (groupAlive() && Date.now() < d2) await new Promise((res) => setTimeout(res, 50));
+          }
         };
-        const finish = (code: number | null, signal: NodeJS.Signals | null, timedOut: boolean) => {
+        const finish = (c: number | null, s: NodeJS.Signals | null, t: boolean) => {
           if (done) return;
           done = true;
-          r({ code, signal, stdout: out, stderr: err, timedOut });
+          r({ code: c, signal: s, stdout: out.text(), stderr: err.text(), timedOut: t });
         };
-        const timer = setTimeout(() => { killGroup('SIGTERM'); finish(null, 'SIGTERM', true); }, timeout);
-        setTimeout(() => { killGroup('SIGKILL'); }, timeout + 5000).unref();
-        child.stdout.on('data', (d) => (out += String(d)));
-        child.stderr.on('data', (d) => (err += String(d)));
-        child.on('close', (code, signal) => { clearTimeout(timer); finish(code, signal, false); });
-        child.on('error', (e) => { clearTimeout(timer); err += String(e); finish(null, null, false); });
+        const timer = setTimeout(() => { killGroup('SIGTERM'); void sweepGroup(); finish(null, 'SIGTERM', true); }, timeout);
+        child.stdout.on('data', (d) => out.push(String(d)));
+        child.stderr.on('data', (d) => err.push(String(d)));
+        child.on('exit', (c, s) => {
+          clearTimeout(timer);
+          void sweepGroup();
+          finish(c, s, false);
+        });
+        child.on('close', (c, s) => { clearTimeout(timer); finish(c, s, false); });
+        child.on('error', (e) => { clearTimeout(timer); err.push(String(e)); finish(null, null, false); });
       });
-      const cut = (s: string) => (s.length > CMD_CAP ? s.slice(0, CMD_CAP) + `\n[truncated: ${s.length} chars total]` : s);
       const head = timedOut ? `timed out after ${timeout} ms` : `exit ${code}${signal ? ` (signal ${signal})` : ''}`;
-      return { status: 'success' as const, result: `${head}\n--- stdout ---\n${cut(stdout)}\n--- stderr ---\n${cut(stderr)}` };
+      return { status: 'success' as const, result: `${head}\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}` };
     } catch (e) {
       return { status: 'error' as const, error: String(e), error_code: 'CMD_FAILED' };
     }
@@ -139,6 +221,7 @@ const coding_prompt = definePrompt({
     'You are a coding agent working in the workspace (the current directory).',
     'Tools: readFile (view a file), writeFile (create or replace a file), editFile (replace an exact text span; it must occur exactly once), runCommand (run a command through /bin/sh and see its exit code, stdout and stderr).',
     'Workflow: 1. Read the task. 2. Read the relevant source and test files. 3. Make the smallest change that achieves the task (editFile for existing files, writeFile for new ones). 4. Verify with runCommand (build, vet, and test as the project needs) until the checks pass. 5. Finish by replying with one line summarizing the change you made.',
+    'Keep the workspace clean: every file you leave in the workspace is committed as part of your change, so delete scratch files (and compiled test binaries) you no longer need.',
     'Do not modify test files or any file the task says is protected. Do not claim a check passed unless runCommand showed it pass.',
   ].join(' '),
   tools: ['readFile', 'writeFile', 'editFile', 'runCommand'],

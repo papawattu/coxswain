@@ -7,7 +7,7 @@
 // command through the sandbox's /bin/sh.
 import { defineAgent, defineHook, defineModel, definePrompt, defineTool } from '@standardagents/spec';
 import { z } from 'zod';
-import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { isAbsolute, basename, dirname, join, resolve, sep } from 'node:path';
 import { openaiChat } from '../../../../src/openai-chat.ts';
@@ -20,7 +20,17 @@ const lab_qwen = defineModel({ name: 'lab_qwen', provider: openaiChat, model: 'q
 // symlink in any path component can point outside the workspace, so the
 // nearest EXISTING ancestor of the resolved path is realpath'd and compared
 // against the workspace root's realpath, and a not-yet-existing tail is
-// re-attached under the verified ancestor. runCommand is fenced by the
+// re-attached under the verified ancestor. A dangling symlink (the link
+// exists, its target does not) makes realpath fail with ENOENT while the
+// path itself exists: it is lstat'ed and refused, because treating it as a
+// not-yet-existing tail would let a write follow the link to the outside
+// target. The check and the open are not atomic (a path could be swapped
+// between realpath and the open — TOCTOU); a full close would open with
+// O_NOFOLLOW and re-stat the fd, and the fence accepts the residual window
+// because swapping a path needs a second process, and the only processes
+// this container runs are these tools and runCommand children (fenced by
+// the sandbox's exec allowlist and killed with their group on exit).
+// runCommand is fenced by the
 // sandbox's exec allowlist instead. (The /workspace-creds git-credential
 // mount is not on the agent container at all: it is mounted only on the
 // first-clone init container, internal/controller/loop_controller.go, so it
@@ -36,6 +46,16 @@ async function inWorkspace(p: string): Promise<string> {
       real = await realpath(probe);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      // A dangling symlink: realpath ENOENTs because the target is gone,
+      // but the link itself exists — refuse it (see the fence comment).
+      let linkExists = false;
+      try {
+        await lstat(probe);
+        linkExists = true;
+      } catch (e2) {
+        if ((e2 as NodeJS.ErrnoException).code !== 'ENOENT') throw e2;
+      }
+      if (linkExists) throw new Error(`path is outside the workspace: ${p} (dangling symlink)`);
       const parent = dirname(probe);
       if (parent === probe) throw new Error(`path is outside the workspace: ${p}`);
       tail.unshift(basename(probe));

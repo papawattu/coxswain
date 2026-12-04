@@ -9,16 +9,14 @@
 #   - the init containers' tools (cat, cp, mkdir, base64, rm) and the runner's git;
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The
-#     enforced O3 run is what shows the list is enough.
-#
-# NO shell entry (D154 (b)): the standard-agent harness runs no shell (its learn run on
-# kind-ref shows no sh exec, SA2 findings), so the list fences the shell out of the whole
-# pod — but ONLY while the operator declares the harness shell-free:
-#   --agent-harness standard-agent=<image>,shell=none
-# Without that declaration D46 still rejects this exec list (ExecListMissingShell), and
-# under a Block policy the sandbox would wedge (an undeclared harness may exec a shell).
-# The operator's own init containers (phase-init, memory-copy-in) run the operator-image
-# binary coxswain-init, shell-free (D154 (a)), so the shell-free list does not break them.
+#     enforced O3 run is what shows the list is enough;
+#   - the shell. The standard-agent harness itself runs no shell (its learn run on
+#     kind-ref shows no sh exec, SA2 findings), and D154 (b) can exempt a harness the
+#     operator declares shell-free (`--agent-harness standard-agent=<image>,shell=none`).
+#     But the standard-agent image also bakes the coding package (#566 / SA2b), whose
+#     runCommand tool runs `sh -c`; fencing the shell out would Block that. So the shell
+#     is listed until the owner decides how runCommand's shell use reconciles with a
+#     shell=none declaration (options in /tmp/review-queue-status.md).
 #
 # No files list: an enforced files list is an allowlist too, and it would also have to
 # hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is
@@ -33,6 +31,9 @@ spec:
     - /usr/local/bin/runner
     - /usr/local/bin/python3
     - /usr/local/bin/python3.13
+    - /bin/sh
+    - /usr/bin/sh
+    - /usr/bin/dash
     - /bin/base64
     - /bin/cat
     - /bin/cp

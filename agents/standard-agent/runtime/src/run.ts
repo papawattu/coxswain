@@ -244,12 +244,16 @@ class Flow {
     const runner = this.runnerFor(side, prompt);
     const state = this.hookState(side);
     const created = await runner.transform('before_create_message', state, m, hookPred.message);
-    this.messages.push(created);
+    // The stored message must not alias the transform result: a
+    // before_create_message hook that keeps its returned object may mutate
+    // it later, and the mutation must not reach the stored history (F1).
+    const stored = structuredClone(created);
+    this.messages.push(stored);
     this.store.writeMessages(this.messages);
     // A copy: the observer's payload must not reach into the stored message
     // (spec: the after_create_message payload "cannot mutate messages").
-    await runner.observe('after_create_message', state, [structuredClone(created)]);
-    return created;
+    await runner.observe('after_create_message', state, [structuredClone(stored)]);
+    return structuredClone(stored);
   }
 
   async run(): Promise<Settle> {
@@ -605,7 +609,9 @@ class Flow {
         flow.messages.push(created);
         flow.store.writeMessages(flow.messages);
         await runner.observe('after_create_message', st, [structuredClone(created)]);
-        return created;
+        // The caller gets a copy: mutating the returned message must not
+        // reach the stored message (F1).
+        return structuredClone(created);
       },
       // Hooks §4.3/§4.4: before_update_message transforms the update data
       // (a throw rejects and the message keeps its stored value);
@@ -625,7 +631,9 @@ class Flow {
         flow.messages[idx] = updated;
         flow.store.writeMessages(flow.messages);
         await runner.observe('after_update_message', st, [structuredClone(updated)]);
-        return updated;
+        // The caller gets a copy: mutating the returned message must not
+        // reach the stored message (F1).
+        return structuredClone(updated);
       },
       // Threads: tool call results are cascade-deleted when their parent
       // message is removed. There is no hook position on delete (Hooks §1.1).

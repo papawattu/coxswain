@@ -24,12 +24,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
@@ -37,24 +39,28 @@ import (
 
 // S3 (GAP 1): workspace materialisation + agent execution.
 //
-// (a) ensureSandbox gains a workspace init container that clones
-//     spec.workspace.repo @ ref into the 'workspace' volume; the git credential
-//     Secret is mounted ONLY into the init container (ADR-0006: zero
-//     credentials in the agent); the operator records status.baseCommit from
-//     the clone; the agent pod's NetworkPolicy lets the init container reach the
-//     repo host:port (not general egress).
+// (a) the FIRST clone of spec.workspace.repo @ ref runs in the operator-owned
+//     clone Job (<loop>-clone), whose pod clones into the 'workspace' volume
+//     (I284 / D146 (a): it used to be the sandbox pod's init-workspace init
+//     container, whose repo egress was pod-wide); the git credential Secret is
+//     mounted ONLY into the clone pod (ADR-0006: zero credentials in the
+//     agent); the operator records status.baseCommit from the clone pod's
+//     container termination message; the clone pod's NetworkPolicy
+//     (<loop>-clone-netpol) lets the clone reach the repo host:port (not
+//     general egress) and the AGENT netpol carries NO repo rule at all.
 // (b) the operator sets COX_GOAL=spec.goal and runs the runner's entrypoint ONLY
 //     when the agent image is the runner (--runner-image); otherwise 'sleep
 //     infinity' (an explicit opt-out).
 //
-// baseCommit read-back: the operator reads the init container's termination
-// message (pod.status.initContainerStatuses[name=init-workspace].state.
-// terminated.message) via its APIReader path (a real, non-cached client), and
-// validates it as a 40-hex commit SHA. No exec/kubelet/ReadFile access and no
-// new RBAC are needed (the pod's status is already readable). In envtest the
-// spec overrides r.readBaseCommit (the seam) to simulate a pod. The
-// mutation-check below proves the spec fails when the read-back is broken
-// (the cached-client mutation: swapping in the cached client for the pod Get).
+// baseCommit read-back: the operator reads the clone pod's container
+// termination message (pods labeled coxswain.io/clone-for=<loop>, container
+// 'clone', state.terminated.message) via its APIReader path (a real,
+// non-cached client), and validates it as a 40-hex commit SHA. No
+// exec/kubelet/ReadFile access and no new RBAC are needed (the pod's status
+// is already readable). In envtest the specs create the clone pod stand-in
+// themselves (envtest has no Job controller to run the real clone).
+// The mutation-check below proves the spec fails when the read-back is broken
+// (the cached-client mutation: swapping in the cached client for the pod List).
 
 const (
 	s3BaseCommitSHA = "abc123def456abc123def456abc123def456abcd"
@@ -111,6 +117,27 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		}
 	}
 
+	// s3CloneJob returns the operator's clone Job for the Loop (FAILs when
+	// absent — the mutation-check for the clone Job).
+	s3CloneJob := func(name, ns string) *batchv1.Job {
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-clone", Namespace: ns}, job)).To(Succeed(),
+			"the operator must create the <loop>-clone Job")
+		return job
+	}
+
+	// s3CloneContainer returns the 'clone' container on the clone Job's pod
+	// template (FAILs when absent — the mutation-check for the clone container).
+	s3CloneContainer := func(job *batchv1.Job) *corev1.Container {
+		for i := range job.Spec.Template.Spec.Containers {
+			if job.Spec.Template.Spec.Containers[i].Name == "clone" {
+				return &job.Spec.Template.Spec.Containers[i]
+			}
+		}
+		Fail("no clone container on the clone Job pod template")
+		return nil
+	}
+
 	// s3Agent returns the agent container on the built sandbox.
 	s3Agent := func(sb *sandboxv1beta1.Sandbox) *corev1.Container {
 		for i := range sb.Spec.PodTemplate.Spec.Containers {
@@ -122,17 +149,11 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		return nil
 	}
 
-	// s3Init returns the workspace init container on the built sandbox (FAILs
-	// when absent — the mutation-check for the init container).
-	s3Init := func(sb *sandboxv1beta1.Sandbox) *corev1.Container {
-		for i := range sb.Spec.PodTemplate.Spec.InitContainers {
-			if sb.Spec.PodTemplate.Spec.InitContainers[i].Name == workspaceInitContainerName {
-				return &sb.Spec.PodTemplate.Spec.InitContainers[i]
-			}
-		}
-		Fail("no workspace init container on the built sandbox")
-		return nil
-	}
+	// s3Init is intentionally absent since I284 / D146 (a): the clone no
+	// longer runs as the sandbox pod's init-workspace init container (it runs
+	// in the <loop>-clone Job — s3CloneJob / s3CloneContainer above), so the
+	// sandbox pod carries NO init-workspace container. The old helper asserted
+	// the init container on the sandbox; the specs now assert the clone Job.
 
 	// s3Env returns the value of env var envName on a container (FAILs if absent).
 	s3Env := func(c *corev1.Container, envName string) string {
@@ -178,7 +199,11 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		return loop
 	}
 
-	It("builds the workspace init container and isolates the git credential (a)", func() {
+	// I284 / D146 (a): the first clone runs in the <loop>-clone Job (not the
+	// sandbox pod's init-workspace init container). This spec asserts the clone
+	// Job's pod template (the trusted git image, the credential isolation) and
+	// that the sandbox pod itself carries NO init-workspace and NO credential.
+	It("builds the clone Job (trusted git image) and isolates the git credential (a)", func() {
 		ns := "s3-init-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -191,34 +216,32 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).NotTo(HaveOccurred())
 
-		sb := &sandboxv1beta1.Sandbox{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
-
-		By("building a workspace init container on the trusted git image")
-		init := s3Init(sb)
+		By("building the clone Job with a 'clone' container on the trusted git image")
+		job := s3CloneJob(name, ns)
+		clone := s3CloneContainer(job)
 		// The default is a PINNED release, not :latest: this container handles
 		// the git credential, so the operator's default must not move out from
 		// under a deployed cluster.
-		Expect(init.Image).To(Equal("docker.io/alpine/git:v2.54.0"), "the init container must run the operator's pinned --workspace-git-image default")
-		// The init container clones and writes baseCommitFile: its command must
+		Expect(clone.Image).To(Equal("docker.io/alpine/git:v2.54.0"), "the clone container must run the operator's pinned --workspace-git-image default")
+		// The clone container clones and writes baseCommitFile: its command must
 		// reference the repo, the base-commit file, AND the termination-log
 		// redirect (the operator's PRIMARY read-back: the termination message
 		// carries the clone's resolved commit SHA — no exec/kubelet/ReadFile
 		// access and no new RBAC needed, the D38 pattern).
-		cmd := strings.Join(init.Command, " ")
-		Expect(cmd).To(ContainSubstring("base-commit"), "the init container must write baseCommitFile")
-		Expect(cmd).To(ContainSubstring("/dev/termination-log"), "the init container must write the SHA to its termination message (the operator's read-back)")
-		Expect(cmd).To(ContainSubstring("git"), "the init container must run git")
+		cmd := strings.Join(clone.Command, " ")
+		Expect(cmd).To(ContainSubstring("base-commit"), "the clone container must write baseCommitFile")
+		Expect(cmd).To(ContainSubstring("/dev/termination-log"), "the clone container must write the SHA to its termination message (the operator's read-back)")
+		Expect(cmd).To(ContainSubstring("git"), "the clone container must run git")
 
 		By("guarding every git invocation with safe.directory=/workspace (dubious ownership)")
-		// The emptyDir volume's owner can differ from the init container's UID
+		// The PVC volume's owner can differ from the clone container's UID
 		// (65532); without safe.directory git aborts with 'detected dubious
 		// ownership in repository'. The flag is passed per command (no config
 		// file write) and must precede EVERY git invocation in the script.
-		// The sh script is init.Command[2]; scan its lines only (not the whole
+		// The sh script is clone.Command[2]; scan its lines only (not the whole
 		// command join) so test/source text cannot match the pattern.
-		Expect(init.Command).To(HaveLen(3), "the init container must run /bin/sh -c <script>")
-		script := init.Command[2]
+		Expect(clone.Command).To(HaveLen(3), "the clone container must run /bin/sh -c <script>")
+		script := clone.Command[2]
 		gitLines := 0
 		for line := range strings.SplitSeq(script, "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -249,16 +272,59 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		}
 		// Fresh-clone path: init, remote add, fetch, checkout + the trailing
 		// rev-parse (the idempotent re-run path adds one more rev-parse/checkout).
-		Expect(gitLines).To(BeNumerically(">=", 5), "the init script's git invocations (init, remote add, fetch, checkout, rev-parse) are all guarded")
+		Expect(gitLines).To(BeNumerically(">=", 5), "the clone script's git invocations (init, remote add, fetch, checkout, rev-parse) are all guarded")
 
-		By("mounting the credential Secret into the init container ONLY (ADR-0006)")
-		Expect(s3HasMount(init, workspaceCredsVolume)).To(BeTrue(), "the init container must mount the git credential Secret")
+		By("mounting the credential Secret into the clone pod ONLY (ADR-0006)")
+		Expect(s3HasMount(clone, workspaceCredsVolume)).To(BeTrue(), "the clone container must mount the git credential Secret")
+		// The sandbox pod carries NO credential and NO init-workspace anymore
+		// (I284): the agent is isolated from the credential by construction.
+		sb := &sandboxv1beta1.Sandbox{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
 		agent := s3Agent(sb)
 		Expect(s3HasMount(agent, workspaceCredsVolume)).To(BeFalse(),
 			"the agent must NOT mount the git credential Secret (zero credentials in the agent, ADR-0006)")
-		// The credential is on the pod ONLY as a Secret volume feeding the init
-		// container; it is not an env var on the agent.
-		credVol := s3Vol(sb, workspaceCredsVolume)
+		foundInit := false
+		for i := range sb.Spec.PodTemplate.Spec.InitContainers {
+			if sb.Spec.PodTemplate.Spec.InitContainers[i].Name == workspaceInitContainerName {
+				foundInit = true
+			}
+		}
+		Expect(foundInit).To(BeFalse(), "the sandbox pod must carry NO init-workspace container (the clone moved to the <loop>-clone Job, I284)")
+		foundVol := false
+		for i := range sb.Spec.PodTemplate.Spec.Volumes {
+			if sb.Spec.PodTemplate.Spec.Volumes[i].Name == workspaceCredsVolume {
+				foundVol = true
+			}
+		}
+		Expect(foundVol).To(BeFalse(), "the sandbox pod must carry NO credential volume (the clone pod mounts it, I284)")
+		By("keeping the workspace handoff on the per-Loop PVC (I284)")
+		sbVol := s3Vol(sb, workspaceVolumeName)
+		Expect(sbVol.PersistentVolumeClaim).NotTo(BeNil(), "the sandbox pod must still mount the per-Loop workspace PVC (the clone handoff)")
+		cloneVolFound := false
+		for i := range job.Spec.Template.Spec.Volumes {
+			if job.Spec.Template.Spec.Volumes[i].Name == workspaceVolumeName {
+				cloneVolFound = true
+			}
+		}
+		Expect(cloneVolFound).To(BeTrue(), "the clone pod must mount the per-Loop workspace PVC")
+		cloneWsMount := false
+		for _, m := range clone.VolumeMounts {
+			if m.Name == workspaceVolumeName && m.MountPath == agentWorkspaceMount {
+				cloneWsMount = true
+			}
+		}
+		Expect(cloneWsMount).To(BeTrue(), "the clone container must clone into /workspace (the sandbox mounts the same PVC read-write)")
+		// The credential is on the clone pod ONLY as a Secret volume feeding the
+		// clone container; it is not an env var on the agent.
+		credVol := &corev1.Volume{}
+		foundCredVol := false
+		for i := range job.Spec.Template.Spec.Volumes {
+			if job.Spec.Template.Spec.Volumes[i].Name == workspaceCredsVolume {
+				credVol = &job.Spec.Template.Spec.Volumes[i]
+				foundCredVol = true
+			}
+		}
+		Expect(foundCredVol).To(BeTrue(), "the clone pod must carry the credential Secret volume")
 		Expect(credVol.Secret).NotTo(BeNil(), "the credential volume must be a Secret volume")
 		Expect(credVol.Secret.SecretName).To(Equal("samples-git-cred"), "the credential Secret name must be the Loop's gitCredentialSecret")
 		// The items mapping pins the mount to the two basic-auth keys at
@@ -270,22 +336,22 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			{Key: workspaceCredsUsernameKey, Path: workspaceCredsUsernameKey},
 			{Key: workspaceCredsPasswordKey, Path: workspaceCredsPasswordKey},
 		}), "the credential volume must mount ONLY the basic-auth 'username' and 'password' keys")
-		// The init container mounts the volume directory (the items mapping
+		// The clone container mounts the volume directory (the items mapping
 		// already restricts it); a SubPath on top would re-enter the same key
 		// and, for a missing key, mount an empty directory.
-		initCredMount := &corev1.VolumeMount{}
+		cloneCredMount := &corev1.VolumeMount{}
 		foundCredMount := false
-		for _, m := range init.VolumeMounts {
+		for _, m := range clone.VolumeMounts {
 			if m.Name == workspaceCredsVolume {
-				initCredMount = &m
+				cloneCredMount = &m
 				foundCredMount = true
 			}
 		}
-		Expect(foundCredMount).To(BeTrue(), "the init container must mount /workspace-creds (the items mapping provides the file)")
-		Expect(initCredMount.MountPath).To(Equal("/workspace-creds"), "the init container must mount the /workspace-creds directory")
-		Expect(initCredMount.ReadOnly).To(BeTrue(), "the credential mount must be read-only")
-		Expect(initCredMount.SubPath).To(BeEmpty(),
-			"the init container must not add a SubPath on top of the items-mapped volume (a SubPath on a missing key mounts an empty directory)")
+		Expect(foundCredMount).To(BeTrue(), "the clone container must mount /workspace-creds (the items mapping provides the file)")
+		Expect(cloneCredMount.MountPath).To(Equal("/workspace-creds"), "the clone container must mount the /workspace-creds directory")
+		Expect(cloneCredMount.ReadOnly).To(BeTrue(), "the credential mount must be read-only")
+		Expect(cloneCredMount.SubPath).To(BeEmpty(),
+			"the clone container must not add a SubPath on top of the items-mapped volume (a SubPath on a missing key mounts an empty directory)")
 		agentEnvNames := map[string]bool{}
 		for _, e := range agent.Env {
 			agentEnvNames[e.Name] = true
@@ -305,13 +371,13 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		// -c http.extraHeader — nothing is written or persisted (a -c flag
 		// lives only for that one command).
 		Expect(cmd).NotTo(ContainSubstring("git config --global"),
-			"the init script must not use git config --global (a global .gitconfig in /workspace would persist the credential into the agent's workspace)")
+			"the clone script must not use git config --global (a global .gitconfig in /workspace would persist the credential into the agent's workspace)")
 		Expect(cmd).NotTo(ContainSubstring("credential.helper"),
-			"the init script must not use any git credential helper ('store' refuses the read-only mount; the inline form is not parsed by busybox ash)")
+			"the clone script must not use any git credential helper ('store' refuses the read-only mount; the inline form is not parsed by busybox ash)")
 		Expect(cmd).NotTo(ContainSubstring("-c credential.helper"),
-			"the init script must not set the credential helper (-c form; 'store' writes a lock and erases the entry on success — a read-only mount refuses both)")
+			"the clone script must not set the credential helper (-c form; 'store' writes a lock and erases the entry on success — a read-only mount refuses both)")
 		Expect(cmd).To(ContainSubstring("http.extraHeader"),
-			"the init script must pass the Basic-auth header to the fetch via -c http.extraHeader")
+			"the clone script must pass the Basic-auth header to the fetch via -c http.extraHeader")
 		Expect(cmd).To(ContainSubstring("Authorization: Basic $AUTH"),
 			"the fetch's http.extraHeader must be the Authorization: Basic header built from the mounted credential files")
 		Expect(cmd).To(ContainSubstring("base64 -w 0"),
@@ -320,10 +386,16 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 			"the script must not use tr on the base64 output (a raw-string tr -d argument corrupts the encoding: it would delete backslashes and every 'n'")
 		Expect(cmd).To(ContainSubstring("/workspace-creds/username"))
 		Expect(cmd).To(ContainSubstring("/workspace-creds/password"))
-		for _, e := range init.Env {
+		for _, e := range clone.Env {
 			Expect(e.Value).NotTo(Equal(agentWorkspaceMount),
-				"the init container must not set HOME (or any env) to the agent workspace (a credential could be persisted there)")
+				"the clone container must not set HOME (or any env) to the agent workspace (a credential could be persisted there)")
 		}
+
+		By("fencing the clone pod (D38) and keeping it credential-adjacent only inside the Job")
+		// fence-wait runs FIRST (D38): the clone pod's netpol is enforced
+		// before the clone dials out.
+		Expect(job.Spec.Template.Spec.InitContainers).NotTo(BeEmpty(), "the clone pod must run fence-wait first (D38)")
+		Expect(job.Spec.Template.Spec.InitContainers[0].Name).To(Equal("fence-wait"), "fence-wait must be the FIRST init container on the clone pod")
 	})
 
 	It("mounts no credential volume when gitCredentialSecret is unset (a)", func() {
@@ -337,32 +409,30 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).NotTo(HaveOccurred())
 
-		sb := &sandboxv1beta1.Sandbox{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
-
-		By("still building the init container (a public clone needs no creds)")
-		init := s3Init(sb)
-		Expect(init).NotTo(BeNil())
+		By("still building the clone Job (a public clone needs no creds)")
+		job := s3CloneJob(name, ns)
+		clone := s3CloneContainer(job)
 		// No credential flag when no gitCredentialSecret is declared (detected
 		// from the spec, not the mount count).
-		Expect(strings.Join(init.Command, " ")).NotTo(ContainSubstring("http.extraHeader"),
-			"the init script must not reference the credential header when no gitCredentialSecret is set")
-		By("adding no credential volume to the pod")
+		Expect(strings.Join(clone.Command, " ")).NotTo(ContainSubstring("http.extraHeader"),
+			"the clone script must not reference the credential header when no gitCredentialSecret is set")
+		By("adding no credential volume to the clone pod")
 		found := false
-		for i := range sb.Spec.PodTemplate.Spec.Volumes {
-			if sb.Spec.PodTemplate.Spec.Volumes[i].Name == workspaceCredsVolume {
+		for i := range job.Spec.Template.Spec.Volumes {
+			if job.Spec.Template.Spec.Volumes[i].Name == workspaceCredsVolume {
 				found = true
 			}
 		}
-		Expect(found).To(BeFalse(), "no gitCredentialSecret -> no credential volume")
+		Expect(found).To(BeFalse(), "no gitCredentialSecret -> no credential volume on the clone pod")
+		By("adding no credential volume to the sandbox pod either (I284)")
+		sb := &sandboxv1beta1.Sandbox{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, sb)).To(Succeed())
+		for i := range sb.Spec.PodTemplate.Spec.Volumes {
+			Expect(sb.Spec.PodTemplate.Spec.Volumes[i].Name).NotTo(Equal(workspaceCredsVolume),
+				"the sandbox pod must never carry the credential volume (the clone pod mounts it, I284)")
+		}
 	})
 
-	// S4 review P1 (R18, ADR-0006): once status.baseCommit is pinned (immutable,
-	// ADR-0005 D10) the sandbox pod must carry NO workspace-creds volume and
-	// NO init-workspace container — the credential is never present next to the
-	// agent-controlled /workspace/.git (agent-planted hooks or git config could
-	// not run while the credential is mounted), and nothing needs git anymore
-	// (the PVC holds the repo; readBaseCommit is skipped once baseCommit is set).
 	It("builds the later-phase sandbox with no credential volume and no init-workspace once baseCommit is pinned (a)", func() {
 		ns := "s3-pinned-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
@@ -497,7 +567,53 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		}
 	}
 
-	It("emits a namespaceSelector repo egress rule for an in-cluster .svc repo (S3 review P1)", func() {
+	// s3CloneRepoRuleCount counts the namespaceSelector repo rules on a netpol
+	// (skipping the cluster-DNS peer), for the .svc repo specs below.
+	s3CloneRepoRuleCount := func(np *networkingv1.NetworkPolicy, wantNs string) int {
+		repoRules := 0
+		for i := range np.Spec.Egress {
+			for j := range np.Spec.Egress[i].To {
+				peer := np.Spec.Egress[i].To[j]
+				if peer.NamespaceSelector == nil {
+					continue
+				}
+				if peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == s3DNSSvcNs && peer.PodSelector != nil {
+					continue // the cluster-DNS peer (dnsPeer), not a repo rule
+				}
+				repoRules++
+				Expect(peer.NamespaceSelector.MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": wantNs}))
+				Expect(peer.PodSelector).To(BeNil(), "a .svc repo peer must not ALSO be a podSelector")
+				Expect(peer.IPBlock).To(BeNil(), "a .svc repo peer must not be an ipBlock")
+				Expect(np.Spec.Egress[i].Ports).To(HaveLen(1))
+				Expect(np.Spec.Egress[i].Ports[0].Port.IntVal).To(Equal(int32(3000)), "the .svc repo rule must use the repo URL port")
+				Expect(np.Spec.Egress[i].Ports[0].Protocol).To(HaveValue(BeEquivalentTo(corev1.ProtocolTCP)))
+				Expect(np.Spec.Egress[i].To).To(HaveLen(1), "the repo rule must target only the namespace peer")
+			}
+		}
+		return repoRules
+	}
+
+	// s3AgentRepoRuleCount counts the namespaceSelector repo rules on the
+	// AGENT netpol (I284: it must be ZERO — the repo rule lives on the clone
+	// netpol now).
+	s3AgentRepoRuleCount := func(np *networkingv1.NetworkPolicy) int {
+		repoRules := 0
+		for i := range np.Spec.Egress {
+			for j := range np.Spec.Egress[i].To {
+				peer := np.Spec.Egress[i].To[j]
+				if peer.NamespaceSelector == nil {
+					continue
+				}
+				if peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == s3DNSSvcNs && peer.PodSelector != nil {
+					continue // the cluster-DNS peer (dnsPeer), not a repo rule
+				}
+				repoRules++
+			}
+		}
+		return repoRules
+	}
+
+	It("emits a namespaceSelector repo egress rule on the CLONE netpol for an in-cluster .svc repo (S3 review P1, I284)", func() {
 		ns := "s3-svcrepo-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -507,36 +623,24 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 		s3Reconcile(r, name, ns)
 
-		np := &networkingv1.NetworkPolicy{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, np)).To(Succeed())
-
+		By("carrying the repo peer on the clone pod's netpol (the clone moved out of the sandbox pod, I284)")
+		cloneNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-clone-netpol", Namespace: ns}, cloneNP)).To(Succeed(),
+			"the operator must create the <loop>-clone-netpol for the clone Job's pod")
+		Expect(cloneNP.Spec.PodSelector.MatchLabels[cloneForLabel]).To(Equal(name), "the clone netpol must select the clone pod (the clone-for label)")
 		// Exactly one egress rule carries the repo peer: a namespaceSelector on
 		// kubernetes.io/metadata.name=samples on port 3000/TCP (the URL port).
-		repoRules := 0
-		for i := range np.Spec.Egress {
-			for j := range np.Spec.Egress[i].To {
-				peer := np.Spec.Egress[i].To[j]
-				if peer.NamespaceSelector == nil {
-					continue
-				}
-				if peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == s3DNSSvcNs && peer.PodSelector != nil {
-					continue // the cluster-DNS peer (dnsPeer), not a repo rule
-				}
-				repoRules++
-				Expect(peer.NamespaceSelector.MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": "samples"}),
-					"the .svc repo peer must be a namespaceSelector over the Service's namespace (samples)")
-				Expect(peer.PodSelector).To(BeNil(), "a .svc repo peer must not ALSO be a podSelector")
-				Expect(peer.IPBlock).To(BeNil(), "a .svc repo peer must not be an ipBlock")
-				Expect(np.Spec.Egress[i].Ports).To(HaveLen(1))
-				Expect(np.Spec.Egress[i].Ports[0].Port.IntVal).To(Equal(int32(3000)), "the .svc repo rule must use the repo URL port")
-				Expect(np.Spec.Egress[i].Ports[0].Protocol).To(HaveValue(BeEquivalentTo(corev1.ProtocolTCP)))
-				Expect(np.Spec.Egress[i].To).To(HaveLen(1), "the repo rule must target only the namespace peer")
-			}
-		}
-		Expect(repoRules).To(Equal(1), "exactly one namespaceSelector repo egress rule for a .svc repo")
+		Expect(s3CloneRepoRuleCount(cloneNP, "samples")).To(Equal(1),
+			"exactly one namespaceSelector repo egress rule for a .svc repo (on the clone netpol)")
+
+		By("carrying NO repo rule on the AGENT netpol (I284: the agent cannot reach the repo host)")
+		agentNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, agentNP)).To(Succeed())
+		Expect(s3AgentRepoRuleCount(agentNP)).To(Equal(0),
+			"the agent netpol must carry NO repo rule (the clone runs in its own Job with its own netpol, I284)")
 	})
 
-	It("emits the namespaceSelector repo rule for a .svc.cluster.local repo (S3 review P1)", func() {
+	It("emits the namespaceSelector repo rule on the CLONE netpol for a .svc.cluster.local repo (S3 review P1, I284)", func() {
 		ns := "s3-svcrepo2-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -546,27 +650,14 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 		s3Reconcile(r, name, ns)
 
-		np := &networkingv1.NetworkPolicy{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, np)).To(Succeed())
+		cloneNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-clone-netpol", Namespace: ns}, cloneNP)).To(Succeed())
+		Expect(s3CloneRepoRuleCount(cloneNP, "samples")).To(Equal(1),
+			"exactly one namespaceSelector repo egress rule for a .svc.cluster.local repo (the cluster-domain suffix is stripped, the namespace is still samples)")
 
-		repoRules := 0
-		for i := range np.Spec.Egress {
-			for j := range np.Spec.Egress[i].To {
-				peer := np.Spec.Egress[i].To[j]
-				if peer.NamespaceSelector == nil {
-					continue
-				}
-				if peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == s3DNSSvcNs && peer.PodSelector != nil {
-					continue // the cluster-DNS peer (dnsPeer), not a repo rule
-				}
-				repoRules++
-				Expect(peer.NamespaceSelector.MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": "samples"}),
-					"the .svc.cluster.local repo peer must strip the cluster-domain suffix (namespace is still samples)")
-				Expect(np.Spec.Egress[i].Ports).To(HaveLen(1))
-				Expect(np.Spec.Egress[i].Ports[0].Port.IntVal).To(Equal(int32(3000)))
-			}
-		}
-		Expect(repoRules).To(Equal(1), "exactly one namespaceSelector repo egress rule for a .svc.cluster.local repo")
+		agentNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-agent-netpol", Namespace: ns}, agentNP)).To(Succeed())
+		Expect(s3AgentRepoRuleCount(agentNP)).To(Equal(0), "the agent netpol carries no repo rule (I284)")
 	})
 
 	It("adds no repo egress rule for an external-FQDN repo (fail-closed, S3 review P1)", func() {
@@ -667,7 +758,7 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		Expect(s3Env(agent4, coxGoal)).To(Equal(loopGoal))
 	})
 
-	It("records status.baseCommit from the init container's termination message and pins it immutably (a)", func() {
+	It("records status.baseCommit from the CLONE pod's container termination message and pins it immutably (a)", func() {
 		ns := "s3-base-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -675,38 +766,65 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "baseloop"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
-		// The sandbox pod must exist for the read-back to find it; envtest has
-		// no agent-sandbox controller, so create a stand-in pod with the
-		// expected name + a terminated init container whose termination message
-		// carries the clone's resolved commit SHA (the operator's own evidence,
-		// not a runner claim).
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-sandbox", Namespace: ns},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
-			{Name: workspaceInitContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
-		}
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
-
 		// Wire the APIReader path (a real, non-cached client) — the seam the
 		// live deployment uses (no exec/kubelet/ReadFile access, no new RBAC).
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+
+		// Reconcile once so the operator creates the clone Job. The read-back
+		// trusts ONLY pods controlled by the CURRENT clone Job (P1-b: an
+		// orphan pod of an old Job must not pin a SHA), so the stand-in pods
+		// below carry the Job's ownerReference.
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
+		// The clone pod must exist for the read-back to find it (I284: the
+		// read-back reads the CLONE pod, not the sandbox pod). envtest has no
+		// Job controller, so create a stand-in clone pod with the expected
+		// label + a terminated 'clone' container whose termination message
+		// carries the clone's resolved commit SHA (the operator's own evidence,
+		// not a runner claim).
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-clone-standin", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
+		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
+		}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+
 		loop := s3Reconcile(r, name, ns)
 		By("recording status.baseCommit from the termination message")
 		Expect(loop.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "the operator must record the clone's SHA in status.baseCommit")
 
-		By("pinning baseCommit immutably (a later reconcile must not overwrite it)")
-		// Change the pod's termination message to a DIFFERENT SHA; the pin must
-		// NOT change (immutable once set, ADR-0005 D10).
-		pod.Status.InitContainerStatuses[0].State.Terminated.Message = strings.Repeat("0", 40)
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		By("pinning baseCommit immutably (a later clone pod with a DIFFERENT SHA must not overwrite it)")
+		// The first clone pod was cleaned up by the operator (the baseCommit is
+		// recorded, so cleanupCloneJob deletes it). A stand-in with a DIFFERENT
+		// SHA must not move the pin (immutable once set, ADR-0005 D10).
+		otherPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-clone-other", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
+		}
+		Expect(controllerutil.SetControllerReference(cloneJob, otherPod, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, otherPod)).To(Succeed())
+		otherPod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: strings.Repeat("0", 40)}}},
+		}
+		Expect(k8sClient.Status().Update(ctx, otherPod)).To(Succeed())
 		loop = s3Reconcile(r, name, ns)
 		Expect(loop.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "baseCommit is immutable once set (the Loop's base is pinned for its life)")
 	})
 
-	It("requeues while baseCommit is pending and stops once the init container terminates", func() {
+	It("requeues while baseCommit is pending and stops once the clone pod terminates", func() {
 		ns := "s3-requeue-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -714,34 +832,42 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "reqlp"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-sandbox", Namespace: ns},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-
+		// No clone pod yet: the operator creates the clone Job (ensureCloneJob)
+		// but there is no pod for the read-back to find — pending.
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
 
-		By("requeuing while the init container has not terminated yet")
-		// No init container status yet: the read-back is pending, so the
-		// operator must requeue (a sandbox pod change does not trigger a
-		// reconcile on its own; the RequeueAfter drives the retry).
+		By("requeuing while the clone pod has not terminated yet")
+		// No clone pod status yet: the read-back is pending, so the operator
+		// must requeue (a clone pod change does not trigger a reconcile on its
+		// own; the RequeueAfter drives the retry). This reconcile also creates
+		// the clone Job the stand-in pod must be controlled by (the read-back
+		// trusts only pods of the CURRENT Job — P1-b).
 		res, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">=", time.Second), "while baseCommit is pending the operator must requeue")
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
 
-		By("recording baseCommit once the init container terminates with a SHA")
-		terminated := int32(0)
-		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
-			{Name: workspaceInitContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: terminated, Message: s3BaseCommitSHA}}},
+		By("recording baseCommit once the clone pod terminates with a SHA")
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-clone-standin", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
+		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
 		}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, req.NamespacedName, got)).To(Succeed())
-		Expect(got.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "once the init container terminates with a SHA, baseCommit is recorded")
+		Expect(got.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "once the clone pod terminates with a SHA, baseCommit is recorded")
 		By("bounded: a re-reconcile with baseCommit set does NOT change it")
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
@@ -749,7 +875,7 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		Expect(got.Status.BaseCommit).To(Equal(s3BaseCommitSHA), "baseCommit is immutable once set (the bounded S3 property)")
 	})
 
-	It("rejects a non-SHA init container termination message", func() {
+	It("rejects a non-SHA clone pod termination message", func() {
 		ns := "s3-badsha-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -757,31 +883,42 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "badsha"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
+		// The read-back trusts only pods controlled by the CURRENT clone Job
+		// (P1-b): reconcile once so the operator creates the Job, and give the
+		// stand-in pod its ownerReference (without it the read-back would skip
+		// the pod and this spec would pass for the wrong reason).
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-sandbox", Namespace: ns},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-clone-standin", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		terminated := int32(0)
-		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
-			{Name: workspaceInitContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: terminated, Message: "no base commit"}}},
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "no base commit"}}},
 		}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
-		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
-
 		By("failing the read-back on a non-SHA termination message (bounded)")
-		// The init container terminated with a non-SHA message: the read-back
-		// fails. The requeue is BOUNDED — it stops once the init has
-		// terminated (a permanently-failed init would not change on a requeue;
-		// the sandbox stays init-failed until the pod is recreated).
-		_, err := r.Reconcile(ctx, req)
+		// The clone container terminated with a non-SHA message: the read-back
+		// fails. The requeue is BOUNDED — it stops once the clone container has
+		// terminated (a permanently-failed clone would not change on a requeue;
+		// the WorkspaceCloneFailed condition surfaces the hold).
+		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, req.NamespacedName, got)).To(Succeed())
 		Expect(got.Status.BaseCommit).To(BeEmpty(), "baseCommit must stay empty when the termination message is not a commit SHA")
-		By("bounded: a re-reconcile with a non-SHA init does NOT change baseCommit")
+		By("bounded: a re-reconcile with a non-SHA clone container does NOT change baseCommit")
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, req.NamespacedName, got)).To(Succeed())
@@ -790,15 +927,15 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 
 	It("mutation-check: the read-back MUST use the APIReader path, not the cached client", func() {
 		// The reviewer's mutation: swap the APIReader for the CACHED client.
-		// The sandbox pod is NOT in the manager's Pod cache (the cache is
-		// scoped to ProxyComponentSelector), so a cached Get of the sandbox
-		// pod returns NotFound and the read-back silently skips — baseCommit
-		// stays empty forever. This spec proves the operator reads via the
-		// APIReader path: when the APIReader is available, a pod created in
-		// the envtest API server MUST be read and its SHA recorded. (A bare
-		// reconciler with apiReader nil falls back to the cached client; the
-		// mutation-check asserts that fallback is NOT silently used when the
-		// APIReader is wired, by asserting the APIReader path records the SHA.)
+		// The clone pod is NOT in the manager's Pod cache (the cache is scoped),
+		// so a cached list of the clone pod returns nothing and the read-back
+		// silently skips — baseCommit stays empty forever. This spec proves the
+		// operator reads via the APIReader path: when the APIReader is
+		// available, a clone pod created in the envtest API server MUST be read
+		// and its SHA recorded. (A bare reconciler with apiReader nil falls back
+		// to the cached client; the mutation-check asserts that fallback is NOT
+		// silently used when the APIReader is wired, by asserting the APIReader
+		// path records the SHA.)
 		ns := "s3-mut-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -806,22 +943,34 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		name := "mutlp"
 		Expect(k8sClient.Create(ctx, s3Loop(name, ns, false))).To(Succeed())
 
+		// The read-back trusts only pods controlled by the CURRENT clone Job
+		// (P1-b): reconcile once so the operator creates the Job, and give the
+		// stand-in pod its ownerReference.
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+		cloneJob := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneJobName(name), Namespace: ns}, cloneJob)).To(Succeed())
+
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-sandbox", Namespace: ns},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-clone-standin", Namespace: ns,
+				Labels: map[string]string{cloneForLabel: name},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
 		}
+		Expect(controllerutil.SetControllerReference(cloneJob, pod, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		terminated := int32(0)
-		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
-			{Name: workspaceInitContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: terminated, Message: s3BaseCommitSHA}}},
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "clone", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s3BaseCommitSHA}}},
 		}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
-		// The APIReader path (a real, non-cached client) reads the pod the envtest
-		// API server persists — the same path a live deployment uses. If the
-		// operator silently fell back to a scoped cache (the bug the reviewer
-		// found), this pod would not be found and baseCommit would stay empty.
-		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		// The APIReader path (a real, non-cached client) reads the pod the
+		// envtest API server persists — the same path a live deployment uses.
+		// If the operator silently fell back to a scoped cache (the bug the
+		// reviewer found), this pod would not be found and baseCommit would
+		// stay empty.
 		loop := s3Reconcile(r, name, ns)
 		Expect(loop.Status.BaseCommit).To(Equal(s3BaseCommitSHA),
 			"the read-back MUST use the APIReader path (a pod in the envtest API server must be read); a cached-client fallback would silently skip and leave baseCommit empty")

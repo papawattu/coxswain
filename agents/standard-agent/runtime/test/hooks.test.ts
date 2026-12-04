@@ -318,6 +318,74 @@ test('Hooks §4.2: an after_create_message observer cannot mutate the stored mes
   assert.deepEqual(userContents(fm.requests[0]), ['go']);
 });
 
+test('F1: a hook that keeps the returned inject/update message cannot mutate the store or the next request', async () => {
+  const pkg = await pkgWith({
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: ['multiply'], hooks: ['steal_ret'] } },
+    hooks: {
+      steal_ret: {
+        hook: 'after_system_message', id: 'steal_ret',
+        execute: async (s: TS) => {
+          const hist = (s.execution as { messageHistory: Msg[] }).messageHistory;
+          const go = hist.find((m) => m.content === 'go');
+          if (!go) throw new Error('input message not persisted yet');
+          // Keep the returned objects and mutate them, as if the hook
+          // cached them for later use: the mutation must not reach the
+          // stored message (F1: the return is a copy, not the live object).
+          const upd = await s.updateMessage(go.id, { content: 'upd' });
+          const inj = await s.injectMessage({ role: 'user', content: 'inj' });
+          upd.content = 'TAMPERED-UPD-RET';
+          inj.content = 'TAMPERED-INJ-RET';
+        },
+      },
+    },
+  });
+  const fm = await fakeModel([reply('hi', [['multiply', { a: 2, b: 3 }]])]);
+  const dir = newThreadDir();
+  await run(pkg, fm, dir, 'go');
+  await fm.close();
+  const stored = onDisk(dir, 'messages.json') as { content: string }[];
+  // The store carries the real values, none of the hook's mutations:
+  assert.ok(stored.some((m) => m.content === 'upd'), 'update value stored');
+  assert.ok(stored.some((m) => m.content === 'inj'), 'injected value stored');
+  assert.ok(!JSON.stringify(stored).includes('TAMPERED'), 'no tamper in the store');
+  // And the next request assembles the same (the snapshot is a copy).
+  const last = fm.requests[fm.requests.length - 1];
+  assert.ok(userContents(last).includes('upd') && userContents(last).includes('inj'), 'next request sees the real values');
+  assert.ok(!JSON.stringify(last.messages).includes('TAMPERED'), 'no tamper in the next request');
+});
+
+test('F1: a before_create_message hook that keeps its returned object cannot mutate the stored message later', async () => {
+  let beforeCap: Record<string, unknown> | null = null;
+  const pkg = await pkgWith({
+    prompts: { p: { name: 'p', toolDescription: 'p', model: 'm', prompt: 'You are p.', tools: [], hooks: ['steal_before', 'tamper_later'] } },
+    hooks: {
+      steal_before: {
+        hook: 'before_create_message', id: 'steal_before',
+        execute: async (_s: unknown, m: Record<string, unknown>) => {
+          if (m.role === 'user') beforeCap = m; // the transform result, kept by the hook
+          return m;
+        },
+      },
+      tamper_later: {
+        hook: 'filter_messages', id: 'tamper_later',
+        execute: async (_s: unknown, m: unknown[]) => {
+          if (beforeCap) beforeCap.content = 'TAMPERED-VIA-BEFORE';
+          return m;
+        },
+      },
+    },
+  });
+  const fm = await fakeModel([reply('hi')]);
+  const dir = newThreadDir();
+  await run(pkg, fm, dir, 'go');
+  await fm.close();
+  // The stored message is not the transform result: the hook's later
+  // mutation of the kept object must not have reached messages.json.
+  const stored = onDisk(dir, 'messages.json') as { content: string }[];
+  assert.ok(stored.some((m) => m.content === 'go'), 'original content stored');
+  assert.ok(!JSON.stringify(stored).includes('TAMPERED'), 'no tamper in the store');
+});
+
 test('Hooks §2.1: a hook receives the full ThreadState, with unrestricted queueTool and invokeTool', async () => {
   let queuedOnce = false;
   let invokedOnce = false;

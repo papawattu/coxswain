@@ -112,6 +112,7 @@ var _ = Describe("I43: PolicyValid same-Loop flip", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, i43PolicyValidLoop, ns) // I284: the clone is not the gate under test
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: i43PolicyValidLoop}})
 		Expect(err).NotTo(HaveOccurred())
 

@@ -1088,7 +1088,7 @@ func deliverCredItems() []corev1.KeyToPath {
 }
 
 // deliverCredLines returns the git containers' basic-auth header lines (the
-// workspace init container's pattern: the header is built from the mounted
+// workspace clone container's pattern: the header is built from the mounted
 // files and passed via a per-command -c flag — nothing is persisted; the
 // inline 'credential.helper' forms are not usable: the 'store' helper writes
 // a lock a read-only mount refuses, and a '!sh -c' helper is not parsed by
@@ -1775,7 +1775,7 @@ func (r *LoopReconciler) deliverNeedsProxyHosts(loop *coxv1alpha1.Loop) string {
 // carry the in-cluster Service suffixes so the in-cluster repo-peer path (a
 // Gitea <svc>.<ns>.svc clone/push) never traverses the proxy. An in-cluster
 // repo (repoPeer non-nil) returns nil — no proxy env, the direct repo-peer
-// rule covers it. This mirrors the workspace init container's I42d proxy env
+// rule covers it. This mirrors the workspace clone container's I42d proxy env
 // so the deliver Job's git + the provider API route identically.
 func (r *LoopReconciler) deliverProxyEnv(loop *coxv1alpha1.Loop) []corev1.EnvVar {
 	if r.deliverNeedsProxyHosts(loop) == "" {

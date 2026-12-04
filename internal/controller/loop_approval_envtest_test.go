@@ -234,6 +234,7 @@ var _ = Describe("B3 plan approval gate", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		sandboxMode := func() sandboxv1beta1.SandboxOperatingMode {
 			sb := &sandboxv1beta1.Sandbox{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: sandboxName(name)}, sb)).To(Succeed(),

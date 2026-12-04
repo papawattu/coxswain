@@ -119,6 +119,7 @@ var _ = Describe("The sandbox is Suspended at Verifying (the verify Job owns the
 				},
 			},
 		})).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 
 		getLoop := func() *coxv1alpha1.Loop {
 			l := &coxv1alpha1.Loop{}

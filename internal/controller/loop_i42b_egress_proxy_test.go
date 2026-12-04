@@ -430,6 +430,7 @@ var _ = Describe("I42b: ensureEgressProxy", func() {
 
 		loop := buildLoop("ready-loop", ns, []string{i42bPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "ready-loop", ns) // I284: the clone is not the gate under test
 
 		// First reconcile: creates the egress proxy pod (not Ready).
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "ready-loop"}})

@@ -117,6 +117,11 @@ func TestF42NetPolFailureConditionIsPersisted(t *testing.T) {
 	ctx := context.Background()
 	scheme := newI42cForeignNPScheme(t)
 	loop := f42Loop("f42-persist")
+	// I284 (part 1): this spec tests the AGENT netpol failure path, not the
+	// clone gate — the first clone is already complete (baseCommit pinned),
+	// so ensureCloneJob takes the no-op cleanup path and the first netpol
+	// create the interceptor fails is the agent netpol's.
+	loop.Status.BaseCommit = "1111111111111111111111111111111111111111"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).
 		WithStatusSubresource(&coxv1alpha1.Loop{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -153,6 +158,9 @@ func TestF42AbsentAgentNetPolHoldsSandboxSuspended(t *testing.T) {
 	ctx := context.Background()
 	scheme := newI42cForeignNPScheme(t)
 	loop := f42Loop("f42-gate")
+	// I284 (part 1): the first clone is complete (baseCommit pinned) so the
+	// clone gate is open; this spec tests only the agent-netpol hold.
+	loop.Status.BaseCommit = "1111111111111111111111111111111111111111"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
 

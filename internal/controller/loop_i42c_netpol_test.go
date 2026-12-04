@@ -205,11 +205,11 @@ var _ = Describe("I42c: NetworkPolicy changes (agent egress + egress-proxy egres
 		np := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "agent-allow-agent-netpol"}, np)).To(Succeed())
 
-		// Exactly 4 egress rules: model proxy:8080, the in-cluster repo's
-		// direct repo-peer rule (i42cTestRepo is a .svc repo — S3a, no proxy
-		// hop), egress proxy:3128 (the network allow), and kube-dns (the
-		// single rule carrying both 53/UDP and 53/TCP).
-		Expect(np.Spec.Egress).To(HaveLen(4), "agent egress must be model-proxy + repo-peer + egress-proxy + dns")
+		// Exactly 3 egress rules: model proxy:8080, egress proxy:3128 (the
+		// network allow), and kube-dns (the single rule carrying both 53/UDP
+		// and 53/TCP). I284: the repo egress rule moved to the clone pod's
+		// netpol — the agent netpol carries no repo rule.
+		Expect(np.Spec.Egress).To(HaveLen(3), "agent egress must be model-proxy + egress-proxy + dns")
 
 		// The egress-proxy rule: disjoint selector + port 3128/TCP.
 		egressRule := egressProxyPeerRule(np, "agent-allow")
@@ -248,9 +248,9 @@ var _ = Describe("I42c: NetworkPolicy changes (agent egress + egress-proxy egres
 				}
 			}
 		}
-		// model-proxy + DNS + the in-cluster repo's direct repo-peer rule (3
-		// rules — i42cTestRepo is a .svc repo, S3a, no proxy hop).
-		Expect(np.Spec.Egress).To(HaveLen(3), "agent egress must be model-proxy + dns + repo-peer")
+		// model-proxy + DNS (I284: no repo rule on the agent netpol — the
+		// clone's repo egress lives on <loop>-clone-netpol).
+		Expect(np.Spec.Egress).To(HaveLen(2), "agent egress must be model-proxy + dns")
 	})
 
 	// spec 3: egress proxy netpol created (network allows). Assert PolicyTypes,
@@ -288,23 +288,27 @@ var _ = Describe("I42c: NetworkPolicy changes (agent egress + egress-proxy egres
 		Expect(np.Spec.PolicyTypes).To(ContainElement(networkingv1.PolicyTypeIngress))
 		Expect(np.Spec.PolicyTypes).To(ContainElement(networkingv1.PolicyTypeEgress))
 
-		// Ingress: from this Loop's agent AND the verify/deliver Job pods on
-		// 3128/TCP. F8 (dogfood 2 finding): the verify and deliver Job pods ALSO
-		// traverse the egress proxy (D61/I42d clone-base fetch), but their labels
-		// (coxswain.io/verify-for / coxswain.io/deliver-for) are NOT the agent's
-		// app.kubernetes.io/component=agent label, so the agent-only ingress peer
-		// blocked the verify clone-base fetch (verify stuck in Verifying,
-		// clone-base exit 128). The fix admits all three (agent + verify +
-		// deliver) on 3128/TCP.
+		// Ingress: from this Loop's agent AND the verify/deliver/clone Job
+		// pods on 3128/TCP. F8 (dogfood 2 finding): the verify and deliver
+		// Job pods ALSO traverse the egress proxy (D61/I42d clone-base
+		// fetch), but their labels (coxswain.io/verify-for / coxswain.io/
+		// deliver-for) are NOT the agent's app.kubernetes.io/component=agent
+		// label, so the agent-only ingress peer blocked the verify clone-base
+		// fetch (verify stuck in Verifying, clone-base exit 128). The fix
+		// admits agent + verify + deliver; I284 adds the clone peer (the
+		// first-clone Job's git fetch for an external repo also traverses the
+		// proxy).
 		Expect(np.Spec.Ingress).To(HaveLen(1))
 		ing := np.Spec.Ingress[0]
-		Expect(ing.From).To(HaveLen(3), "ingress must admit agent + verify + deliver pods")
+		Expect(ing.From).To(HaveLen(4), "ingress must admit agent + verify + deliver + clone pods")
 		// The agent peer (component=agent, coxswain.io/loop).
 		agentFound := false
 		// The verify peer (coxswain.io/verify-for).
 		verifyFound := false
 		// The deliver peer (coxswain.io/deliver-for).
 		deliverFound := false
+		// The clone peer (coxswain.io/clone-for).
+		cloneFound := false
 		for _, from := range ing.From {
 			if from.PodSelector == nil {
 				continue
@@ -318,10 +322,14 @@ var _ = Describe("I42c: NetworkPolicy changes (agent egress + egress-proxy egres
 			if from.PodSelector.MatchLabels["coxswain.io/deliver-for"] == "eg-np" {
 				deliverFound = true
 			}
+			if from.PodSelector.MatchLabels["coxswain.io/clone-for"] == "eg-np" {
+				cloneFound = true
+			}
 		}
 		Expect(agentFound).To(BeTrue(), "ingress must admit the agent pod")
 		Expect(verifyFound).To(BeTrue(), "ingress must admit the verify Job pod (F8)")
 		Expect(deliverFound).To(BeTrue(), "ingress must admit the deliver Job pod (F8)")
+		Expect(cloneFound).To(BeTrue(), "ingress must admit the clone Job pod (I284)")
 		found3128 := false
 		for _, p := range ing.Ports {
 			if p.Port.IntValue() == int(i42cEgressProxyPort) && p.Protocol != nil && *p.Protocol == corev1.ProtocolTCP {
@@ -664,6 +672,7 @@ var _ = Describe("I42c: NetworkPolicy changes (agent egress + egress-proxy egres
 		makeSecret("foreign-model", ns)
 		loop := buildLoopI42C("foreign", ns, "foreign-model", []string{i42cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "foreign", ns) // I284: the clone is not the gate under test
 
 		// A FOREIGN agent netpol occupying the name (not owned by the Loop).
 		foreignSpec := networkingv1.NetworkPolicySpec{

@@ -152,13 +152,21 @@ class BoundedStream {
       if (this.tail.length > CMD_HALF) this.tail = this.tail.slice(-CMD_HALF);
       return;
     }
-    this.head += d;
-    if (this.total > CMD_CAP) {
-      this.capped = true;
-      const kept = this.head.slice(0, CMD_CAP); // the first CMD_CAP characters
-      this.head = kept.slice(0, CMD_HALF);
-      this.tail = kept.slice(-CMD_HALF);
+    if (this.head.length + d.length <= CMD_CAP) {
+      this.head += d;
+      return;
     }
+    // First crossing of the cap. The head is the stream's first CMD_HALF
+    // characters and the tail its LAST CMD_HALF, both of everything seen so
+    // far: a single data event can carry the whole stream, and a tail cut
+    // from the first CMD_CAP characters ends mid-stream (`seq 1 3000` would
+    // stop at 1821 instead of 3000). d is the most recent data, so when d
+    // alone reaches CMD_HALF its own tail is the stream's tail — and no
+    // unbounded temporary string is built on the way.
+    this.capped = true;
+    const oldHead = this.head; // ≤ CMD_CAP (the crossing has not fired before)
+    this.head = oldHead.length >= CMD_HALF ? oldHead.slice(0, CMD_HALF) : oldHead + d.slice(0, CMD_HALF - oldHead.length);
+    this.tail = d.length >= CMD_HALF ? d.slice(-CMD_HALF) : (oldHead.slice(-CMD_HALF) + d).slice(-CMD_HALF);
   }
   text(): string {
     if (!this.capped) return this.head;
@@ -215,6 +223,11 @@ const runCommandTool = defineTool({
           r({ code: c, signal: s, stdout: out.text(), stderr: err.text(), timedOut: t });
         };
         const timer = setTimeout(() => { killGroup('SIGTERM'); void sweepGroup(); finish(null, 'SIGTERM', true); }, timeout);
+        // utf8 before reading: without it the 'data' events deliver Buffers,
+        // whose .length is BYTES, not characters — the cap accounting (and
+        // the head/tail cut) would miscount multibyte output.
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
         child.stdout.on('data', (d) => out.push(String(d)));
         child.stderr.on('data', (d) => err.push(String(d)));
         child.on('exit', (c, s) => {

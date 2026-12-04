@@ -66,6 +66,19 @@ const toolResults = (stderr: string) =>
     .filter((e) => e.ev === 'tool');
 const lastMessage = (body: Record<string, unknown>) => (body.messages as unknown[])[(body.messages as unknown[]).length - 1];
 
+// Fail-fast guard for specs where a broken kill/timeout mechanism would hang
+// the CLI forever: without it such a mutation only fails the spec by the
+// test runner's 30 s timeout, with no message saying what hung.
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`FAIL-FAST: ${what} (no CLI return within ${ms} ms)`)), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 test('coding readFile: returns the file contents', async () => {
   const ws = workspace();
   fm.script = [
@@ -307,29 +320,42 @@ test('coding runCommand: a command past timeoutMs is terminated and reported as 
       return reply('timed out');
     },
   ];
-  const r = await cli('Run a slow command.', ws);
+  const r = await within(cli('Run a slow command.', ws), 10_000,
+    'the timed-out command never released the tool call (the kill did not work)');
   assert.equal(r.code, EXIT.ok, r.stderr);
   assert.ok(Date.now() - t0 < 5000, `the 400 ms timeout must not wait for the command: ${Date.now() - t0} ms`);
   assert.equal(r.stdout.trim(), 'timed out');
 });
 
-test('coding runCommand: output past the cap is bounded (head + tail) while the stream is read', async () => {
+test('coding runCommand: output past the cap is bounded while the stream is read, keeping the head and tail content', async () => {
   const ws = workspace();
+  // `seq 1 3000` is 13893 chars: past the 8000 cap, and position-dependent,
+  // so a tail cut from the first 8000 characters (accumulate-then-cut) ends
+  // at 1821 and fails the tail assertion below.
   fm.script = [
-    reply(null, [['runCommand', { command: 'yes a | head -c 200000' }]]),
+    reply(null, [['runCommand', { command: 'seq 1 3000' }]]),
     (body) => {
       const m = JSON.stringify(lastMessage(body));
-      assert.match(m, /\[truncated: 200000 chars total\]/);
+      assert.match(m, /\[truncated: 13893 chars total\]/);
+      // The head is the stream's START ...
+      assert.match(m, /--- stdout ---\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n/);
+      // ... and the tail is the stream's END (a first-8000-char tail stops
+      // at 1821 and cannot contain 3000). The double newline is the stream's
+      // own final newline + the format's separator.
+      assert.match(m, /2998\\n2999\\n3000\\n\\n--- stderr ---/);
+      // Bounded: the tool result carries the 8000 kept chars + marker, not
+      // the full 13893.
+      const content = (lastMessage(body) as { content: string }).content;
+      assert.ok(content.length < 9_000, `the tool result must stay bounded: ${content.length} chars`);
       return reply('big output');
     },
   ];
-  const r = await cli('Run a chatty command.', ws);
+  const r = await within(cli('Run a chatty command.', ws), 10_000,
+    'the capped command never returned its tool result (the stream handling hung)');
   assert.equal(r.code, EXIT.ok, r.stderr);
   const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 1);
   assert.equal(ev[0].status, 'success');
-  // The tool result must stay small: 4000 head + 4000 tail + marker, not the
-  // 200000 chars (an unbounded read dies on RangeError / OOM before the cap).
-  assert.ok(r.stderr.length < 30_000, `the CLI stderr (carrying the tool result) must stay small: ${r.stderr.length}`);
 });
 
 test('coding runCommand: a backgrounded child does not outlive the command', async () => {
@@ -339,7 +365,8 @@ test('coding runCommand: a backgrounded child does not outlive the command', asy
     reply(null, [['runCommand', { command: `sh -c 'sleep 300 & echo $! > ${marker}'` }]]),
     reply('backgrounded'),
   ];
-  const r = await cli('Background a sleep.', ws);
+  const r = await within(cli('Background a sleep.', ws), 10_000,
+    'the backgrounded child held the CLI open (the group sweep did not work)');
   assert.equal(r.code, EXIT.ok, r.stderr);
   const pid = Number(readFileSync(marker, 'utf8').trim());
   // The sweep kills the group, but whether the corpse is reaped depends on

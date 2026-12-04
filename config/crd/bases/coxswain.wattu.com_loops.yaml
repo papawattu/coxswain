@@ -1385,6 +1385,38 @@ spec:
                 - Paused
                 - CleaningUp
                 type: string
+              phaseBlock:
+                description: |-
+                  phaseBlock is the operator's bounded blocked-claim count for the
+                  current phase+iteration episode (I47 follow-up, PR #570). The
+                  blocked-claim hold (the runner's last claim is status=blocked and the
+                  advance waits for the next agent run's claim) is indefinite by
+                  design — the remedy is agent or human action on the workspace — so a
+                  pathological episode (the I47 commit-cap deadlock: every run leaves a
+                  too-big untracked file and the commit keeps refusing) would otherwise
+                  hold the Loop forever with no visible reason. The count makes the
+                  hold visible and bounded: attempts below the bound are held (with the
+                  PhaseBlocked condition); at the bound the Loop fails terminally with
+                  the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
+                  when the episode resolves (a success claim) or the Loop fails.
+                properties:
+                  attempts:
+                    description: attempts is the number of blocked claims counted
+                      for this episode.
+                    format: int32
+                    type: integer
+                  episode:
+                    description: |-
+                      episode is "<status.iteration>/<claim.observedPhase>" — the identity
+                      of the blocked-claim episode the attempts count belongs to.
+                    type: string
+                  lastCountedAt:
+                    description: |-
+                      lastCountedAt is when the most recently counted blocked claim was
+                      observed (the operator's clock).
+                    format: date-time
+                    type: string
+                type: object
               planAttempt:
                 default: 0
                 description: |-

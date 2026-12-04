@@ -24,14 +24,16 @@ const lab_qwen = defineModel({ name: 'lab_qwen', provider: openaiChat, model: 'q
 // exists, its target does not) makes realpath fail with ENOENT while the
 // path itself exists: it is lstat'ed and refused, because treating it as a
 // not-yet-existing tail would let a write follow the link to the outside
-// target. The check and the open are not atomic (a path could be swapped
+// target — and the target's location is not resolved: a dangling link whose
+// missing target would sit inside the workspace is refused just the same
+// (conservative; the target does not exist, so there is nothing to verify).
+// The check and the open are not atomic (a path could be swapped
 // between realpath and the open — TOCTOU); a full close would open with
 // O_NOFOLLOW and re-stat the fd, and the fence accepts the residual window
 // because swapping a path needs a second process, and the only processes
 // this container runs are these tools and runCommand children (fenced by
 // the sandbox's exec allowlist and killed with their group on exit).
-// runCommand is fenced by the
-// sandbox's exec allowlist instead. (The /workspace-creds git-credential
+// (The /workspace-creds git-credential
 // mount is not on the agent container at all: it is mounted only on the
 // first-clone init container, internal/controller/loop_controller.go, so it
 // is not agent-reachable through the tools regardless of this fence.)

@@ -415,13 +415,19 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		Expect(k8sClient.Update(ctx, l)).To(Succeed())
 		cgReconcile(r, ns, name) // drift: old Job deleted (background propagation); its pod lingers
 
-		By("the new Job is HELD while the old pod lingers (two clone pods would run the I73 wipe + clone on the same RWO workspace PVC)")
+		By("the drift deleted the old Job (the new Job's creation is deferred to a later pass)")
 		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
+			To(MatchError(ContainSubstring("not found")),
+				"the drifted old clone Job is deleted; the new Job is not created in the same pass")
+
+		By("the P2 hold: a further reconcile, while the old pod still lingers, must NOT create the new Job (two pods would run the I73 wipe + clone on the same RWO workspace PVC)")
+		cgReconcile(r, ns, name) // Job NotFound, old pod lingers -> the P2 hold fires
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
 			To(MatchError(ContainSubstring("not found")),
 				"the new clone Job must not be created while the old Job's pod still holds the RWO workspace PVC")
 
-		By("the old pod is GC'd: the new Job is created for the new URL")
+		By("the old pod is GC'd: the P2 hold releases and the new Job is created for the new URL")
 		oldPod := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-old"}, oldPod)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, oldPod)).To(Succeed())

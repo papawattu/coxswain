@@ -157,9 +157,12 @@ func writeOrRemove(dir, name, value string) error {
 //     absent — the P5a spec "unchanged when absent (a fresh repo)");
 //   - the copy is ADDITIVE: a file in dest that is not in src is left alone
 //     (memory is written only by P5b's writer Job);
-//   - attributes are preserved (cp -a: modes, mtimes, symlinks as
-//     symlinks) so a re-copy does not churn mtime (the agent's file watchers
-//     and the P5b dedup-by-content are unaffected).
+//   - on conflict an existing dest file is unlinked and replaced (cp -a's
+//     replace-on-conflict), so a read-only dest file or a symlink to a file is
+//     replaced rather than wedging the copy (M4/M7);
+//   - a re-copy preserves the source's mtime (Chtimes) so the agent's file
+//     watchers and the P5b dedup-by-content are not churned; symlinks are
+//     copied as symlinks.
 func ApplyMemoryCopyIn(src, dest string) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
@@ -183,8 +186,9 @@ func ApplyMemoryCopyIn(src, dest string) error {
 }
 
 // copyEntry copies one top-level entry (file, directory tree, or symlink)
-// from -> to with cp -a semantics (attributes preserved, symlinks not
-// followed, existing dest files overwritten in place).
+// from -> to with cp -a semantics (symlinks not followed; on conflict a
+// pre-existing dest file is unlinked and replaced, so a read-only or symlinked
+// dest is handled, M4/M7).
 func copyEntry(from, to string) error {
 	info, err := os.Lstat(from)
 	if err != nil {
@@ -205,11 +209,16 @@ func copyEntry(from, to string) error {
 		return copyTree(from, to, info)
 	}
 	// Regular file (the memory PVC holds only regular files, but be exact):
-	// copy content, then preserve mode + mtime.
+	// copy content, then preserve mode + mtime. Replace-on-conflict (cp -a):
+	// unlink a pre-existing dest file first, because os.WriteFile cannot
+	// O_TRUNC a read-only existing file (an agent that chmod 0444'd a memory
+	// file would otherwise wedge the copy, M4); the same unlink turns a dest
+	// symlink-to-file into a real file (M7).
 	data, err := os.ReadFile(from)
 	if err != nil {
 		return err
 	}
+	_ = os.Remove(to) // best-effort: a fresh create ignores the ENOENT
 	if err := os.WriteFile(to, data, info.Mode().Perm()); err != nil {
 		return err
 	}

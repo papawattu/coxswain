@@ -260,3 +260,52 @@ func TestApplyMemoryCopyInMissingSrcErrors(t *testing.T) {
 		t.Fatal("missing src must error")
 	}
 }
+
+// TestApplyMemoryCopyInReplacesConflictingDest covers the cp -a
+// replace-on-conflict behaviour (M4/M7): a pre-existing dest that is read-only
+// (M4) or a symlink to a file (M7) must be replaced, not wedge the copy or be
+// written through.
+func TestApplyMemoryCopyInReplacesConflictingDest(t *testing.T) {
+	src := t.TempDir()
+	plant(t, filepath.Join(src, "l.md"), "new content")
+	plant(t, filepath.Join(src, "sym.md"), "sym content")
+
+	dest := filepath.Join(t.TempDir(), ".coxswain", "memory")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// M4: a pre-existing read-only dest file.
+	if err := os.WriteFile(filepath.Join(dest, "l.md"), []byte("old content"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// M7: a dest entry that is a symlink to a file (in the same dir).
+	if err := os.WriteFile(filepath.Join(dest, "target.md"), []byte("through-target"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dest, "target.md"), filepath.Join(dest, "sym.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+		t.Fatalf("ApplyMemoryCopyIn: %v (a read-only or symlinked dest must not wedge the copy)", err)
+	}
+	// M4: the read-only file was replaced with the source content.
+	if got := readFile(t, filepath.Join(dest, "l.md")); got != "new content" {
+		t.Errorf("read-only dest not replaced: %q", got)
+	}
+	// M7: the symlinked dest is now a real file (not a symlink) with the source
+	// content, and its target was NOT written through.
+	fi, err := os.Lstat(filepath.Join(dest, "sym.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		t.Error("symlinked dest was written through, not replaced with a real file")
+	}
+	if got := readFile(t, filepath.Join(dest, "sym.md")); got != "sym content" {
+		t.Errorf("symlinked dest content = %q", got)
+	}
+	if got := readFile(t, filepath.Join(dest, "target.md")); got != "through-target" {
+		t.Errorf("symlink target was written through: %q", got)
+	}
+}

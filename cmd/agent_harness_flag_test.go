@@ -62,10 +62,10 @@ func TestAgentHarnessFlag(t *testing.T) {
 		"x=img,gpu=1",                 // unknown option
 		"x=img,memory=1Gi,memory=2Gi", // given twice
 		"a234567890123456789012345678901234567890x=img", // 41 characters
-		"y=img,shell=sh",               // "none" is the only accepted shell= value
-		"y=img,shell=",                 // empty shell= value
-		"y=img,shell=none,shell=none",  // given twice
-		"y=img,shell",                  // no value at all
+		"y=img,shell=sh",              // "none" is the only accepted shell= value
+		"y=img,shell=",                // empty shell= value
+		"y=img,shell=none,shell=none", // given twice
+		"y=img,shell",                 // no value at all
 	} {
 		if err := f.Set(bad); err == nil {
 			t.Errorf("Set(%q) = nil; want an error", bad)

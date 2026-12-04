@@ -86,11 +86,11 @@ var _ = Describe("D154 (b): a harness attested shell-free is exempted from D46's
 	BeforeEach(func() {
 		ctx = context.Background()
 		r = &LoopReconciler{
-			CNIProber: testCNIProber(),
-			Client:    k8sClient,
-			Scheme:    k8sClient.Scheme(),
-			Enforcer: &engine.KubeArmorEnforcer{Client: k8sClient, ProxyFQDN: ProxyServiceFQDN, EgressProxyFQDN: EgressProxyServiceFQDN, ToolProxyFQDN: ToolProxyServiceFQDN},
-			RunnerImage:  runnerImage,
+			CNIProber:   testCNIProber(),
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			Enforcer:    &engine.KubeArmorEnforcer{Client: k8sClient, ProxyFQDN: ProxyServiceFQDN, EgressProxyFQDN: EgressProxyServiceFQDN, ToolProxyFQDN: ToolProxyServiceFQDN},
+			RunnerImage: runnerImage,
 			// Two harnesses on one reconciler: standard-agent is attested
 			// shell-free (shell=none); shell-agent is listed but NOT attested.
 			AgentHarnesses: map[string]string{

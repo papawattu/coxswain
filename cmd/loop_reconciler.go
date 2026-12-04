@@ -110,20 +110,20 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		// D76/D102: the Secret opt-in gate (--secret-opt-in, fail-closed by
 		// default). The cmd test asserts the default-flag mapping so a
 		// missed wiring fails a test, not a production install.
-		SecretOptInRequired: o.SecretOptInRequired,
-		MemoryWriterImage:   o.MemoryWriterImage,
-		CNIProber:           cniProber,
-		CNIRegateSource:     cniRegateSource,
-		Audit:               audit,
-		ClusterDomain:       o.ClusterDomain,
-		WorkspaceGitImage:   o.WorkspaceGitImage,
-		RunnerImage:         o.RunnerImage,
-		AgentHarnesses:      o.AgentHarnesses,
-		AgentHarnessLimits:  o.AgentHarnessLimits,
+		SecretOptInRequired:   o.SecretOptInRequired,
+		MemoryWriterImage:     o.MemoryWriterImage,
+		CNIProber:             cniProber,
+		CNIRegateSource:       cniRegateSource,
+		Audit:                 audit,
+		ClusterDomain:         o.ClusterDomain,
+		WorkspaceGitImage:     o.WorkspaceGitImage,
+		RunnerImage:           o.RunnerImage,
+		AgentHarnesses:        o.AgentHarnesses,
+		AgentHarnessLimits:    o.AgentHarnessLimits,
 		AgentHarnessShellFree: o.AgentHarnessShellFree,
-		VerifyImage:         o.VerifyImage,
-		ToolProxyImage:      o.ToolProxyImage,
-		EgressProxyImage:    o.EgressProxyImage,
+		VerifyImage:           o.VerifyImage,
+		ToolProxyImage:        o.ToolProxyImage,
+		EgressProxyImage:      o.EgressProxyImage,
 		// P2b (ADR-0009): the metering model proxy image (default empty ->
 		// the reconciler's coxswain-proxy:metering) and the operator's
 		// namespace (the proxy pod's usage-port ingress source).

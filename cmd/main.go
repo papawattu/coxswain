@@ -332,6 +332,19 @@ func main() {
 		setupLog.Error(err, "Invalid leader-election timings")
 		os.Exit(1)
 	}
+	// D154 (a) review P2-1 (round-2 note 3): an empty --memory-writer-image is
+	// fatal, and this check runs before the cluster is reachable (post
+	// flag.Parse, before NewManager) so a missing flag fails without a cluster.
+	// The sandbox's phase-init and memory-copy-in init containers (every
+	// sandbox) plus the memory-writer/verify/judge Jobs need the operator image;
+	// without it every sandbox wedges at init with no Event or condition (R26
+	// I90).
+	if err := validateNewLoopReconcilerOptions(newLoopReconcilerOptions{
+		MemoryWriterImage: memoryWriterImage,
+	}); err != nil {
+		setupLog.Error(err, "Invalid --memory-writer-image")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -544,16 +557,6 @@ func main() {
 		// no placement, today's behaviour).
 		LoopNodeSelector: loopNodeSelectorMap,
 		LoopTolerations:  loopTolerationsList,
-	}
-	// D154 (a) review P2-1: an empty --memory-writer-image is fatal. The
-	// sandbox's phase-init and memory-copy-in init containers (every sandbox)
-	// plus the memory-writer/verify/judge Jobs need the operator image; without
-	// it every sandbox wedges at init with no Event or condition. Validate the
-	// full options struct before building the reconciler and fail at startup
-	// (R26 I90).
-	if err := validateNewLoopReconcilerOptions(config); err != nil {
-		setupLog.Error(err, "Invalid operator configuration")
-		os.Exit(1)
 	}
 	loopReconciler := newLoopReconciler(mgr.GetClient(), mgr.GetScheme(),
 		// GetEventRecorderFor is deprecated in controller-runtime v0.25 in

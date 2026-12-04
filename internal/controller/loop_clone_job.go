@@ -63,7 +63,9 @@ const cloneJobActiveDeadlineSeconds = int64(600)
 // cloneJobBackoffLimit is the clone Job's retry bound: a transient failure
 // (a network blip on the first fetch) retries; a persistent one (bad
 // credential, missing repo) exhausts it and the failure is surfaced
-// (WorkspaceCloneFailed) — the operator deletes the Job to re-run the clone.
+// (WorkspaceCloneFailed + the Warning Event that names the remedy) — the
+// USER deletes the clone Job to re-run the clone; the operator keeps the
+// failed Job in place (evidence) and never deletes it.
 const cloneJobBackoffLimit = int32(3)
 
 // cloneJobName / cloneNetpolName are the per-Loop names (derivedName keeps
@@ -159,14 +161,16 @@ func (r *LoopReconciler) buildCloneJob(loop *csxv1alpha1.Loop) *batchv1.Job {
 					AutomountServiceAccountToken: &noToken,
 					Volumes:                      volumes,
 					Containers:                   []corev1.Container{c},
-					// P2-a (R65 review): fsGroup so the FRESH per-Loop workspace
-					// PVC (root-owned, 0755) is writable by the clone container,
-					// which runs as 65532 (the container-level hardening —
-					// RunAsNonRoot, RunAsUser/Group 65532, seccomp RuntimeDefault
-					// — is the container's own, from buildWorkspaceInitContainer;
-					// the sandbox pod sets the same pod-level FSGroup). Without
-					// it, `git init` on the fresh PVC fails (operation not
-					// permitted) and the clone retries to exhaustion.
+					// P2-a (R65 review): the clone container runs as 65532 (the
+					// container-level hardening — RunAsNonRoot, RunAsUser/Group
+					// 65532, seccomp RuntimeDefault — is the container's own, from
+					// buildWorkspaceInitContainer), but the FRESH per-Loop workspace
+					// PVC is root-owned. Without a pod-level fsGroup the container
+					// would have no group ownership of the fresh PVC, so the clone's
+					// writes (git init, writing .git) could fail with a permission
+					// error and exhaust the backoffLimit. The pod-level FSGroup gives
+					// 65532 group ownership + group-write on the fresh PVC. The
+					// sandbox pod sets the same pod-level FSGroup.
 					SecurityContext: &corev1.PodSecurityContext{FSGroup: &nonRootFSGroup},
 				},
 			},
@@ -197,6 +201,38 @@ func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.L
 	err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: loop.Namespace}, existing)
 	switch {
 	case apierrors.IsNotFound(err):
+		// Hold creation while a clone pod still exists. A lingering pod of a
+		// previous (drifted) clone Job holds the RWO workspace PVC: creating
+		// the new Job now would run the I73 wipe + clone from two pods on the
+		// same PVC at once. The hold releases once no clone pod remains (the
+		// pod's GC after the old Job's deletion), and an unreadable list
+		// fails closed (requeue) — same shape as cloneGateSuspended.
+		pods, perr := r.listClonePods(ctx, loop)
+		if perr != nil {
+			return fmt.Errorf("list clone pods before creating clone Job %s: %w", jobName, perr)
+		}
+		for i := range pods {
+			if pods[i].DeletionTimestamp == nil {
+				logf.FromContext(ctx).Info("Holding clone Job creation: a clone pod still exists (it holds the RWO workspace PVC)", "job", jobName, "loop", loop.Name, "pod", pods[i].Name)
+				return nil
+			}
+		}
+		// An external repo's clone dials the repo THROUGH the egress proxy and
+		// the clone script does not retry a refused connect: a slow proxy
+		// start (image pull) would otherwise exhaust the backoffLimit and
+		// surface a spurious WorkspaceCloneFailed. Hold creation until the
+		// proxy pod is owned+Ready. A fork whose restore is completed for the
+		// source's target takes the marker path (no dial) and does not wait
+		// (F70). An in-cluster repo goes through no proxy (the direct repo
+		// peer rule) and does not wait.
+		if r.workspaceInitNeedsProxy(loop) && !restoreCompletedForSpec(loop) {
+			egPod := &corev1.Pod{}
+			if gerr := r.Get(ctx, types.NamespacedName{Name: egressProxyPodName(loop.Name), Namespace: loop.Namespace}, egPod);
+				gerr != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
+				logf.FromContext(ctx).Info("Holding clone Job creation: the egress proxy is not Ready", "job", jobName, "loop", loop.Name)
+				return nil
+			}
+		}
 		job := r.buildCloneJob(loop)
 		if err := controllerutil.SetControllerReference(loop, job, r.Scheme); err != nil {
 			return fmt.Errorf("set owner ref on clone Job %s: %w", jobName, err)
@@ -291,10 +327,15 @@ func (r *LoopReconciler) surfaceCloneFailed(loop *csxv1alpha1.Loop, msg string) 
 
 // cleanupCloneJob runs when a first clone is no longer needed: delete the
 // clone pod (releases the RWO workspace PVC for the sandbox) and the clone
-// netpol. A foreign netpol of the same name is left alone (I42c); a foreign
-// pod (not owned by the Loop) is left alone. The Job object is kept (evidence;
-// GC'd with the Loop via the owner ref). A stale WorkspaceCloneFailed is
-// cleared (the failure no longer applies: baseCommit pinned or repo removed).
+// netpol. The netpol is owner-filtered (a foreign netpol of the same name is
+// left alone, I42c); the pod is NOT — any live clone-for-labelled pod is
+// deleted, foreign or not. The clone gate (clonePodStillPresent) holds the
+// sandbox while ANY live labelled pod exists, so deleting a foreign labelled
+// pod is what makes that hold resolve (leaving it would hold the Loop
+// forever); an unreadable pod list fails closed (no delete, requeue). The Job
+// object is kept (evidence; GC'd with the Loop via the owner ref). A stale
+// WorkspaceCloneFailed is cleared (the failure no longer applies: baseCommit
+// pinned or repo removed).
 func (r *LoopReconciler) cleanupCloneJob(ctx context.Context, loop *csxv1alpha1.Loop) error {
 	pods, listErr := r.listClonePods(ctx, loop)
 	if listErr != nil {

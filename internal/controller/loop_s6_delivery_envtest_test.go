@@ -1201,6 +1201,15 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).NotTo(HaveOccurred())
 
+		By("bringing the egress proxy Ready (N1: the clone Job is held until the proxy is owned+Ready, since the clone's git fetch dials the repo through the proxy and does not retry a refused connect)")
+		eg := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, eg)).To(Succeed(),
+			"the egress proxy pod must be created for the external-repo init clone")
+		eg.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		Expect(k8sClient.Status().Update(ctx, eg)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+
 		By("giving the CLONE netpol the egress proxy egress rule (no expressible repo rule for the external host)")
 		np := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cloneNetpolName(name), Namespace: ns}, np)).To(Succeed())

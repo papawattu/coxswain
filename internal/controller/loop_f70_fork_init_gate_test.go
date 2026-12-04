@@ -72,6 +72,24 @@ func f70Suspended(t *testing.T, loop *coxv1alpha1.Loop, objs ...client.Object) b
 	return r.sandboxSuspendedByGate(ctx, loop)
 }
 
+// f70EgressGate calls the egress-gate PREDICATE directly (not the full
+// sandboxSuspendedByGate). In the empty-baseCommit shape the I284 clone gate
+// holds the sandbox fail-closed anyway, so the F70 clause can only be
+// exercised on the predicate itself — which is also what feeds the
+// PolicyTranslationLossy report (egressProxyCarriesPorts).
+func f70EgressGate(t *testing.T, loop *coxv1alpha1.Loop, objs ...client.Object) bool {
+	t.Helper()
+	ctx := context.Background()
+	scheme := f55Scheme(t)
+	all := append([]client.Object{loop.DeepCopy()}, objs...)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(all...).Build()
+	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
+	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
+		t.Fatalf("ensureNetPoliciesIfConfigured: %v", err)
+	}
+	return r.egressProxyGateApplies(ctx, loop)
+}
+
 // f70ReadyEgressProxy is a Ready, Loop-owned egress proxy pod.
 func f70ReadyEgressProxy(t *testing.T, loop *coxv1alpha1.Loop) *corev1.Pod {
 	t.Helper()
@@ -102,27 +120,73 @@ func f70SucceededCloneJob(t *testing.T, loop *coxv1alpha1.Loop) *batchv1.Job {
 	return job
 }
 
-// The item: a fork whose restore completed for the CURRENT spec target is not
-// held for a workspace-init clone that will never run. Without the fix the
-// gate holds it (no egress proxy pod exists in this install).
-func TestF70CompletedForkIsNotHeldForACloneItWillNotRun(t *testing.T) {
+// The item: the F70 clause is what excludes a COMPLETED FORK from the
+// egress-proxy wait — exercised where it can be the DECIDING term, an
+// external repo with the first clone still pending (baseCommit empty, so the
+// workspace-init term is live). In that shape the sandbox-level hold is the
+// I284 clone gate's fail-closed on the empty baseCommit, so the clause is
+// asserted on the gate predicate (which also feeds the PolicyTranslationLossy
+// report). The term is the F35 target-keyed marker: a completed restore for
+// the current target excludes the wait, while a fresh Loop and a restore for
+// a different target do not. (R65 round 2, N2: the earlier version pinned
+// baseCommit, which alone drops the init-clone term and left the clause dead
+// in the shape — the mutation that neuters the clause passed it.)
+func TestF70CompletedForkEgressGateExcludedByCompletedRestore(t *testing.T) {
 	loop := f70ForkLoop("f70-fork")
 	f70MarkForkRestored(loop)
+	// baseCommit empty: the workspace-init term is live (the clone is pending).
 	if !r70WorkspaceInitNeedsProxy(t, loop) {
-		t.Fatal("precondition: the init clone of an external repo would go through the egress proxy")
+		t.Fatal("precondition: the init clone of an external repo would go through the egress proxy (term live)")
+	}
+	if f70EgressGate(t, loop) {
+		t.Fatal("a completed fork (restore completed for the current target) must not wait for the egress proxy: the clone will not run (it exits on the init marker before cloning)")
+	}
+	// Control: the SAME shape without a completed restore IS gated (the clone
+	// really does traverse the proxy for a fresh Loop).
+	fresh := f70ForkLoop("f70-fresh")
+	fresh.Spec.ForkOf = nil
+	if !f70EgressGate(t, fresh) {
+		t.Fatal("a fresh external-repo Loop with the clone pending must wait for the egress proxy")
+	}
+	// Control: a completed restore for a DIFFERENT target does not exclude.
+	pending := f70ForkLoop("f70-fork-pending")
+	f70MarkForkRestored(pending)
+	pending.Spec.ForkOf = &coxv1alpha1.ForkOf{Loop: "src", Iteration: 1}
+	if !f70EgressGate(t, pending) {
+		t.Fatal("a fork whose restore did not complete for its current target must still wait for the egress proxy")
+	}
+}
+
+// Steady state (the original F70 property, kept): a completed fork whose first
+// clone is DONE and PINNED (Succeeded clone Job, pod cleaned up, baseCommit
+// recorded) is not held for a proxy the clone never used. This shape pins
+// baseCommit, so it exercises the clone gate + egress gate both being open —
+// not the F70 clause itself (that is TestF70CompletedForkEgressGateExcludedBy
+// CompletedRestore above).
+func TestF70CompletedForkSteadyStateIsNotHeld(t *testing.T) {
+	loop := f70ForkLoop("f70-fork")
+	f70MarkForkRestored(loop)
+	if !r70WorkspaceInitNeedsProxyBeforePin(t, loop) {
+		t.Fatal("precondition: before the pin, the init clone of an external repo would go through the egress proxy")
 	}
 	// I284 (part 1): the clone Job took the source-marker path (no wipe, no
 	// repo dial — the restored workspace carries .coxswain/base-commit) and
 	// Succeeded WITHOUT the egress proxy being Ready; its pod is cleaned up
-	// and the read-back pinned the marker SHA (the operator pins before the
-	// cleanup deletes the pod). The fork must not be held for a proxy the
-	// clone never used: the egress gate is excluded by the completed restore
-	// (F35 marker), and the clone gate is open (baseCommit pinned, no live
-	// pod).
+	// and the read-back pinned the marker SHA. The fork must not be held for a
+	// proxy the clone never used.
 	loop.Status.BaseCommit = s3BaseCommitSHA
 	if f70Suspended(t, loop, f70SucceededCloneJob(t, loop)) {
 		t.Fatal("a completed fork must not be held Suspended for an egress proxy the clone does not use (it exits on the init marker before cloning)")
 	}
+}
+
+// r70WorkspaceInitNeedsProxyBeforePin checks the precondition on a copy with
+// baseCommit still empty (before the steady-state pin).
+func r70WorkspaceInitNeedsProxyBeforePin(t *testing.T, loop *coxv1alpha1.Loop) bool {
+	t.Helper()
+	c := loop.DeepCopy()
+	c.Status.BaseCommit = ""
+	return r70WorkspaceInitNeedsProxy(t, c)
 }
 
 // Control: the SAME shape without a completed restore IS held until the proxy

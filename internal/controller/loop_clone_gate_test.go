@@ -393,7 +393,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
 	})
 
-	It("does not read a pod of the DELETED (old) clone Job as the new baseCommit after a repo change (P1-b)", func() {
+	It("does not read a pod of the DELETED (old) clone Job as the new baseCommit after a repo change (P1-b), and holds the new Job while the old pod lingers (P2)", func() {
 		ns := cgNS()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -409,33 +409,161 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		By("the old Job's pod is still running the clone of the OLD URL")
 		cgClonePodStandin(ns, name, name+"-clone-old", true, "")
 
-		By("the user edits spec.workspace.repo while baseCommit is still empty: the drift deletes the old Job (its pod lingers until GC) and a new Job clones the new URL")
+		By("the user edits spec.workspace.repo while baseCommit is still empty: the drift deletes the old Job (its pod lingers until GC)")
 		l := cgGetLoop(ns, name)
 		l.Spec.Workspace.Repo = "http://gitlab.tools.svc:3000/tools/proj.git"
 		Expect(k8sClient.Update(ctx, l)).To(Succeed())
 		cgReconcile(r, ns, name) // drift: old Job deleted (background propagation); its pod lingers
-		cgReconcile(r, ns, name) // new Job created
+
+		By("the new Job is HELD while the old pod lingers (two clone pods would run the I73 wipe + clone on the same RWO workspace PVC)")
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
+			To(MatchError(ContainSubstring("not found")),
+				"the new clone Job must not be created while the old Job's pod still holds the RWO workspace PVC")
+
+		By("the old pod is GC'd: the new Job is created for the new URL")
+		oldPod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-old"}, oldPod)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, oldPod)).To(Succeed())
+		cgReconcile(r, ns, name) // the P2 hold releases; the new Job is created
 		newJob := cgCloneJob(ns, name)
 		Expect(newJob.UID).NotTo(Equal(oldJob.UID), "a new clone Job was created for the new URL")
 
-		By("the OLD pod (old URL) finishes and writes its SHA - it must not be pinned")
-		pod := &corev1.Pod{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-old"}, pod)).To(Succeed())
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "clone", State: corev1.ContainerState{
+		By("a lingering pod owned by the DELETED old Job finishes with the OLD URL's SHA - it must not be pinned (the read-back reads only the current Job's pods)")
+		ctrl := true
+		lingering := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-clone-old2", Namespace: ns,
+				Labels:          map[string]string{cloneForLabel: name},
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: oldJob.Name, UID: oldJob.UID, Controller: &ctrl}}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "clone", Image: s3StandinImage}}},
+		}
+		Expect(k8sClient.Create(ctx, lingering)).To(Succeed())
+		lingering.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "clone", State: corev1.ContainerState{
 			Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: shaOld}}}}
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
-		cgReconcile(r, ns, name)
-		Expect(cgGetLoop(ns, name).Status.BaseCommit).To(BeEmpty(),
-			"the old URL's clone SHA must not be pinned as the new repo's baseCommit (the pod is controlled by the deleted old Job, not the current one)")
+		Expect(k8sClient.Status().Update(ctx, lingering)).To(Succeed())
 
-		By("the NEW Job's pod completes - its SHA is pinned")
+		By("the NEW Job's pod completes - only its SHA is pinned (the lingering old-Job pod is skipped)")
 		cgClonePodStandin(ns, name, name+"-clone-new", false, shaNew)
 		newJob = cgCloneJob(ns, name)
 		newJob.Status.Succeeded = 1
 		Expect(k8sClient.Status().Update(ctx, newJob)).To(Succeed())
 		cgReconcile(r, ns, name)
 		Expect(cgGetLoop(ns, name).Status.BaseCommit).To(Equal(shaNew),
-			"the current Job's pod is read (only its SHA may be pinned)")
+			"only the current Job's pod's SHA may be pinned; the lingering old-Job pod is skipped")
+	})
+
+	It("does not pin a finished old-Job pod's SHA while the new Job is absent (the drift window: Job NotFound, P1-b / RV-C)", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		r := cgReconciler()
+		name := "cgate10"
+		const shaOld = "2222222222222222222222222222222222222222"
+		const shaNew = "1111111111111111111111111111111111111111"
+		Expect(k8sClient.Create(ctx, cgLoop(name, ns))).To(Succeed())
+		cgReconcile(r, ns, name)
+
+		By("the old Job's pod finishes the OLD URL's clone (exit 0 + SHA) just before the user edits the repo")
+		cgClonePodStandin(ns, name, name+"-clone-old", false, shaOld)
+
+		By("the user edits spec.workspace.repo: the drift deletes the old Job, and the read-back runs in the same pass with the new Job still absent (the Job NotFound window)")
+		l := cgGetLoop(ns, name)
+		l.Spec.Workspace.Repo = "http://gitlab.tools.svc:3000/tools/proj.git"
+		Expect(k8sClient.Update(ctx, l)).To(Succeed())
+		cgReconcile(r, ns, name) // drift: old Job deleted (P2 hold: the old pod lingers, so the new Job is not created); read-back sees the Job NotFound + the old pod
+
+		By("the old pod's SHA must NOT be pinned (the Job is absent, so no pod's ownership can be verified - the read-back falls through to the requeue return)")
+		Expect(cgGetLoop(ns, name).Status.BaseCommit).To(BeEmpty(),
+			"with the clone Job absent (the drift window), no pod may be read - the old URL's SHA must not be pinned")
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
+			To(MatchError(ContainSubstring("not found")), "the P2 hold keeps the new Job absent while the old pod lingers")
+
+		By("the old pod is GC'd and the new Job runs: the NEW URL's SHA is pinned (not the old one)")
+		oldPod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-old"}, oldPod)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, oldPod)).To(Succeed())
+		cgReconcile(r, ns, name) // new Job created
+		cgClonePodStandin(ns, name, name+"-clone-new", false, shaNew)
+		nj := cgCloneJob(ns, name)
+		nj.Status.Succeeded = 1
+		Expect(k8sClient.Status().Update(ctx, nj)).To(Succeed())
+		cgReconcile(r, ns, name)
+		Expect(cgGetLoop(ns, name).Status.BaseCommit).To(Equal(shaNew),
+			"only the new URL's clone SHA may be pinned")
+	})
+
+	It("stamps the clone pod with the pod-level fsGroup 65532 (P2-a)", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		r := cgReconciler()
+		name := "cgate11"
+		Expect(k8sClient.Create(ctx, cgLoop(name, ns))).To(Succeed())
+		cgReconcile(r, ns, name)
+
+		job := cgCloneJob(ns, name)
+		sc := job.Spec.Template.Spec.SecurityContext
+		Expect(sc).NotTo(BeNil(), "the clone pod must set a pod-level SecurityContext (the FRESH root-owned workspace PVC needs a fsGroup for the 65532 clone container)")
+		Expect(sc.FSGroup).NotTo(BeNil(), "the clone pod must set a pod-level FSGroup (a fresh PVC is root-owned; without it the 65532 clone container's writes could fail)")
+		Expect(*sc.FSGroup).To(Equal(int64(65532)), "the clone pod's fsGroup must match the clone container's uid (65532)")
+	})
+
+	It("holds the external-repo clone Job until the egress proxy is Ready, and creates it without the proxy for a completed-restore fork (N1, F70 exemption)", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		r := cgReconciler()
+		name := "cgate12"
+		// An EXTERNAL repo: the first clone dials the repo THROUGH the egress
+		// proxy (workspaceInitNeedsProxy), so the Job must wait for the proxy.
+		l := cgLoop(name, ns)
+		l.Spec.Workspace.Repo = "https://github.com/example/repo.git"
+		Expect(k8sClient.Create(ctx, l)).To(Succeed())
+		cgReconcile(r, ns, name) // the egress proxy pod is created (not Ready); the clone Job is HELD
+
+		By("the egress proxy pod exists but is not Ready: the clone Job is held (the clone script does not retry a refused connect)")
+		egPod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: egressProxyPodName(name)}, egPod)).To(Succeed(),
+			"the egress proxy pod must be created for the external-repo init clone")
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone"}, job)).
+			To(MatchError(ContainSubstring("not found")),
+				"the clone Job must not be created until the egress proxy pod is owned+Ready")
+
+		By("the egress proxy pod becomes Ready: the clone Job is created")
+		egPod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		Expect(k8sClient.Status().Update(ctx, egPod)).To(Succeed())
+		cgReconcile(r, ns, name)
+		cgCloneJob(ns, name) // now present
+	})
+
+	It("creates the clone Job WITHOUT waiting for the egress proxy for a completed-restore fork (N1, the F70 marker-path exemption)", func() {
+		ns := cgNS()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		r := cgReconciler()
+		name := "cgate13"
+		// A fork (external repo) whose restore is completed for the current target:
+		// its clone takes the marker path (no repo dial), so it must not wait for
+		// the egress proxy (F70).
+		l := cgLoop(name, ns)
+		l.Spec.Workspace.Repo = "https://github.com/example/repo.git"
+		l.Spec.ForkOf = &coxv1alpha1.ForkOf{Loop: "src", Iteration: 0}
+		Expect(k8sClient.Create(ctx, l)).To(Succeed())
+		// The restore marker is set via the status subresource AFTER create (envtest
+		// strips status on Create), so the completed-restore fork is recognised.
+		l = cgGetLoop(ns, name)
+		f70MarkForkRestored(l)
+		Expect(k8sClient.Status().Update(ctx, l)).To(Succeed())
+		cgReconcile(r, ns, name)
+
+		By("the egress proxy pod exists but is not Ready: the clone Job is still created (the completed-restore fork's clone takes the marker path and never dials the repo)")
+		cgCloneJob(ns, name) // present despite the proxy not being Ready
 	})
 
 	It("updates the clone netpol in place when the repo moves namespaces, and recreates the Job on drift (P2-c, R16 same-Loop update)", func() {

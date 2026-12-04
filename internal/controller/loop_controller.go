@@ -1510,9 +1510,13 @@ func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Contex
 	var nonSHAMsg string
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		// Only pods of the CURRENT Job (a lingering pod of a deleted Job —
-		// repo/ref/cred drift — is the OLD URL's clone and must not be read).
-		if jobErr == nil && !metav1.IsControlledBy(pod, job) {
+		// Only read pods of the CURRENT Job (a lingering pod of a deleted Job
+		// — repo/ref/cred drift — is the OLD URL's clone and must not be
+		// read). When the Job itself is absent (the drift window: the old Job
+		// deleted, the new Job not created yet) NO pod may be read: the
+		// controller cannot be verified, so ownership cannot be verified and
+		// the read-back falls through to the requeue return below.
+		if jobErr != nil || !metav1.IsControlledBy(pod, job) {
 			continue
 		}
 		for j := range pod.Status.ContainerStatuses {

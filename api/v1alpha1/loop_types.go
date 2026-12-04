@@ -1661,7 +1661,9 @@ const (
 	// passed — or the evidence is gone: a Succeeded Job whose pod was deleted
 	// before status.baseCommit was recorded). The sandbox is held Suspended by
 	// the clone gate (cloneGateSuspended) until the failure is cleared (the
-	// operator deletes the clone Job to re-run the clone). One Warning Event
+	// USER deletes the clone Job to re-run the clone; the operator surfaces the
+	// failure and keeps the failed Job in place as evidence — it never deletes
+	// it). One Warning Event
 	// on the transition (the F84 pattern: the hold is visible on the object,
 	// not silent).
 	WorkspaceCloneFailedCondition = "WorkspaceCloneFailed"

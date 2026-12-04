@@ -197,6 +197,73 @@ func TestParseLineToolProxy(t *testing.T) {
 	}
 }
 
+func TestParseLineDNSForwarder(t *testing.T) {
+	line := `{"time":"2026-10-26T10:00:00Z","loop":"l1","namespace":"ns1","source":"dns-forwarder",` +
+		`"action":"query","target":"api.example.com.","detail":"qtype=A rcode=NOERROR answers=1.2.3.4"}`
+	al, ok := ParseLine([]byte(line))
+	if !ok {
+		t.Fatalf("a dns-forwarder record must decode")
+	}
+	if al.Blocked || al.Verdict() != "allowed" {
+		t.Errorf("the forwarder RECORDS (it never blocks): blocked=%v verdict=%q", al.Blocked, al.Verdict())
+	}
+	if al.Loop != "l1" || al.LoopNamespace != "ns1" {
+		t.Errorf("loop = %s/%s, want ns1/l1: the forwarder record already knows its Loop", al.LoopNamespace, al.Loop)
+	}
+	if al.Target != "api.example.com." {
+		t.Errorf("target = %q", al.Target)
+	}
+	if al.Source != SourceDNSForwarder {
+		t.Errorf("source = %q", al.Source)
+	}
+	if al.Action != "query" {
+		t.Errorf("action = %q, want query", al.Action)
+	}
+}
+
+// TestParseLineDNSForwarderRealOutput parses the forwarder's REAL output
+// (internal/alerts/testdata/dns-forwarder.log, captured from the forwarder
+// binary's record path, not hand-written) and verifies each line decodes as a
+// dns-forwarder alert — the spec the note requires: the relay parses the
+// forwarder's real output as testdata.
+func TestParseLineDNSForwarderRealOutput(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "dns-forwarder.log"))
+	if err != nil {
+		t.Fatalf("read the real forwarder output testdata: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("testdata has %d lines, want 4 (3 distinct + 1 coalesced)", len(lines))
+	}
+	for i, line := range lines {
+		al, ok := ParseLine([]byte(line))
+		if !ok {
+			t.Fatalf("line %d must decode as a dns-forwarder alert: %s", i+1, line)
+		}
+		if al.Source != SourceDNSForwarder {
+			t.Fatalf("line %d source = %q, want dns-forwarder", i+1, al.Source)
+		}
+		if al.Action != "query" {
+			t.Fatalf("line %d action = %q, want query", i+1, al.Action)
+		}
+		if al.Blocked {
+			t.Fatalf("line %d: the forwarder never blocks", i+1)
+		}
+		if al.Loop != "i284-loop" || al.LoopNamespace != "samples" {
+			t.Fatalf("line %d loop = %s/%s, want samples/i284-loop", i+1, al.LoopNamespace, al.Loop)
+		}
+	}
+	// The coalesced line (count=5) must still decode + carry the count in its
+	// detail (the coalescing is the forwarder's, the relay just parses it).
+	coalesced, ok := ParseLine([]byte(lines[0]))
+	if !ok {
+		t.Fatalf("the coalesced line must decode: %s", lines[0])
+	}
+	if !strings.Contains(coalesced.Detail, "count=5") {
+		t.Fatalf("the coalesced line must carry count=5 in its detail, got %q", coalesced.Detail)
+	}
+}
+
 func TestParseLineRejectsWhatItCannotUse(t *testing.T) {
 	cases := map[string]string{
 		"empty":            "",

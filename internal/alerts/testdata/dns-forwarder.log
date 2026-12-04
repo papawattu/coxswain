@@ -1,0 +1,4 @@
+{"time":"2026-12-04T23:17:44Z","loop":"i284-loop","namespace":"samples","source":"dns-forwarder","action":"query","target":"kubernetes.default.svc.","detail":"qtype=A rcode=NOERROR answers=10.99.0.1 count=5"}
+{"time":"2026-12-04T23:17:44Z","loop":"i284-loop","namespace":"samples","source":"dns-forwarder","action":"query","target":"model-proxy.samples.svc.cluster.local.","detail":"qtype=A rcode=NOERROR answers=10.99.0.1"}
+{"time":"2026-12-04T23:17:44Z","loop":"i284-loop","namespace":"samples","source":"dns-forwarder","action":"query","target":"github.com.","detail":"qtype=A rcode=NOERROR answers=10.99.0.1"}
+{"time":"2026-12-04T23:17:44Z","loop":"i284-loop","namespace":"samples","source":"dns-forwarder","action":"query","target":"raw.githubusercontent.com.","detail":"qtype=A rcode=NOERROR answers=10.99.0.1"}

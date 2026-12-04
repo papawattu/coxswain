@@ -166,18 +166,23 @@ already follows the operator's per-Loop proxy pods' stdout by label
 
 ## The ADR correction (I284 acceptance)
 
-`ADR-0007:649-651` becomes what is actually true: the agent's egress is
-audited at **two points** — the egress proxy for every TCP/HTTP(S)
-connection, and the per-Loop DNS forwarder for every name resolution (name
-+ answer) — and the DNS forwarder covers the **verify Job as well as the
-sandbox pod**: the verify Job executes the agent's diff, so its name
-resolutions are agent-controlled and would otherwise remain an unrecorded
-route (P2-1 — decided here: the verify Job is routed through the forwarder,
-NOT recorded as an accepted residual). The KubeArmor records remain the
-second source for blocked raw-TCP bypasses. The repo route no longer exists
-at all (part 1: the agent's netpol has no repo rule; the clone runs in the
-operator Job). The failure-mode table gains the forwarder row (gated like the
-model proxy, surfaced like `ModelProxyNotReady`).
+`ADR-0007:676-684` (the line shifted from 649-651 by I285/#565) becomes
+what is actually true: the agent's egress is audited at **two points** — the
+egress proxy for every TCP/HTTP(S) connection, and the per-Loop DNS forwarder
+for every name resolution (name + answer) — and the DNS forwarder covers the
+**verify Job as well as the sandbox pod**: the verify Job executes the agent's
+diff, so its name resolutions are agent-controlled and would otherwise remain
+an unrecorded route (P2-1 — decided here: the verify Job is routed through
+the forwarder, NOT recorded as an accepted residual). The KubeArmor records
+remain the second source for blocked raw-TCP bypasses **in the design only**:
+I285 (#565, on main) showed the BPF agent emits no Network events for
+short-lived user-process connects in the lab, so the ADR (as merged in #565)
+carries that caveat — whether a blocked raw connect produces a KubeArmor
+record at all is unproven — and the forwarder's audit does not depend on it.
+The repo route no longer exists at all (part 1: the agent's netpol has no
+repo rule; the clone runs in the operator Job). The failure-mode table gains
+the forwarder row (gated like the model proxy, surfaced like
+`ModelProxyNotReady`).
 After the change, the old wording is grepped across `internal/` and
 `docs/` (R39 D88, positive control).
 

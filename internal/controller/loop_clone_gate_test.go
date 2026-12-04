@@ -122,9 +122,9 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 	}
 
-	cgCond := func(l *coxv1alpha1.Loop, condType string) *metav1.Condition {
+	cgCond := func(l *coxv1alpha1.Loop) *metav1.Condition {
 		for i := range l.Status.Conditions {
-			if l.Status.Conditions[i].Type == condType {
+			if l.Status.Conditions[i].Type == coxv1alpha1.WorkspaceCloneFailedCondition {
 				return &l.Status.Conditions[i]
 			}
 		}
@@ -226,7 +226,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		cgReconcile(r, ns, name)
 
 		l := cgGetLoop(ns, name)
-		c := cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition)
+		c := cgCond(l)
 		Expect(c).NotTo(BeNil(), "a terminal clone failure must set WorkspaceCloneFailed")
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
@@ -237,7 +237,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		By("a re-reconcile keeps the condition and fires no second Event")
 		cgReconcile(r, ns, name)
 		l = cgGetLoop(ns, name)
-		Expect(cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition).Status).To(Equal(metav1.ConditionTrue))
+		Expect(cgCond(l).Status).To(Equal(metav1.ConditionTrue))
 		Expect(drainEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty(),
 			"the Warning Event fires once on the transition, not on every reconcile")
 	})
@@ -259,7 +259,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		cgReconcile(r, ns, name)
 
 		l := cgGetLoop(ns, name)
-		c := cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition)
+		c := cgCond(l)
 		Expect(c).NotTo(BeNil(), "a Succeeded clone Job with a missing pod and no recorded baseCommit must set WorkspaceCloneFailed")
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(l.Status.BaseCommit).To(BeEmpty())
@@ -321,7 +321,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		cgReconcile(r, ns, name)
 
 		l := cgGetLoop(ns, name)
-		Expect(cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition)).To(BeNil(),
+		Expect(cgCond(l)).To(BeNil(),
 			"a retry in progress (failed == backoffLimit, no JobFailed condition) is NOT terminal - the Job is still entitled to its fourth pod")
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
 			"the sandbox stays held while the baseCommit is still empty")
@@ -349,7 +349,7 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		cgReconcile(r, ns, name)
 
 		l := cgGetLoop(ns, name)
-		Expect(cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition)).To(BeNil(),
+		Expect(cgCond(l)).To(BeNil(),
 			"a Waiting clone container is in progress - no decision (no WorkspaceCloneFailed)")
 		Expect(l.Status.BaseCommit).To(BeEmpty())
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
@@ -380,14 +380,14 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 		cgClonePodStandin(ns, name, name+"-clone-zzzzz", false, shaRetry)
 
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			cgReconcile(r, ns, name)
 		}
 		l := cgGetLoop(ns, name)
 		GinkgoWriter.Printf("RV-A: baseCommit=%q\n", l.Status.BaseCommit)
 		Expect(l.Status.BaseCommit).To(Equal(shaRetry),
 			"the succeeded retry's SHA must be recorded even though the failed pod is listed first")
-		Expect(cgCond(l, coxv1alpha1.WorkspaceCloneFailedCondition)).To(BeNil(),
+		Expect(cgCond(l)).To(BeNil(),
 			"a retried clone that succeeded is not a failure - no WorkspaceCloneFailed")
 		cgReconcile(r, ns, name) // the pin releases the gate (the cleanup deletes both pods)
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))

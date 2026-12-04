@@ -1508,7 +1508,6 @@ func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Contex
 	}
 	var sha string
 	var nonSHAMsg string
-	haveFailure := false
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		// Only pods of the CURRENT Job (a lingering pod of a deleted Job —
@@ -1525,7 +1524,11 @@ func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Contex
 				continue
 			}
 			if cs.State.Terminated.ExitCode != 0 {
-				haveFailure = true // a retried attempt; the Job may still succeed
+				// A failed attempt with retries still available (or the
+				// JobFailed condition not set yet): NOT terminal here — the
+				// Job may still succeed, so no decision is made from this
+				// attempt and the read-back falls through to the requeue
+				// return below.
 				continue
 			}
 			if !isCommitSHA(cs.State.Terminated.Message) {
@@ -1550,11 +1553,7 @@ func (r *LoopReconciler) readBaseCommitFromTerminationMessage(ctx context.Contex
 		// truncated termination log). Terminal until the Job is deleted.
 		return "", true, fmt.Errorf("clone container termination message is not a commit SHA: %q", nonSHAMsg)
 	}
-	if haveFailure {
-		// A failed attempt with retries still available (or the JobFailed
-		// condition not set yet): keep waiting — the Job may still succeed.
-	}
-	return "", false, nil // no clone pod registered yet (Job created, pod not scheduled), or a retry in progress
+	return "", false, nil // no clone pod registered yet (Job created, pod not scheduled), or a failed attempt with a retry in progress (not terminal — the Job may still succeed)
 }
 
 // isCommitSHA reports whether s is a 40-character lowercase hex string — the

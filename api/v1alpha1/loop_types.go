@@ -1238,8 +1238,7 @@ type LoopStatus struct {
 // the agent container's LastTerminationState while the restarted agent runs,
 // so the SAME blocked claim is re-read on every reconcile until a new
 // termination replaces it; the count advances only when the termination
-// identity changes (a new incarnation or a new FinishedAt, or a recreated
-// pod with a new UID),
+// identity changes (a new FinishedAt, or a recreated pod with a new UID),
 // the way the F6 sandbox count dedupes by identity rather than by time.
 type PhaseBlockStatus struct {
 	// episode is "<status.iteration>/<claim.observedPhase>" — the identity
@@ -1254,13 +1253,14 @@ type PhaseBlockStatus struct {
 	Attempts int32 `json:"attempts,omitempty"`
 
 	// lastCountedClaim is the identity of the termination the operator last
-	// counted: "<pod UID>/<container name>/<the termination's own incarnation
-	// (its RestartCount at the moment the termination was observed; from the
-	// LastTerminationState fallback, RestartCount-1)>/<the termination's
-	// FinishedAt>". A re-read of the same termination (the LastTerminationState
-	// fallback while the restarted agent runs, a pod event, or an operator
-	// restart with the same pod state) does not count; a new termination for
-	// the same episode does.
+	// counted: "<pod UID>/<container name>/<the termination's
+	// FinishedAt>". The key deliberately omits the RestartCount-derived
+	// incarnation (the kubelet raises RestartCount only when it starts a new
+	// instance, so it flips between the State.Terminated read and the
+	// LastTerminationState fallback read of the same termination). A re-read of
+	// the same termination (the LastTerminationState fallback while the
+	// restarted agent runs, a pod event, or an operator restart with the same
+	// pod state) does not count; a new termination for the same episode does.
 	// +optional
 	LastCountedClaim string `json:"lastCountedClaim,omitempty"`
 }

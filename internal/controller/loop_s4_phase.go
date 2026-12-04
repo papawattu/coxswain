@@ -150,13 +150,17 @@ type PhaseClaim struct {
 	// proposed, no writer Job.
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
 	// TerminationKey is the identity of the termination the live reader read
-	// the claim from (I47 follow-up): "<pod UID>/<container name>/
-	// <the termination's own incarnation>/<the termination's FinishedAt>".
-	// The incarnation is the RestartCount at the moment the termination was
-	// observed (from State.Terminated: the current RestartCount; from the
-	// LastTerminationState fallback: RestartCount-1 — the kubelet has already
-	// incremented it for the new incarnation). It is the dedupe key of the
-	// PhaseBlocked bounded count (a re-read of the same termination is the
+	// the claim from (I47 follow-up): "<pod UID>/<container name>/<the
+	// termination's FinishedAt>". The key deliberately does NOT include a
+	// RestartCount-derived "incarnation": the kubelet raises RestartCount only
+	// when it starts a NEW container instance, so during the CrashLoopBackOff
+	// Waiting after a run exits, RestartCount still equals the exited instance's
+	// count, and a RestartCount-derived incarnation flips between the
+	// State.Terminated read and the LastTerminationState fallback read of the
+	// SAME termination (counting one termination twice). FinishedAt is stable
+	// across the State.Terminated and LastTerminationState reads of the same
+	// termination and changes for each new termination, so it is the dedupe key
+	// of the PhaseBlocked bounded count (a re-read of the same termination is the
 	// same claim — the live reader falls back to the agent container's
 	// LastTerminationState while the restarted agent runs — and must not
 	// count again; a new termination is a new attempt). Empty on claims that
@@ -393,31 +397,22 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 			// Terminated so the retry is cheap and the message is stable.
 			return nil, fmt.Errorf("agent container terminated with a malformed claim: %w", err)
 		}
-		// The termination's identity (I47 follow-up P1): pod UID + the agent
-		// container + the termination's own INCARNATION + the FinishedAt of the
-		// termination the claim was read from. The incarnation is the
-		// RestartCount at the moment the termination was OBSERVED: from
-		// State.Terminated that is the current RestartCount; from
-		// LastTerminationState (the reader's fallback while the restarted agent
-		// runs) the kubelet has ALREADY incremented RestartCount for the new
-		// incarnation, so the termination's own is RestartCount-1. Without the
-		// adjustment the fallback read of the same termination carries a
-		// different identity and the count fast-forwards one step per restart.
-		// A re-read of this termination (every reconcile while the restarted
-		// agent runs, a pod event, an operator restart) is the SAME claim and
-		// counts at most once; a new termination (a new incarnation or a new
-		// FinishedAt, or a recreated pod with a new UID) is a new attempt.
-		var incarnation int64
-		if cs.State.Terminated != nil {
-			incarnation = int64(cs.RestartCount)
-		} else {
-			// From the LastTerminationState fallback the kubelet has already
-			// incremented RestartCount for the new incarnation; the termination
-			// the reader read is the previous one (floor 0 for safety).
-			incarnation = max(int64(cs.RestartCount)-1, 0)
-		}
+		// The termination's identity (I47 follow-up P1, round 2): pod UID +
+		// the agent container + the FinishedAt of the termination the claim was
+		// read from. The key deliberately does NOT include a RestartCount-derived
+		// "incarnation": the kubelet raises RestartCount only when it starts a NEW
+		// container instance, so during the CrashLoopBackOff Waiting after a run
+		// exits, RestartCount still equals the exited instance's count, and a
+		// RestartCount-derived incarnation flips between the State.Terminated read
+		// and the LastTerminationState fallback read of the SAME termination
+		// (counting one termination twice). FinishedAt is stable across the
+		// State.Terminated and LastTerminationState reads of the same termination
+		// and changes for each new termination, so a re-read of this termination
+		// (every reconcile while the restarted agent runs, a pod event, an
+		// operator restart) is the SAME claim and counts at most once; a new
+		// termination (a new FinishedAt, or a recreated pod with a new UID) is a
+		// new attempt.
 		claim.TerminationKey = string(pod.UID) + "/" + cs.Name + "/" +
-			strconv.FormatInt(incarnation, 10) + "/" +
 			terminated.FinishedAt.UTC().Format(time.RFC3339Nano)
 		return claim, nil
 	}

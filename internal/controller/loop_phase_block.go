@@ -217,8 +217,8 @@ func (r *LoopReconciler) applyPhaseBlockedSurfacing(ctx context.Context, loop *c
 	// operator restart, the next backoff wake) until a new termination
 	// replaces it. The count advances only when the termination identity
 	// changes: a re-read of one stable termination, whatever the clock does,
-	// never counts; each genuine new blocked run (a new FinishedAt /
-	// RestartCount, or a recreated pod with a new UID) counts. A claim from a
+	// never counts; each genuine new blocked run (a new FinishedAt, or a
+	// recreated pod with a new UID) counts. A claim from a
 	// new episode (iteration or phase) starts a fresh count.
 	episode := phaseBlockEpisode(claim)
 	key := claim.TerminationKey

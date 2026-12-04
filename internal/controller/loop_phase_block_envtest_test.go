@@ -8,8 +8,8 @@ package controller
 // the agent container's LastTerminationState while the restarted agent runs,
 // so the SAME blocked claim is re-read on every reconcile until a new
 // termination replaces it. The count advances only when the termination
-// identity (pod UID + the agent container's restart count + the
-// termination's FinishedAt) changes: re-reads — the LastTerminationState
+// identity (pod UID + the agent container + the termination's
+// FinishedAt) changes: re-reads — the LastTerminationState
 // fallback while the restarted agent runs, a pod event, an operator restart
 // — never count, whatever the clock does; each new blocked run counts. At
 // the bound (3 distinct terminations for one phase+iteration episode) the
@@ -210,8 +210,8 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		Expect(loop.Status.PhaseBlock).ToNot(BeNil())
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
 		Expect(loop.Status.PhaseBlock.Episode).To(Equal("0/Implementing"))
-		Expect(loop.Status.PhaseBlock.LastCountedClaim).To(ContainSubstring("/0/"),
-			"the identity key records the termination it counted (restart count 0 for the stand-in): %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.LastCountedClaim).To(ContainSubstring("/"+agentContainerName+"/0001-01-01T00:00:00Z"),
+			"the identity key records the termination it counted (pod UID + container + FinishedAt; the stand-in's FinishedAt is the zero time): %v", loop.Status.PhaseBlock)
 		By("emitting exactly one PhaseBlocked Warning Event (the transition into the hold)")
 		events := drainEvents(recorder)
 		blockEvents := filterEvents(events, "Warning PhaseBlocked ")
@@ -386,6 +386,109 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 			"a new termination for the same episode counts (the bound still bounds genuine runs)")
 	})
 
+	It("one blocked termination re-read 4 times over 120s (Running + LastTerminationState) never advances the count (identity, not time)", func() {
+		r, _, _, nn, clock, cleanup := pbPrime()
+		defer cleanup()
+		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
+		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
+		ensureSandboxObject(nn.Namespace, nn.Name)
+		createStandinPod(nn.Namespace, nn.Name)
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
+		loop := reconcileOnce(r, nn)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		for i := range 4 {
+			*clock = clock.Add(31 * time.Second)
+			loop = reconcileOnce(r, nn)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "reconcile %d", i)
+			Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "reconcile %d: %v", i, loop.Status.PhaseBlock)
+		}
+	})
+
+	It("a kubelet-faithful 2nd termination (Terminated rc=1 -> Waiting CrashLoopBackOff -> Running rc=2) counts ONCE", func() {
+		r, _, _, nn, clock, cleanup := pbPrime()
+		defer cleanup()
+		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
+		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
+		at2 := time.Date(2026, 12, 4, 12, 2, 0, 0, time.UTC)
+		ensureSandboxObject(nn.Namespace, nn.Name)
+		createStandinPod(nn.Namespace, nn.Name)
+		// instance #1 (rc 0) terminates blocked
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
+		loop := reconcileOnce(r, nn)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
+		// instance #2 (rc 1) running, LTS = #1
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "running #2: %v", loop.Status.PhaseBlock)
+		// instance #2 (rc 1) terminates blocked: the 2nd genuine termination
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at2, 1)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "terminated #2: %v", loop.Status.PhaseBlock)
+		// kubelet backoff: Waiting(CrashLoopBackOff), rc STAYS 1 (no new
+		// instance yet), LTS = #2 — the SAME termination re-read: no count.
+		pod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, pod)).To(Succeed())
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: agentContainerName, RestartCount: 1,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: claim, FinishedAt: metav1.NewTime(at2)}}}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "backoff of #2: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "backoff of #2: %v", loop.Status.PhaseBlock)
+		// instance #3 (rc 2) running, LTS = #2
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at2, 2)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "running #3: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "running #3: %v", loop.Status.PhaseBlock)
+	})
+
+	It("counts a new termination when the pod is RECREATED (a new UID) even with the same FinishedAt (the UID is part of the identity key)", func() {
+		r, _, _, nn, clock, cleanup := pbPrime()
+		defer cleanup()
+		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
+		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
+		ensureSandboxObject(nn.Namespace, nn.Name)
+		createStandinPod(nn.Namespace, nn.Name)
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
+		loop := reconcileOnce(r, nn)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "the first termination is counted")
+		// Capture the first pod's UID.
+		pod1 := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, pod1)).To(Succeed())
+		Expect(pod1.UID).ToNot(BeEmpty())
+
+		// Recreate the pod (a new pod object -> a new UID), then set the SAME
+		// termination (same FinishedAt, same claim) on it. The identity key
+		// differs only by the pod UID, so the count advances: a recreated pod
+		// is a new termination even if the runner rewrites the identical claim
+		// with the identical timestamp.
+		Expect(k8sClient.Delete(ctx, pod1)).To(Succeed())
+		Eventually(func() bool {
+			p := &corev1.Pod{}
+			return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, p))
+		}, "10s", "500ms").Should(BeTrue(), "the old pod must be gone before the recreation")
+		createStandinPod(nn.Namespace, nn.Name)
+		Eventually(func() bool {
+			p := &corev1.Pod{}
+			if apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, p)) {
+				return false
+			}
+			return p.UID != "" && p.UID != pod1.UID
+		}, "10s", "500ms").Should(BeTrue(), "the recreated pod must carry a new UID")
+
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "a recreated pod is a new blocked run, not terminal: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)),
+			"the same claim + FinishedAt on a NEW pod UID is a new termination: %v", loop.Status.PhaseBlock)
+	})
+
 	It("never counts a Waiting (CrashLoopBackOff) agent container with the claim in its LastTerminationState", func() {
 		r, _, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
@@ -400,16 +503,17 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		Expect(loop.Status.PhaseBlock).ToNot(BeNil())
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "precondition: the first run is counted")
 
-		// The restart itself crashes (CrashLoopBackOff): the container is
-		// WAITING, the previous claim is in LastTerminationState. The
-		// reader's fallback re-reads it — the same termination's identity:
-		// no count.
+		// The restart is in CrashLoopBackOff: the container is WAITING (the
+		// kubelet has not yet started a new instance, so RestartCount still
+		// equals the exited instance's count — 0 here), and the first
+		// termination's claim is in LastTerminationState. The reader's
+		// fallback re-reads it — the same termination's identity: no count.
 		*clock = clock.Add(31 * time.Second)
 		pod := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, pod)).To(Succeed())
 		terminated := int32(0)
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
-			{Name: agentContainerName, RestartCount: 1,
+			{Name: agentContainerName, RestartCount: 0,
 				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
 					Reason: "CrashLoopBackOff", Message: "back-off 5m0s restarting failed container"}},
 				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{

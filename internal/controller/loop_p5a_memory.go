@@ -287,7 +287,6 @@ func memoryCopyInCommand() []string {
 	}
 }
 
-
 // memoryCopyInContainer returns the copy-in init container: the operator's
 // OWN image (--memory-writer-image, D154 mechanism (a)), running the
 // operator-image binary /usr/local/bin/coxswain-init memory-copy-in (ONE

@@ -30,14 +30,14 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		os.Exit(1)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	binPath = filepath.Join(dir, "coxswain-init")
 	// The repo root is one level up from cmd/coxswain-init.
 	cmd := exec.Command(goBin(), "build", "-o", binPath, ".")
 	cmd.Dir = "."
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		os.Stderr.WriteString("build coxswain-init: " + err.Error() + "\n" + string(out) + "\n")
+		_, _ = os.Stderr.WriteString("build coxswain-init: " + err.Error() + "\n" + string(out) + "\n")
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
@@ -152,7 +152,8 @@ func TestUsageErrors(t *testing.T) {
 	}
 	// A phase-init whose workspace does not exist must fail (the init
 	// container fails loud; no silent partial write).
-	if _, err := run(t, "phase-init", "--dest="+filepath.Join(t.TempDir(), "does-not-exist"), "--phase=Planning"); err == nil {
+	destMissing := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, err := run(t, "phase-init", "--dest="+destMissing, "--phase=Planning"); err == nil {
 		// MkdirAll creates the .coxswain dir even when the workspace dir is
 		// missing (mkdir -p semantics, as in the script) — so this may
 		// legitimately succeed; only the output line is asserted.

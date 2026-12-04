@@ -54,14 +54,14 @@ type PhaseInitValues struct {
 }
 
 const (
-	coxswainDirName    = ".coxswain"
-	gotmpDirName       = "gotmp"
-	desiredPhaseFile   = "desired-phase"
-	iterationFile      = "iteration"
-	planAttemptFile    = "plan-attempt"
-	planHashFile       = "plan-hash"
-	planFeedbackFile   = "plan-feedback"
-	approvalFileMode   = 0o644
+	coxswainDirName  = ".coxswain"
+	gotmpDirName     = "gotmp"
+	desiredPhaseFile = "desired-phase"
+	iterationFile    = "iteration"
+	planAttemptFile  = "plan-attempt"
+	planHashFile     = "plan-hash"
+	planFeedbackFile = "plan-feedback"
+	approvalFileMode = 0o644
 )
 
 // coxswainDir returns <dest>/.coxswain (the operator-owned result dir,

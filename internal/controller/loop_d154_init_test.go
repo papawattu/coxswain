@@ -74,7 +74,7 @@ func d154ModuleRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir, nil
 		}
@@ -180,30 +180,6 @@ func d154MemoryCopyInExecOn(t d154TB, src, dest string) {
 	}
 }
 
-// d154MemoryCopyInExec runs the REAL memory-copy-in binary with the REAL
-// production argv (memoryCopyInCommand), substituting only the --src and
-// --dest path constants with tmp dirs. It returns (src, dest).
-func d154MemoryCopyInExec(t d154TB) (src, dest string) {
-	t.Helper()
-	base := t.TempDir()
-	args := memoryCopyInCommand()
-	src = filepath.Join(base, "memory-src")
-	dest = filepath.Join(base, "workspace", ".coxswain", "memory")
-	for i, a := range args {
-		if strings.HasPrefix(a, "--src=") {
-			args[i] = "--src=" + src
-		}
-		if strings.HasPrefix(a, "--dest=") {
-			args[i] = "--dest=" + dest
-		}
-	}
-	out, err := exec.Command(d154InitBinaryT(t), args[1:]...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("memory-copy-in binary failed: %v\n%s", err, out)
-	}
-	return src, dest
-}
-
 // initContainerArgv returns the container's Command (the argv the pod
 // runtime execs) for name in ps.
 func initContainerArgv(ps *corev1.PodSpec, name string) []string {
@@ -222,21 +198,21 @@ var _ = Describe("D154 (a): the sandbox init containers are shell-free", func() 
 	)
 
 	const d154OperatorImage = "coxswain-controller:d154"
-	const d154ExecAllow     = "/usr/bin/curl"
-	const d154KaptLoop      = "d154-kapt"
+	const d154ExecAllow = "/usr/bin/curl"
+	const d154KaptLoop = "d154-kapt"
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		r = &LoopReconciler{
-			CNIProber:        testCNIProber(),
-			Client:           k8sClient,
-			Scheme:           k8sClient.Scheme(),
+			CNIProber:         testCNIProber(),
+			Client:            k8sClient,
+			Scheme:            k8sClient.Scheme(),
 			MemoryWriterImage: d154OperatorImage,
-			Enforcer:         &engine.KubeArmorEnforcer{Client: k8sClient, ProxyFQDN: ProxyServiceFQDN, EgressProxyFQDN: EgressProxyServiceFQDN, ToolProxyFQDN: ToolProxyServiceFQDN},
-			PodCIDR:          i42bPodCIDR,
-			ServiceCIDR:      i42bServiceCIDR,
-			EgressProxyImage: i42bEgressProxyImg,
-			AllowUnenforced:  true,
+			Enforcer:          &engine.KubeArmorEnforcer{Client: k8sClient, ProxyFQDN: ProxyServiceFQDN, EgressProxyFQDN: EgressProxyServiceFQDN, ToolProxyFQDN: ToolProxyServiceFQDN},
+			PodCIDR:           i42bPodCIDR,
+			ServiceCIDR:       i42bServiceCIDR,
+			EgressProxyImage:  i42bEgressProxyImg,
+			AllowUnenforced:   true,
 		}
 	})
 
@@ -348,8 +324,9 @@ var _ = Describe("D154 (a): the sandbox init containers are shell-free", func() 
 		proc, procFound, err := unstructured.NestedMap(spec, engine.KaptProcessKey)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(procFound).To(BeTrue(), "a non-empty exec list must emit the process rule")
-		var paths []string
-		for _, it := range proc[engine.KaptMatchPathsKey].([]any) {
+		matchPaths, _ := proc[engine.KaptMatchPathsKey].([]any)
+		paths := make([]string, 0, len(matchPaths))
+		for _, it := range matchPaths {
 			paths = append(paths, it.(map[string]any)["path"].(string))
 		}
 		Expect(paths).To(ContainElement(d154ExecAllow), "the user's exec allow must remain")

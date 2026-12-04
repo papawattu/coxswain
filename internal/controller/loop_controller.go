@@ -200,11 +200,6 @@ const (
 	// status.desiredPhase into <workspace>/.coxswain/desired-phase (the
 	// runner's read channel; the operator is the sole writer of the phase).
 	phaseInitContainerName = "init-phase"
-	// coxDesiredPhaseFile is the .coxswain filename the phase-init container
-	// writes (the operator's desired-phase hint to the one-shot runner) and the
-	// runner reads. Single source of truth for the operator and the runner
-	// (the runner's own constant mirrors this; both read/write the same name).
-	coxDesiredPhaseFile = "desired-phase"
 	// coxPlanHashFile / coxPlanFeedbackFile (B3, PLAN-BETA / PLAN.md Phase 4):
 	// the .coxswain files the phase-init container writes for the runner's
 	// PLANNING phase. plan-hash carries the SHA-256 (lowercase hex, 64 chars)
@@ -234,14 +229,14 @@ const (
 	// value in its own constant (runner.gotmpPath); the two must stay in sync
 	// — the controller and the runner are separate binaries and the
 	// controller must not import the runner (same convention as
-	// coxDesiredPhaseFile). Nothing hashes or size-limits the dir as a whole.
+	// coxPlanHashFile). Nothing hashes or size-limits the dir as a whole.
 	gotmpDir = ".coxswain/gotmp"
-	// coxPlanAttemptFile (I42b): the .coxswain filename the phase-init
-	// container writes for the runner's plan-attempt marker. The runner reads
-	// it and echoes it into its claim; advancePhaseFromClaim rejects a claim
-	// whose planAttempt does not match status.planAttempt (a stale Planning
-	// success claim from a prior attempt cannot satisfy the new phase).
-	coxPlanAttemptFile = "plan-attempt"
+	// plan-attempt (I42b; the .coxswain filename the phase-init container
+	// writes for the runner's plan-attempt marker, defined in internal/initcmds
+	// as planAttemptFile): the runner reads it and echoes it into its claim;
+	// advancePhaseFromClaim rejects a claim whose planAttempt does not match
+	// status.planAttempt (a stale Planning success claim from a prior attempt
+	// cannot satisfy the new phase).
 	// workspaceCredsUsernameKey / workspaceCredsPasswordKey are the keys the
 	// spec.workspace.gitCredentialSecret Secret MUST carry: a standard
 	// kubernetes.io/basic-auth Secret (the same shape as the samples

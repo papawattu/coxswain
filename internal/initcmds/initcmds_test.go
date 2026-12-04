@@ -114,7 +114,7 @@ func TestApplyPhaseInitPlanApprovalFiles(t *testing.T) {
 		}
 		if err := ApplyPhaseInit(PhaseInitValues{
 			Dest: filepath.Dir(dir), Phase: "Planning",
-			PlanHash:   "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+			PlanHash:     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
 			PlanFeedback: "the plan misses the edge case",
 		}); err != nil {
 			t.Fatal(err)

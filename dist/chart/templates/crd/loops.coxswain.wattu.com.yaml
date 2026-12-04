@@ -1401,11 +1401,17 @@ spec:
                   hold visible and bounded: attempts below the bound are held (with the
                   PhaseBlocked condition); at the bound the Loop fails terminally with
                   the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
-                  when the episode resolves (a success claim) or the Loop fails.
+                  when the episode resolves (a success claim, or a special-case claim
+                  that takes over the hold) and, on any terminal failure by ANOTHER
+                  reason, cleared with the stale surface; when the bound itself fails
+                  the Loop it is kept on the status as the audit trail of the episode
+                  (the PhaseBlocked-terminated Failed condition names it).
                 properties:
                   attempts:
-                    description: attempts is the number of blocked claims counted
-                      for this episode.
+                    description: |-
+                      attempts is the number of DISTINCT blocked terminations counted for
+                      this episode (a re-read of the same termination never counts again,
+                      whatever the clock does).
                     format: int32
                     type: integer
                   episode:
@@ -1413,11 +1419,16 @@ spec:
                       episode is "<status.iteration>/<claim.observedPhase>" — the identity
                       of the blocked-claim episode the attempts count belongs to.
                     type: string
-                  lastCountedAt:
+                  lastCountedClaim:
                     description: |-
-                      lastCountedAt is when the most recently counted blocked claim was
-                      observed (the operator's clock).
-                    format: date-time
+                      lastCountedClaim is the identity of the termination the operator last
+                      counted: "<pod UID>/<container name>/<the termination's own incarnation
+                      (its RestartCount at the moment the termination was observed; from the
+                      LastTerminationState fallback, RestartCount-1)>/<the termination's
+                      FinishedAt>". A re-read of the same termination (the LastTerminationState
+                      fallback while the restarted agent runs, a pod event, or an operator
+                      restart with the same pod state) does not count; a new termination for
+                      the same episode does.
                     type: string
                 type: object
               planAttempt:

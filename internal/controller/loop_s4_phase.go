@@ -149,6 +149,20 @@ type PhaseClaim struct {
 	// lessons). An absent field (pre-P5b runners) is false: no lessons
 	// proposed, no writer Job.
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
+	// TerminationKey is the identity of the termination the live reader read
+	// the claim from (I47 follow-up): "<pod UID>/<container name>/
+	// <the termination's own incarnation>/<the termination's FinishedAt>".
+	// The incarnation is the RestartCount at the moment the termination was
+	// observed (from State.Terminated: the current RestartCount; from the
+	// LastTerminationState fallback: RestartCount-1 — the kubelet has already
+	// incremented it for the new incarnation). It is the dedupe key of the
+	// PhaseBlocked bounded count (a re-read of the same termination is the
+	// same claim — the live reader falls back to the agent container's
+	// LastTerminationState while the restarted agent runs — and must not
+	// count again; a new termination is a new attempt). Empty on claims that
+	// did not come from the live reader (test fakes); an empty key compares
+	// equal to a stored empty key, so such claims dedupe the same way.
+	TerminationKey string
 }
 
 // pausedConditionResumeTime returns the LastTransitionTime of the Paused
@@ -379,6 +393,32 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 			// Terminated so the retry is cheap and the message is stable.
 			return nil, fmt.Errorf("agent container terminated with a malformed claim: %w", err)
 		}
+		// The termination's identity (I47 follow-up P1): pod UID + the agent
+		// container + the termination's own INCARNATION + the FinishedAt of the
+		// termination the claim was read from. The incarnation is the
+		// RestartCount at the moment the termination was OBSERVED: from
+		// State.Terminated that is the current RestartCount; from
+		// LastTerminationState (the reader's fallback while the restarted agent
+		// runs) the kubelet has ALREADY incremented RestartCount for the new
+		// incarnation, so the termination's own is RestartCount-1. Without the
+		// adjustment the fallback read of the same termination carries a
+		// different identity and the count fast-forwards one step per restart.
+		// A re-read of this termination (every reconcile while the restarted
+		// agent runs, a pod event, an operator restart) is the SAME claim and
+		// counts at most once; a new termination (a new incarnation or a new
+		// FinishedAt, or a recreated pod with a new UID) is a new attempt.
+		var incarnation int64
+		if cs.State.Terminated != nil {
+			incarnation = int64(cs.RestartCount)
+		} else {
+			// From the LastTerminationState fallback the kubelet has already
+			// incremented RestartCount for the new incarnation; the termination
+			// the reader read is the previous one (floor 0 for safety).
+			incarnation = max(int64(cs.RestartCount)-1, 0)
+		}
+		claim.TerminationKey = string(pod.UID) + "/" + cs.Name + "/" +
+			strconv.FormatInt(incarnation, 10) + "/" +
+			terminated.FinishedAt.UTC().Format(time.RFC3339Nano)
 		return claim, nil
 	}
 	// No agent container status yet (pod created, agent not registered).
@@ -881,8 +921,12 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// from the claimed phase, so the same pod's claim is discarded on the
 		// very next reconcile. A BLOCKED claim still rides into progress (OS1
 		// observability of the runner's last word is unchanged) — a blocked
-		// claim never advances, so re-stamping it is idempotent and it is the
-		// runner's status, not a stale advance.
+		// claim never advances, so re-stamping PROGRESS with it is idempotent
+		// and it is the runner's status, not a stale advance. The re-read is
+		// NOT a no-op elsewhere: the I47 PhaseBlocked count is keyed to the
+		// claim's termination identity (loop_phase_block.go), so a re-read of
+		// the SAME termination does not re-count, while a new termination
+		// (the identity changes) does.
 		if claim.Status == claimSuccess && claim.ObservedPhase != loop.Status.Phase {
 			logf.FromContext(ctx).Info("claim already consumed (observedPhase no longer matches the current phase); discarding",
 				"observedPhase", claim.ObservedPhase,
@@ -981,7 +1025,7 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// blocked claims are never surfaced or counted). The ModelUnavailable
 		// special case is excluded inside (I89 keeps its own handling after
 		// recordPhaseClaim).
-		if terminal, blockChanged := r.applyPhaseBlockedSurfacing(ctx, loop, claim, now); terminal {
+		if terminal, blockChanged := r.applyPhaseBlockedSurfacing(ctx, loop, claim); terminal {
 			// Terminal: the Loop is Failed in place. No progress write, no
 			// advance, no applyModelAvailableCondition — the Failed condition
 			// and the PhaseBlockFailed Event are the record.

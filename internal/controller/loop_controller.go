@@ -1048,6 +1048,14 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// --runner-image (the helper keeps terminal Loops untouched).
 	r.f84cF56Surfaces(&loop)
 
+	// I47 follow-up (P3): clear a stale PhaseBlocked hold surface on a
+	// terminal Loop (a budget/stall/reject/unschedulable failure while
+	// held, or a Succeeded advance). Same early-clear region as
+	// f84cF56Surfaces: a terminal Loop's normal passes early-return, so
+	// without this pass the stale surface would persist. The condsBefore
+	// snapshot above makes the condition-only change persist.
+	r.clearStalePhaseBlockSurface(ctx, &loop)
+
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).

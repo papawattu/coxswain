@@ -1220,7 +1220,11 @@ type LoopStatus struct {
 	// hold visible and bounded: attempts below the bound are held (with the
 	// PhaseBlocked condition); at the bound the Loop fails terminally with
 	// the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
-	// when the episode resolves (a success claim) or the Loop fails.
+	// when the episode resolves (a success claim, or a special-case claim
+	// that takes over the hold) and, on any terminal failure by ANOTHER
+	// reason, cleared with the stale surface; when the bound itself fails
+	// the Loop it is kept on the status as the audit trail of the episode
+	// (the PhaseBlocked-terminated Failed condition names it).
 	// +optional
 	PhaseBlock *PhaseBlockStatus `json:"phaseBlock,omitempty"`
 }
@@ -1228,25 +1232,37 @@ type LoopStatus struct {
 // PhaseBlockStatus is the operator's bounded blocked-claim count (I47
 // follow-up, PR #570). It is keyed to a phase+iteration episode: a claim
 // from a DIFFERENT episode starts a fresh count (a new verify-iterate or a
-// re-plan is a new failure the bound is not meant to absorb), and the
-// count is interval-throttled (a blocked claim re-read on every reconcile
-// is counted at most once per interval, so the same stable claim does not
-// fast-forward the bound while the kubelet restarts the agent between
-// genuine runs).
+// re-plan is a new failure the bound is not meant to absorb). Within an
+// episode the count is keyed to the TERMINATION's identity (lastCountedClaim):
+// the operator never acknowledges claims, and the live reader falls back to
+// the agent container's LastTerminationState while the restarted agent runs,
+// so the SAME blocked claim is re-read on every reconcile until a new
+// termination replaces it; the count advances only when the termination
+// identity changes (a new incarnation or a new FinishedAt, or a recreated
+// pod with a new UID),
+// the way the F6 sandbox count dedupes by identity rather than by time.
 type PhaseBlockStatus struct {
 	// episode is "<status.iteration>/<claim.observedPhase>" — the identity
 	// of the blocked-claim episode the attempts count belongs to.
 	// +optional
 	Episode string `json:"episode,omitempty"`
 
-	// attempts is the number of blocked claims counted for this episode.
+	// attempts is the number of DISTINCT blocked terminations counted for
+	// this episode (a re-read of the same termination never counts again,
+	// whatever the clock does).
 	// +optional
 	Attempts int32 `json:"attempts,omitempty"`
 
-	// lastCountedAt is when the most recently counted blocked claim was
-	// observed (the operator's clock).
+	// lastCountedClaim is the identity of the termination the operator last
+	// counted: "<pod UID>/<container name>/<the termination's own incarnation
+	// (its RestartCount at the moment the termination was observed; from the
+	// LastTerminationState fallback, RestartCount-1)>/<the termination's
+	// FinishedAt>". A re-read of the same termination (the LastTerminationState
+	// fallback while the restarted agent runs, a pod event, or an operator
+	// restart with the same pod state) does not count; a new termination for
+	// the same episode does.
 	// +optional
-	LastCountedAt metav1.Time `json:"lastCountedAt,omitempty"`
+	LastCountedClaim string `json:"lastCountedClaim,omitempty"`
 }
 
 // AgentStatus is the operator's record of the sandbox pod's infra-failure

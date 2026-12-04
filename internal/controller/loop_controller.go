@@ -940,6 +940,14 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Deleted or never existed: nothing to do.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// baseCommit is immutable once set (ADR-0005 D10) and a stale cache read
+	// could miss a concurrent pin: sync it from the non-cached apiReader so
+	// this pass's status writes never carry a stale (empty) value that would
+	// clobber the pinned one on the trailing full status replace. (A read
+	// failure here is rare — the cached read above just succeeded — and is
+	// logged, not fatal: the trailing-write guard in finalizeLoopStatus still
+	// re-syncs before the write.)
+	r.syncBaseCommitAtEntry(ctx, &loop)
 
 	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
 	// on the first reconcile; idempotent). It is what keeps the Loop alive
@@ -1375,6 +1383,12 @@ func (r *LoopReconciler) d77BudgetHold(ctx context.Context, loop *coxv1alpha1.Lo
 // Conflict on the status update cannot double-emit it on the requeue).
 func (r *LoopReconciler) finalizeLoopStatus(ctx context.Context, loop *coxv1alpha1.Loop, changed, conditionsChanged, resumeCleared, redeliverKeep bool, advancedFrom coxv1alpha1.LoopPhase) error {
 	if changed || conditionsChanged {
+		// A pin that landed mid-pass (after the Reconcile-entry sync) would
+		// otherwise be dropped by this full status replace: re-sync before
+		// writing.
+		if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+			return err
+		}
 		if err := r.Status().Update(ctx, loop); err != nil {
 			return err
 		}
@@ -3293,6 +3307,45 @@ func (r *LoopReconciler) ensureLoopArtifacts(ctx context.Context, loop *coxv1alp
 	// the sandbox's copy-in init container reads. Idempotent; a repo-less
 	// Loop has none (memoryPVCName "").
 	return r.ensureMemoryPVC(ctx, loop)
+}
+
+// syncBaseCommitAtEntry is the Reconcile-entry call for
+// restorePinnedBaseCommit: a bare call (no error branch in Reconcile, which is
+// at its cyclomatic-complexity budget) that logs rather than fails on a read
+// error. The trailing-write guard (finalizeLoopStatus) is the one that hard
+// fails, so a transient read failure here degrades to a logged warning rather
+// than a requeue.
+func (r *LoopReconciler) syncBaseCommitAtEntry(ctx context.Context, loop *coxv1alpha1.Loop) {
+	if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+		logf.FromContext(ctx).V(1).Info("could not sync baseCommit at reconcile entry; continuing", "err", err)
+	}
+}
+
+// restorePinnedBaseCommit syncs loop.Status.BaseCommit from the non-cached
+// apiReader when the in-memory copy is empty but the API has it pinned. This
+// guards the full status replace (r.Status().Update) against clobbering an
+// immutable baseCommit with a stale (empty) in-memory value: a stale cache
+// read at the Reconcile entry, or a pin that landed mid-pass, would otherwise
+// be written back and dropped. baseCommit is immutable once set (ADR-0005 D10),
+// so the only correct reconciliation is "if the API has it, the in-memory copy
+// must have it too". A read error is returned to the caller (fail the pass and
+// requeue) rather than silently writing a possibly-stale status. (I284 round-3
+// provenance: the stored object at rv 5027 genuinely lost baseCommit between a
+// pinned read and the trailing write; this closes that writer.)
+func (r *LoopReconciler) restorePinnedBaseCommit(ctx context.Context, loop *coxv1alpha1.Loop) error {
+	if loop.Status.BaseCommit != "" || r.apiReader == nil {
+		return nil
+	}
+	fresh := &coxv1alpha1.Loop{}
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		return fmt.Errorf("re-read Loop for the baseCommit clobber guard: %w", err)
+	}
+	if fresh.Status.BaseCommit != "" {
+		logf.FromContext(ctx).Info("restoring pinned baseCommit into this pass's status to avoid clobbering it",
+			"loop", loop.Name, "baseCommit", fresh.Status.BaseCommit)
+		loop.Status.BaseCommit = fresh.Status.BaseCommit
+	}
+	return nil
 }
 
 // recordBaseCommitFromClone records status.baseCommit from the clone Job pod's

@@ -94,16 +94,19 @@ pipeline).
   file access, and the network events its BPF agent emits (scope limit
   below)), and the **operator** (its own decisions, already events +
   `status.history`). The agent's own traces are **not** audit.
-  - **eBPF source scope limit (I285; lab-verified on kind-ref, 2026-11-30 and
-    2026-12-03):** the eBPF source records only what KubeArmor's BPF agent
-    emits, and the lab shows that omits **network events for short-lived
-    user processes in the sandbox, to any destination**. The model proxy's
-    connects are one instance: in one full Loop (`sa3-hookcheck`) the
-    runner's TCP connects to the model proxy never appear in the audit —
-    1307 events, identical op-for-op in the BPF daemon's stdout and the relay
-    output (so the relay drops nothing), with the clone init container's git
-    connect to the in-cluster git server recorded and zero runner
-    proxy-connect records. The controlled probes show it is not
+  - **eBPF source scope limit (I285; lab-verified on kind-ref, KubeArmor
+    v1.7.5, 2026-11-30 and 2026-12-03):** the eBPF source records only what
+    KubeArmor's BPF agent emits, and the lab shows that omits **network
+    events for short-lived user processes in the sandbox, to any
+    destination**. The model proxy's connects are one instance: in one full
+    Loop (`sa3-hookcheck`, 2026-11-30, the pre-restart agent) the runner's
+    TCP connects to the model proxy never appear in the audit — 1307 events,
+    identical op-for-op in the BPF daemon's stdout and the relay output (so
+    the relay drops nothing), with the clone init container's git connect to
+    the in-cluster git server recorded and zero runner proxy-connect
+    records. The controlled probes (2026-12-03, the post-restart agents —
+    restarted 2026-12-03 21:03–21:06 UTC, 0 restarts since; the ones with
+    the observed `sched_process_fork` perf-link WARN) show it is not
     destination-specific: immediate, A/B, and 30 s-delayed connects from
     `node`/`python3` in a pod with a tracked KAP, to the in-cluster git
     server (10.96.241.68:3000) and to public 1.1.1.1:443 — every connect

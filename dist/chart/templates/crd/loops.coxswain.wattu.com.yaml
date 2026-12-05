@@ -968,7 +968,7 @@ spec:
                   pinned SHAs the TamperedVerify glob diff compares; the agent has no write
                   path to it. Immutable once set: a clear (set to empty) or a change is
                   rejected by the field-level transition rule below, and a key removal is
-                  rejected by the status-level rule above the struct (I284 round 2) — so a
+                  rejected by the status-level rule on the enclosing status object — so a
                   clear from any status writer, including a human `kubectl edit`, is
                   refused with a 422 Invalid instead of silently dropping the pinned SHA.
                   oldSelf is the stored value, so `self == oldSelf` (no change) and

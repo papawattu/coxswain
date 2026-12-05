@@ -189,6 +189,18 @@ mkdir -p "$T/evid1" "$T/evid2"
 ) >/dev/null
 want "$T/evid1/image-revisions.txt" "local/coxswain/main:provtag revision=$SHA created=2026-01-01T00:00:00Z" "record_image_revisions records the revision label"
 want "$T/evid1/image-revisions.txt" "local/coxswain/runner:provtag revision=$SHA" "record_image_revisions records every image"
+# A matching expected sha must not be flagged (the match path): every line
+# begins with the image name, so the match arm must accept a line whose
+# revision equals the expected sha wherever it starts. With the old
+# leading-space-anchored pattern the match arm never fired, and every
+# correctly built image was a false MISMATCH.
+mkdir -p "$T/evid5"
+(
+  # shellcheck disable=SC2030,SC2031  # the stub docker is on PATH for this subshell only
+  export PATH="$T/bin:$PATH" STUB_REV="$SHA" STUB_CREATED="2026-01-01T00:00:00Z"
+  record_image_revisions "$T/evid5" provtag "main runner" "$SHA"
+) >/dev/null
+grep -q "MISMATCH" "$T/evid5/image-revisions.txt" && { cat "$T/evid5/image-revisions.txt"; fail "record_image_revisions: a matching revision must not be a MISMATCH"; }
 (
   # shellcheck disable=SC2030,SC2031  # the stub docker is on PATH for this subshell only
   export PATH="$T/bin:$PATH" STUB_REV="$SHA" STUB_CREATED="2026-01-01T00:00:00Z"
@@ -263,8 +275,8 @@ repo_build_lines() {
       start = FNR
       line = $0
       while (line ~ /\\[ \t]*$/ && (getline nxt) > 0) { sub(/\\[ \t]*$/, "", line); line = line " " nxt }
-      if (line ~ /docker build|buildx build|\$\(CONTAINER_TOOL\) build/ &&
-          line ~ /-f Dockerfile(\.cross)?|-f cmd\/[^ ]+\/Dockerfile|-f agents\/Dockerfile|-f "\$df"|\(cd "\$REPO_ROOT" &&|-t [^ ]+ \.[ \t]*$/)
+      if (line ~ /docker build|docker image build|buildx build|podman build|\$\(CONTAINER_TOOL\) build/ &&
+          line ~ /-f Dockerfile(\.cross)?|-f cmd\/[^ ]+\/Dockerfile|-f agents\/Dockerfile|-f "\$df"|\(cd "\$REPO_ROOT" &&|"\$(REPO_ROOT|ROOT|PWD)"[ \t]*$|-t [^ ]+ \.[ \t]*$/)
         print FILENAME ":" start ": " line
     }' "$@"
 }
@@ -275,6 +287,18 @@ SCANNED="$(repo_build_lines Makefile test/e2e/*.sh hack/*.sh | grep -v 'image-pr
 for probe in 'Makefile:.*-f Dockerfile ' 'test/e2e/p2-e2e.sh:.*cmd/runner/Dockerfile' 'test/e2e/beta-e2e.sh:.*-f "\$df"'; do
   echo "$SCANNED" | grep -Eq "$probe" || fail "repo scan: positive control missing: $probe"
 done
+# Negative controls for the scan (the build forms it used to miss): a dummy
+# script with one in-scope build line per form, none passing the args, must
+# have every line flagged by the scanner.
+DUMMY="$T/dummy-builds.sh"
+# shellcheck disable=SC2016  # the dummy line must keep its literal $REPO_ROOT text for the scanner to read
+{
+  echo 'docker build -t foo "$REPO_ROOT"'
+  echo 'podman build -t foo -f cmd/runner/Dockerfile .'
+  echo 'docker image build -t foo -f Dockerfile .'
+} > "$DUMMY"
+DUMMY_HIT="$(repo_build_lines "$DUMMY" | wc -l)"
+[ "$DUMMY_HIT" = "3" ] || { repo_build_lines "$DUMMY"; fail "repo scan: expected all 3 dummy build lines flagged, got $DUMMY_HIT"; }
 MISSING=$(echo "$SCANNED" | grep -v -- '--build-arg GIT_SHA=' || true)
 [ -z "$MISSING" ] || fail "repo scan: build lines without --build-arg GIT_SHA=:$MISSING"
 MISSING2=$(echo "$SCANNED" | grep -v -- '--build-arg IMAGE_CREATED=' || true)

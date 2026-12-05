@@ -5,31 +5,29 @@ evidence file and line (logs) or field (state files). Items *shown* by the evide
 are marked **shown**; items *not* yet explained are listed as **open questions**,
 never stated as a cause.
 
-> ## ⚠️ Read this first — build provenance
+> ## Build provenance (shown; corrected per review 6199503948)
 >
-> In **both** runs the deployed operator image **tag does not name the commit that
-> was actually deployed**:
+> Each run deployed a build whose **record names the commit it was built from**,
+> and the two runs used **different** same-day builds:
 >
-> - **I284A** — the deployed image is `i284-2a73073`, built from
->   `.samples/i284a-kind-20261203/` on **2026-12-04**, but `2a73073` is the
->   **2026-11-11** commit that was later **superseded** by the D146 review fixes
->   (`c18bad3` / `d154-p22`). So the run labelled "I284A" was **not** the reviewed
->   I284A fix — it was the older `2a73073` build.
-> - **D154** — the deployed image is `main-0f5b84b`, but `0f5b84b`
->   ("I63/D147: fix `agentpolicy` CLI subcommand names", `#560`, `f13365a`) is a
->   **2026-11-26** commit; the D154 work itself (`9e0680d` / `c18bad3`,
->   `#567`) landed **after** it. So `main-0f5b84b` is **not** the D154 build — it
->   is an older main image.
+> - **I284A** — deployed `coxswain-controller:i284-2a73073`, recorded in the run's
+>   own `evidence.txt:7` as "built from branch fix/i284a-clone-netpol @ 2a73073" —
+>   the I284A **round-2 head**, committed 2026-12-04T04:55:58Z. Image created
+>   2026-12-04T05:12:07Z (after the commit).
+> - **D154** — deployed `coxswain-controller:d154-p22`, recorded in the run's own
+>   `README.md:11-13` as a build of `c18bad3` — the D154 **round-2 head**,
+>   committed 2026-12-04T13:26:09Z. Image created 2026-12-04T13:39:37Z (after the
+>   commit).
 >
-> **Consequence:** this note is **not** a "re-run on the reviewed build" of either
-> D146(a) (`I284A`) or the D154 fix. It is an investigation of an **exit-137
-> failure that reproduced across two different (and mislabelled) builds**. That
-> reproducibility is itself the strongest signal: the behaviour is not specific to
-> any one build. The exit-137 finding is about the **agent-sandbox-controller /
-> gate / F6** behaviour, which is present in every build, so the finding stands —
-> but the runs do **not** prove the D146(a) acceptance on the reviewed code.
+> **Correction:** an earlier draft of this note claimed the images were
+> "mislabeled" and the runs "not the reviewed builds"; that was a **misreading**
+> of the saved records and is **retracted**. `main-0f5b84b` (a 12-03 tag) was only
+> the D154 cluster's **pre-run baseline** the cluster was *restored to* afterward
+> (`README.md:22`) — it was **not** deployed during either run. The runs still
+> show the same exit-137 behaviour across two different builds, so the finding is
+> robust across builds.
 >
-> Full detail in §10.
+> Full per-image detail (file:line, digest, creation time, `git log -1`) in §10.
 
 ## 1. The failure signature (shown)
 
@@ -266,9 +264,13 @@ on two different builds).
 
 ## 9. Open questions / owner questions
 
-1. **Build provenance (§10):** what commit was *actually* deployed as
-   `i284-2a73073` and as `main-0f5b84b`? Were these tags meant to be fresh builds
-   of the reviewed commits, or stale images? (Owner to confirm intended provenance.)
+1. **Build provenance (§10) — now shown.** The runs' own records name the
+   deployed source commits: `i284-2a73073` → `2a73073` (I284A round-2 head),
+   `d154-p22` → `c18bad3` (D154 round-2 head). Both are same-day builds of the
+   round-2 head, **not** the final merged (squash) build (`9e0680d` for #560,
+   `886c2b3` for #567). Residual: is acceptance at the round-2 head (vs the final
+   squash) sufficient? (The exit-137 finding is unaffected either way — it is
+   build-independent gate/F6 behaviour.)
 2. **Clone-evidence-loss → terminal?** Is the clone-evidence-loss path (§7/§8)
    intended to drive the Loop to terminal `Failed` via F6 exhaustion (as I284A did),
    or should it retry indefinitely / surface a distinct `WorkspaceCloneFailed`?
@@ -291,28 +293,96 @@ on two different builds).
    sandbox, the one later killed" (`README.md:44`–`README.md:47`); treat the
    incarnation mapping as best-effort.
 
-## 10. Build provenance (the finding, full detail)
+## 10. Build provenance (shown by the runs' own records)
 
-**I284A.** The kind-acceptance evidence for I284A
-(`.samples/i284a-kind-20261203/`) was produced on **2026-12-04** (file mtimes).
-Its deployed operator image is tagged `i284-2a73073`. But `2a73073` is a commit
-from **2026-11-11** that was **superseded** by the D146 review fixes (`c18bad3`,
-deployed as `d154-p22` in the D154 re-run). So the "I284A" run was actually the
-**older `2a73073` build**, not the reviewed I284A fix.
+The runs' own evidence records the deployed image and its source commit. Each is
+verified below with the saved file + line, `docker image inspect` (digest +
+creation time), and `git log -1` on the cited SHA. No image is called
+"mislabeled"; where a tag's provenance is ambiguous (the D154 baseline
+`main-0f5b84b`), that is stated as a data-quality observation.
 
-**D154.** The D154 acceptance evidence (`.samples/d154-p22-20261204/`) deployed
-`coxswain-controller:main-0f5b84b`. But `0f5b84b` ("I63/D147: fix `agentpolicy`
-CLI subcommand names", `#560`, merge `f13365a`) is a **2026-11-26** commit; the
-D154 work itself (`9e0680d` / `c18bad3`, `#567`) landed **after** it. So
-`main-0f5b84b` is an **older main image**, not the D154 build.
+### I284A run (`.samples/i284a-kind-20261203/`)
 
-**Why it matters.** These runs were intended (per the review) as fresh kind
-acceptance on the reviewed builds. They were not. The exit-137 finding is
-unaffected because it is about behaviour present in every build (the
-agent-sandbox-controller delete-on-Suspended, the fail-closed clone gate, and F6)
-— and it reproduced across two different builds, which is the strongest possible
-indication that it is not build-specific. But the runs **cannot** be cited as
-"I284A accepted" or "D154 accepted" on the reviewed code.
+- Deployed operator image: `coxswain-controller:i284-2a73073`.
+  - `evidence.txt:7-8`: `operator: coxswain-controller:i284-2a73073 (built from
+    branch fix/i284a-clone-netpol @ 2a73073)`.
+  - `evidence.txt:41`: `### 3. operator (config/dev render, image i284-2a73073)`.
+  - `evidence.txt:48`: `--memory-writer-image=coxswain-controller:i284-2a73073`.
+- `docker image inspect coxswain-controller:i284-2a73073`:
+  created `2026-12-04T05:12:07.88004081Z`,
+  id `sha256:d3cbff319cca4a8bc9ce246b5c8b652d480020df05cb915e5e6f7d46768184d5`
+  (RepoDigests empty — a local build, not a registry pull).
+- Recorded source commit: `2a73073` (per `evidence.txt:8`). `git log -1`:
+  ```
+  $ git log -1 --format="%h  %cI  %s" 2a73073
+  2a73073  2026-12-04T04:55:58+00:00  I284: gofmt the N1 proxy-Ready hold (lint)
+  $ git branch -r --contains 2a73073
+    origin/fix/i284a-clone-netpol
+  ```
+  The image was created 05:12:07Z, after the 04:55:58Z commit — consistent with a
+  same-day build of that commit.
+- The I284A PR (#560) was merged to `main` as `9e0680d` ("I284 (D146 (a), part
+  1): the first clone runs in its own Job with its own NetworkPolicy (#560)",
+  2026-12-04T07:46:52Z). The deployed build (`2a73073`) is the round-2 head,
+  earlier than that squash. This note's I284A code citations are pinned to
+  `2a73073`, the deployed commit.
+
+### D154 run (`.samples/d154-p22-20261204/`)
+
+- Deployed operator image (during the run): `coxswain-controller:d154-p22`.
+  - `README.md:11-13`: "Operator built from the PR branch at `c18bad3` (the
+    round-2 head; the `d154-p22` image was created 13:39:37Z, after `c18bad3`
+    was committed 13:26:09Z, so it is a build of `c18bad3`):
+    `coxswain-controller:d154-p22`".
+  - `README.md:15`: `--memory-writer-image=coxswain-controller:d154-p22`.
+  - `raw/pod-loop-d154-p22-sandbox.json:194` and `:238`: the `memory-copy-in` /
+    `init-phase` init containers use `image: coxswain-controller:d154-p22`.
+- `docker image inspect coxswain-controller:d154-p22`:
+  created `2026-12-04T13:39:37.298138196Z`,
+  id `sha256:ab89839366f449ee04148154b711bf330cded4dd842a863c541b933da2f651da`
+  (RepoDigests empty — a local build).
+- Recorded source commit: `c18bad3` (per `README.md:11-13`, "the `d154-p22`
+  image was created 13:39:37Z, after `c18bad3` was committed 13:26:09Z, so it
+  is a build of `c18bad3`"), `git log -1`:
+  ```
+  $ git log -1 --format="%h  %cI  %s" c18bad3
+  c18bad3  2026-12-04T13:26:09+00:00  D154(a) review P3-3: stop d154InitBinary from leaking its temp build dir
+  ```
+  The image was created 13:39:37Z, after the 13:26:09Z commit — consistent with a
+  same-day build of that commit.
+- The D154 PR (#567) was merged to `main` as `886c2b3` ("D154 (a): shell-free
+  sandbox init containers (operator-image binary) (#567)"). The deployed build
+  (`c18bad3`) is the round-2 head, earlier than that squash.
+- Pre-run baseline image (**not** deployed during the run):
+  `coxswain-controller:main-0f5b84b`.
+  - `README.md:22`: "The cluster was restored to
+    `coxswain-controller:main-0f5b84b` (original image + args)" — i.e. it was the
+    baseline the cluster was returned to **after** the run.
+  - `docker image inspect coxswain-controller:main-0f5b84b`:
+    created `2026-11-29T17:41:50.434622044Z`,
+    id `sha256:bb7e2ab6f336a759824f3b629ae2cd4c384d3de03d8c00c3c4cc41f602eef4ec`.
+  - `git log -1 0f5b84b`:
+    ```
+    $ git log -1 --format="%h  %cI  %s" 0f5b84b
+    0f5b84b  2026-12-03T22:08:04+00:00  SA3: the hook layer (Hooks §1-§4) (#561)
+    ```
+  - Data-quality observation: the image id `bb7e2ab6f336…` is shared with the
+    tags `i284-4c6806b` and `i286-43237f3` (the same 11-29 image), so the
+    `main-0f5b84b` tag does not correspond to a 12-03 build — it is a retag of an
+    earlier image. Noted as a data-quality flag; it does not affect the finding,
+    because `main-0f5b84b` was not the image deployed during either run.
+
+### What this section establishes (and does not)
+
+- **Establishes:** the two runs deployed two different, same-day builds — the
+  I284A round-2 head (`2a73073`) and the D154 round-2 head (`c18bad3`) — and the
+  runs' own records (`evidence.txt`, `README.md`) name those source commits.
+- **Does not establish:** that either deployed build is the final merged (squash)
+  build of its PR. Both runs ran at the round-2 head; the PRs were merged later
+  (`9e0680d` for I284A/#560, `886c2b3` for D154/#567).
+- **Retraction:** the earlier draft's claim that the images were "mislabeled" and
+  the runs "not the reviewed builds" was a misreading (it attributed the D154
+  pre-run baseline tag `main-0f5b84b` to the run, and misdated `2a73073`).
 
 ## 11. What the runs do and don't prove
 
@@ -326,7 +396,8 @@ indication that it is not build-specific. But the runs **cannot** be cited as
 - F6 recreate is bounded (3 attempts) and, in I284A, exhausted → Loop `Failed`.
 - The **clone-evidence-loss** path (Job succeeded, pod gone, `baseCommit` unset)
   is active and deletes the clone Job to re-run the clone.
-- The behaviour **reproduces across two different (mislabelled) builds**.
+- The behaviour **reproduces across two different builds** (the I284A and D154
+  round-2 heads).
 
 **Do not prove / still open:**
 - That the reviewed I284A / D154 builds pass their acceptance (build provenance,

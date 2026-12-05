@@ -4,7 +4,7 @@
 // SA2b (I289): a minimal coding agent package. Its four tools are host-side
 // (the runtime runs function tools in node, not in the isolate): they read,
 // write and edit files under the workspace (the engine's cwd) and run a
-// command through the sandbox's /bin/sh.
+// command as an argv array, spawned directly with no shell (D156).
 import { defineAgent, defineHook, defineModel, definePrompt, defineTool } from '@standardagents/spec';
 import { z } from 'zod';
 import { lstat, readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises';
@@ -177,12 +177,12 @@ class BoundedStream {
 }
 
 const runCommandTool = defineTool({
-  description: 'Run a command in the workspace (through /bin/sh) and return its exit code, stdout and stderr. Use it to build, vet and test.',
+  description: 'Run one command in the workspace (spawned directly as an argv array, with no shell) and return its exit code, stdout and stderr. Use it to build, vet and test.',
   args: z.object({
-    command: z.string().describe('the command line to run'),
+    argv: z.array(z.string()).min(1).describe('the command as argv: argv[0] is the program, the rest are its arguments. No shell is involved, so pass arguments separately — pipes, redirects, && and ; are not interpreted.'),
     timeoutMs: z.number().int().positive().max(CMD_MAX_TIMEOUT_MS).optional().describe(`wall-clock limit in ms (default ${CMD_DEFAULT_TIMEOUT_MS}, max ${CMD_MAX_TIMEOUT_MS})`),
   }),
-  execute: async (_state: unknown, args: { command: string; timeoutMs?: number }) => {
+  execute: async (_state: unknown, args: { argv: string[]; timeoutMs?: number }) => {
     const timeout = args.timeoutMs ?? CMD_DEFAULT_TIMEOUT_MS;
     try {
       // The child inherits the runtime's full environment. That is
@@ -190,12 +190,20 @@ const runCommandTool = defineTool({
       // design — the model is reached only through the model-proxy, and the
       // proxy's key is mounted into the proxy container, not this one.
       //
+      // D156: argv, spawned directly with shell: false — the model's string
+      // is never parsed by a shell, so metacharacters ($HOME, backticks,
+      // $(...), pipes, &&, ;) in an argument are passed through literally,
+      // and a string the model meant as a command line cannot run a second
+      // command. One command per call: the model runs the steps separately
+      // instead of chaining them (the prompt says so).
+      //
       // detached: the command leads its own process group, so a kill reaches
-      // its whole tree (sh forks its children; killing sh alone would orphan
-      // them — an orphaned `sleep` or `go test` binary would otherwise keep
-      // running in the sandbox and hold the runtime's stdio pipes).
+      // its whole tree (a command forks its children; killing the program
+      // alone would orphan them — an orphaned `sleep` or `go test` binary
+      // would otherwise keep running in the sandbox and hold the runtime's
+      // stdio pipes).
       const { code, signal, stdout, stderr, timedOut } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean }>((r) => {
-        const child = spawn('/bin/sh', ['-c', args.command], { cwd: process.cwd(), detached: true });
+        const child = spawn(args.argv[0], args.argv.slice(1), { cwd: process.cwd(), detached: true, shell: false });
         const out = new BoundedStream();
         const err = new BoundedStream();
         let done = false;
@@ -204,11 +212,12 @@ const runCommandTool = defineTool({
         const groupAlive = () => {
           try { process.kill(-child.pid!, 0); return true; } catch { return false; } };
         // Sweep the group after the command's own process is gone (or after
-        // the timeout kill): a backgrounded child (sh -c 'sleep 300 &') can
-        // still hold the group and our stdio pipes. SIGTERM first, then a
-        // bounded poll, then SIGKILL — so a command's stragglers do not
-        // outlive the tool (and the poll timers keep the CLI alive until the
-        // group is actually dead, which is the guarantee).
+        // the timeout kill): a command that backgrounds a child (e.g. the
+        // model runs sh itself with `sleep 300 &`) can still hold the group
+        // and our stdio pipes. SIGTERM first, then a bounded poll, then
+        // SIGKILL — so a command's stragglers do not outlive the tool (and
+        // the poll timers keep the CLI alive until the group is actually
+        // dead, which is the guarantee).
         const sweepGroup = async () => {
           killGroup('SIGTERM');
           const deadline = Date.now() + 2000;
@@ -254,8 +263,9 @@ const coding_prompt = definePrompt({
   model: 'lab_qwen',
   prompt: [
     'You are a coding agent working in the workspace (the current directory).',
-    'Tools: readFile (view a file), writeFile (create or replace a file), editFile (replace an exact text span; it must occur exactly once), runCommand (run a command through /bin/sh and see its exit code, stdout and stderr).',
+    'Tools: readFile (view a file), writeFile (create or replace a file), editFile (replace an exact text span; it must occur exactly once), runCommand (run one command as an argv array — spawned directly, with no shell — and see its exit code, stdout and stderr).',
     'Workflow: 1. Read the task. 2. Read the relevant source and test files. 3. Make the smallest change that achieves the task (editFile for existing files, writeFile for new ones). 4. Verify with runCommand (build, vet, and test as the project needs) until the checks pass. 5. Finish by replying with one line summarizing the change you made.',
+    'runCommand runs one command per call: pass the program and its arguments as the argv array (argv[0] the program, the rest its arguments). There is no shell — pipes, redirects, && and ; are not interpreted, so run a separate command for each step instead of chaining them.',
     'Keep the workspace clean: every file you leave in the workspace is committed as part of your change, so delete scratch files (and compiled test binaries) you no longer need.',
     'Do not modify test files or any file the task says is protected. Do not claim a check passed unless runCommand showed it pass.',
   ].join(' '),

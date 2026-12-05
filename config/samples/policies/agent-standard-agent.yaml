@@ -20,10 +20,15 @@
 #     learn run do not show it (they show the runner's git); why is not known. The
 #     enforced O3 run is what shows the list is enough;
 #   - the shell. D46 rejects an agent exec list without /bin/sh
-#     (ExecListMissingShell). Before SA2b the harness ran none; SA2b's coding
-#     package uses it (runCommand runs commands through /bin/sh -c). That
-#     conflicts with D154(b)/I288's shell=none acceptance for this harness —
-#     recorded as the owner's decision on the SA2b PR (P2-b).
+#     (ExecListMissingShell), so the list carries it. Before SA2b the
+#     harness ran none. SA2b's coding package first used it (runCommand ran
+#     commands through /bin/sh -c), which conflicted with D154(b)/I288's
+#     shell=none acceptance for this harness (recorded as the owner's
+#     decision, P2-b); D156 (the owner's decision, 12-05) resolved it:
+#     runCommand now takes an argv array and spawns with no shell, so the
+#     coding package runs no shell — /bin/sh here is the D46-required entry,
+#     not a used one (the runtime's go and the runner's git and node are the
+#     real execs).
 #
 # No files list: an enforced files list is an allowlist too, and it would also have to
 # hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is

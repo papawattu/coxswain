@@ -1,0 +1,6 @@
+{"time":"2026-12-05T10:16:01Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"i284b-dns-proxy.samples.svc.cluster.local.","detail":"qtype=A rcode=NOERROR answers=10.106.192.209"}
+{"time":"2026-12-05T10:16:01Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"i284b-dns-proxy.samples.svc.cluster.local.","detail":"qtype=AAAA rcode=NOERROR"}
+{"time":"2026-12-05T10:17:03Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"i284b-dns-proxy.samples.svc.cluster.local.","detail":"qtype=AAAA rcode=NOERROR"}
+{"time":"2026-12-05T10:17:03Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"i284b-dns-proxy.samples.svc.cluster.local.","detail":"qtype=A rcode=NOERROR answers=10.106.192.209"}
+{"time":"2026-12-05T10:17:51Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"gitea.samples.svc.cluster.local.","detail":"qtype=AAAA rcode=NOERROR"}
+{"time":"2026-12-05T10:17:51Z","loop":"i284b-dns","namespace":"samples","source":"dns-forwarder","action":"query","target":"gitea.samples.svc.cluster.local.","detail":"qtype=A rcode=NOERROR answers=10.107.220.150"}

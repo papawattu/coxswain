@@ -88,6 +88,11 @@ spec:
         # image with coxswain-memory-write). Emitted BEFORE manager.args so a
         # --memory-writer-image in values overrides it (last flag wins).
         - --memory-writer-image={{ .Values.manager.image.repository | default "controller" }}{{- if not (contains "@" (.Values.manager.image.repository | default "controller")) }}:{{ .Values.manager.image.tag | default .Chart.AppVersion }}{{- end }}
+        # I284 part 2 / D146 (a): the per-Loop DNS forwarder pod runs the
+        # operator's own image too (the chart has no separate forwarder image
+        # value; manager.image IS the image). Same emit-before-manager.args
+        # rule as --memory-writer-image.
+        - --dns-forwarder-image={{ .Values.manager.image.repository | default "controller" }}{{- if not (contains "@" (.Values.manager.image.repository | default "controller")) }}:{{ .Values.manager.image.tag | default .Chart.AppVersion }}{{- end }}
         {{- range .Values.manager.args }}
         - {{ tpl . $ }}
         {{- end }}

@@ -318,6 +318,11 @@ func s5aDriveToVerifying(ns, name string) *LoopReconciler {
 	// Implementing claim WITH the headCommit (the operator pins it on the
 	// Implementing -> Verifying advance).
 	s5aClaimPod(ns, name, "Implementing", s5aHeadCommit)
+	// I284b (round 2): the verify gate holds until the forwarder is owned +
+	// Ready; mark it before the advance reconcile (the in-cluster-repo path
+	// creates the Job directly on that advance, so the d61 loop below never
+	// runs).
+	d61WaitForwarderReady(ctx, ns, name)
 	s5aReconcile(r, ns, name)
 	// D61 (I90): the verify-egress hold requires the egress proxy pod to be
 	// Ready and owned before the verify Job is created (an external repo like
@@ -2350,6 +2355,9 @@ func d61ReadyVerifyProxy(r *LoopReconciler, ns, name string) {
 		if k8sClient.Get(ctx, types.NamespacedName{Name: name + "-verify-1", Namespace: ns}, job) == nil {
 			return
 		}
+		// I284b (round 2): the verify gate also holds until the forwarder pod
+		// is owned + Ready; drive it too (envtest has no kubelet).
+		d61ReadyDNSForwarder(ctx, ns, name)
 		// Otherwise, mark the operator's egress proxy pod Ready (so the next
 		// reconcile's hold passes). If the pod doesn't exist yet (the operator
 		// hasn't created it), the next reconcile creates it; if it was
@@ -2382,6 +2390,55 @@ func d61ReadyVerifyProxy(r *LoopReconciler, ns, name string) {
 	job := &batchv1.Job{}
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-verify-1", Namespace: ns}, job)).To(Succeed(),
 		"D61: the verify Job must be created once the egress proxy pod is Ready (the hold passed)")
+}
+
+// d61WaitForwarderReady marks the operator's own forwarder pod (name+"-dns")
+// Ready, retrying until the pod exists and is marked (bounded: the pod is
+// created on one of the driver's earlier reconciles). envtest has no
+// kubelet, so nothing else will mark it.
+func d61WaitForwarderReady(ctx context.Context, ns, name string) {
+	for range 30 {
+		d61ReadyDNSForwarder(ctx, ns, name)
+		if forwarderPodReady(ctx, ns, name) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// forwarderPodReady reports whether the name+"-dns" pod exists and is Ready.
+func forwarderPodReady(ctx context.Context, ns, name string) bool {
+	pod := &corev1.Pod{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: name + "-dns", Namespace: ns}, pod); err != nil {
+		return false
+	}
+	return isPodReady(pod)
+}
+
+// d61ReadyDNSForwarder marks the operator's own forwarder pod (name+"-dns")
+// Ready (envtest has no kubelet; the same convention as d61ReadyVerifyProxy).
+// The I284b round-2 verify gate holds until the forwarder is owned + Ready,
+// so the driver loops call it each iteration until the Job exists.
+func d61ReadyDNSForwarder(ctx context.Context, ns, name string) {
+	pod := &corev1.Pod{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: name + "-dns", Namespace: ns}, pod); err != nil {
+		return // not created yet; the next iteration retries
+	}
+	if isPodReady(pod) {
+		return
+	}
+	// Mark Ready only the operator's OWN pod: a foreign (uncontrolled) pod
+	// stays held by design (the gate specs assert exactly that).
+	loop := &coxv1alpha1.Loop{}
+	if k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop) != nil ||
+		!metav1.IsControlledBy(pod, loop) {
+		return
+	}
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.Conditions = []corev1.PodCondition{{
+		Type: corev1.PodReady, Status: corev1.ConditionTrue,
+	}}
+	_ = k8sClient.Status().Update(ctx, pod)
 }
 
 // d61EgressPod plants a FOREIGN (ownerless) egress proxy pod for the Loop
@@ -2447,6 +2504,9 @@ func s5aDriveToVerifyingWithReconciler(r *LoopReconciler, ns, name string) {
 	// Implementing claim WITH the headCommit (the operator pins it on the
 	// Implementing -> Verifying advance).
 	s5aClaimPod(ns, name, "Implementing", s5aHeadCommit)
+	// I284b (round 2): the verify gate holds until the forwarder is owned +
+	// Ready; mark it before the advance reconcile.
+	d61WaitForwarderReady(ctx, ns, name)
 	s5aReconcile(r, ns, name)
 	// D61 (I90): drive the operator's own egress proxy pod Ready so the
 	// verify-egress hold passes (mirrors s5aDriveToVerifying).

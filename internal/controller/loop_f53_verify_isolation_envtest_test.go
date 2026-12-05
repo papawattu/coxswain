@@ -70,7 +70,7 @@ var _ = Describe("F53: the verify Job isolates the checks and is time-bounded", 
 		loop.Status.BaseCommit = s5aBaseCommit
 		loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: s5aHeadCommit}
 		r := &LoopReconciler{}
-		return r.buildVerifyJobSpec(loop)
+		return r.buildVerifyJobSpec(loop, "")
 	}
 
 	// f53Mount returns the named volume mount on a container (nil when absent).

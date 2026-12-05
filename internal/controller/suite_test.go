@@ -21,12 +21,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -154,6 +159,85 @@ var _ = BeforeSuite(func() {
 	Eventually(func() bool {
 		return loopCache.WaitForCacheSync(ctx)
 	}, "10s").Should(BeTrue())
+
+	// I284b (round 2): the forwarder readiness gate holds the sandbox until
+	// the per-Loop forwarder pod is owned + Ready. envtest has no kubelet, so
+	// a forwarder pod the controller creates would hold every spec's sandbox
+	// forever; mark it Ready as soon as it appears (the same convention the
+	// proxy-pod Ready markers use). The dedicated i284b-gate-ns namespace is
+	// SKIPPED: the gate specs there assert the hold itself. The marker is
+	// WATCH-driven (a 2s tick races fast driver loops that reconcile the same
+	// ms after the pod is created): a pod informer marks the pod Ready within
+	// the watch latency, plus a 500ms ticker backstop.
+	markOne := func(ctx context.Context, name, ns string) {
+		if ns == "i284b-gate-ns" {
+			return
+		}
+		latest := &corev1.Pod{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, latest); err != nil {
+			return
+		}
+		for _, c := range latest.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				return
+			}
+		}
+		latest.Status.Conditions = append(latest.Status.Conditions, corev1.PodCondition{
+			Type: corev1.PodReady, Status: corev1.ConditionTrue,
+		})
+		// Conflicts are expected while the controller also writes; the next
+		// watch event or tick retries.
+		_ = k8sClient.Status().Update(ctx, latest)
+	}
+	markCache, err := cache.New(cfg, cache.Options{
+		Scheme: scheme.Scheme,
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{
+				"app.kubernetes.io/component": "dns-forwarder",
+			})},
+		},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	go func() {
+		_ = markCache.Start(ctx)
+	}()
+	Eventually(func() bool {
+		return markCache.WaitForCacheSync(ctx)
+	}, "10s").Should(BeTrue())
+	markInformer, err := markCache.GetInformer(ctx, &corev1.Pod{})
+	Expect(err).NotTo(HaveOccurred())
+	_, err = markInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				markOne(ctx, pod.Name, pod.Namespace)
+			}
+		},
+		UpdateFunc: func(_, obj any) {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				markOne(ctx, pod.Name, pod.Namespace)
+			}
+		},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			list := &corev1.PodList{}
+			if err := k8sClient.List(ctx, list,
+				client.MatchingLabels{"app.kubernetes.io/component": "dns-forwarder"}); err != nil {
+				continue
+			}
+			for i := range list.Items {
+				markOne(ctx, list.Items[i].Name, list.Items[i].Namespace)
+			}
+		}
+	}()
 })
 
 var _ = AfterSuite(func() {

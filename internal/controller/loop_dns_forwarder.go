@@ -412,3 +412,30 @@ func (r *LoopReconciler) clearDNSForwarderNotReady(loop *v1alpha1.Loop) {
 			fmt.Sprintf("the dns forwarder %s is Ready", dnsForwarderPodName(loop.Name)))
 	}
 }
+
+// dnsForwarderServiceClusterIP reads the forwarder Service's ClusterIP (the
+// address the sandbox's and verify's dnsConfig names as the nameserver).
+// Returns the ClusterIP (empty when the Service does not exist or has not yet
+// been assigned a ClusterIP), a notReady flag (true when the ClusterIP is not
+// yet known — the sandbox/verify hold until it is), and an error (a real read
+// failure; the caller fails closed).
+//
+// The ClusterIP is assigned by the apiserver when the Service is created, but
+// the cached Get may return the Service before the ClusterIP is populated (a
+// brief window). The hold is therefore on the ClusterIP being non-empty, not
+// on the Service existing.
+func (r *LoopReconciler) dnsForwarderServiceClusterIP(ctx context.Context, loop *v1alpha1.Loop) (string, bool, error) {
+	svc := &corev1.Service{}
+	key := client.ObjectKey{Namespace: loop.Namespace, Name: dnsForwarderServiceName(loop.Name)}
+	err := r.Get(ctx, key, svc)
+	if apierrors.IsNotFound(err) {
+		return "", true, nil
+	}
+	if err != nil {
+		return "", true, fmt.Errorf("read dns forwarder Service %s: %w", key.Name, err)
+	}
+	if svc.Spec.ClusterIP == "" {
+		return "", true, nil
+	}
+	return svc.Spec.ClusterIP, false, nil
+}

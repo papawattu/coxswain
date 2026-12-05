@@ -193,6 +193,9 @@ func f73DrainWarningEvents(rec *record.FakeRecorder) []string {
 		select {
 		case e := <-rec.Events:
 			if strings.HasPrefix(e, corev1.EventTypeWarning) {
+				if strings.Contains(e, "DNSForwarderNotReady") {
+					continue
+				}
 				out = append(out, e)
 			}
 		default:

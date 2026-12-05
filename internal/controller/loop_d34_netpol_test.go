@@ -126,17 +126,16 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 			Port:     intstrPtr(8080),
 		}))
 
-		// Egress rule 1: DNS to kube-dns in kube-system (P1-3).
+		// Egress rule 1: DNS to the forwarder (I284 part 2 / D146 (a) routing).
 		dnsEgress := np.Spec.Egress[1]
 		Expect(dnsEgress.To).To(HaveLen(1))
 		dnsPeer := dnsEgress.To[0]
-		Expect(dnsPeer.NamespaceSelector).ToNot(BeNil())
-		Expect(dnsPeer.NamespaceSelector.MatchLabels).To(HaveKeyWithValue(
-			"kubernetes.io/metadata.name", "kube-system",
-		))
 		Expect(dnsPeer.PodSelector).ToNot(BeNil())
 		Expect(dnsPeer.PodSelector.MatchLabels).To(HaveKeyWithValue(
-			"k8s-app", "kube-dns",
+			"app.kubernetes.io/component", "dns-forwarder",
+		))
+		Expect(dnsPeer.PodSelector.MatchLabels).To(HaveKeyWithValue(
+			"coxswain.io/dns-forwarder-for", "agent-np",
 		))
 		Expect(dnsEgress.Ports).To(ContainElement(networkingv1.NetworkPolicyPort{
 			Protocol: new(corev1.ProtocolUDP),

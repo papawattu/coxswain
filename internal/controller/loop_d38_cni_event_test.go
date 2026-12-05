@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -73,7 +74,8 @@ var _ = Describe("D38 NetworkEnforced condition-change Event", func() {
 
 	// drainEvents drains the FakeRecorder's event CHANNEL into a slice so it
 	// can be asserted with ContainElement. (Gomega's ContainElement only works
-	// on slices/arrays/maps, not channels.)
+	// on slices/arrays/maps, not channels.) Filters out the
+	// DNSForwarderNotReady event (not related to the CNI enforcement check).
 	drainEvents := func() []string {
 		var out []string
 	Loop:
@@ -82,6 +84,9 @@ var _ = Describe("D38 NetworkEnforced condition-change Event", func() {
 			case e, ok := <-recorder.Events:
 				if !ok {
 					break Loop
+				}
+				if strings.Contains(e, "DNSForwarderNotReady") {
+					continue
 				}
 				out = append(out, e)
 			default:

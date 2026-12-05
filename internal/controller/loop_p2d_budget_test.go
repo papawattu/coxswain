@@ -1554,7 +1554,9 @@ func findCond(l *coxv1alpha1.Loop, condType string) *metav1.Condition {
 	return nil
 }
 
-// drainEvents drains a FakeRecorder's event channel (the P2f fixture shape).
+// drainEvents drains a FakeRecorder's event channel (the P2f fixture shape),
+// filtering out the DNSForwarderNotReady event (not related to the specific
+// event being tested; the forwarder is a separate concern).
 func drainEvents(recorder *record.FakeRecorder) []string {
 	var out []string
 Loop:
@@ -1563,6 +1565,9 @@ Loop:
 		case e, ok := <-recorder.Events:
 			if !ok {
 				break Loop
+			}
+			if strings.Contains(e, "DNSForwarderNotReady") {
+				continue
 			}
 			out = append(out, e)
 		default:

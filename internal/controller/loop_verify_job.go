@@ -396,6 +396,26 @@ func (r *LoopReconciler) ensureVerifyJob(ctx context.Context, loop *coxv1alpha1.
 			return errVerifyProxyNotReady
 		}
 	}
+	// I284 part 2 / D146 (a) routing: the verify Job's pod also resolves
+	// through the per-Loop forwarder (dnsPolicy None — the forwarder is the
+	// only DNS route). The forwarder must be Ready before the verify Job is
+	// created (the verify pod's dnsConfig names the forwarder Service's
+	// ClusterIP). The forwarder is ensured by ensureDNSForwarder (which runs
+	// before ensureVerifyJob in the reconcile), so the Service + ClusterIP
+	// should exist by now. If not (a transient read failure or a fresh
+	// cluster where the Service was just created), hold the verify Job and
+	// requeue.
+	dnsClusterIP, dnsNotReady, dnsErr := r.dnsForwarderServiceClusterIP(ctx, loop)
+	if dnsErr != nil {
+		return dnsErr
+	}
+	if dnsNotReady {
+		if r.Recorder != nil {
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, "VerifyHeldForDNSForwarder",
+				"verify Job %s held: the dns forwarder Service's ClusterIP is not yet assigned", name)
+		}
+		return errVerifyProxyNotReady
+	}
 	// Create the fresh Job. If the name is still taken (a stale Job from a
 	// prior reconcile's deletion has not gone away yet), the Create returns
 	// AlreadyExists: requeue and retry, never silently skip (the new pin
@@ -409,7 +429,7 @@ func (r *LoopReconciler) ensureVerifyJob(ctx context.Context, loop *coxv1alpha1.
 				verifyCommitAnnotation: loop.Status.CurrentVerify.VerifiedCommit,
 			},
 		},
-		Spec: r.buildVerifyJobSpec(loop),
+		Spec: r.buildVerifyJobSpec(loop, dnsClusterIP),
 	}
 	if err := ctrl.SetControllerReference(loop, job, r.Scheme); err != nil {
 		return fmt.Errorf("set owner on verify job %s: %w", name, err)
@@ -1195,7 +1215,7 @@ echo "import-agent ok"
 // buildVerifyJobSpec builds the verify Job's spec: the init containers in
 // evidence order + the no-op main container + restartPolicy Never +
 // backoffLimit 0 (B3b: exactly one run).
-func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobSpec {
+func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP string) batchv1.JobSpec {
 	baseImage := r.verifyJobImage()
 	verifyCommit := loop.Status.CurrentVerify.VerifiedCommit
 	baseCommit := loop.Status.BaseCommit
@@ -1588,6 +1608,15 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 			ObjectMeta: metav1.ObjectMeta{Labels: verifyJobLabels(loop.Name)},
 			Spec: corev1.PodSpec{
 				RestartPolicy: never,
+				// I284 part 2 / D146 (a) routing: the verify Job's pod resolves
+				// through the per-Loop forwarder (dnsPolicy None — the forwarder
+				// is the only DNS route; the netpol fence blocks the direct
+				// kube-dns path). The forwarder records every query (the Q4 audit)
+				// and forwards to the cluster DNS.
+				DNSPolicy: corev1.DNSNone,
+				DNSConfig: &corev1.PodDNSConfig{
+					Nameservers: []string{dnsClusterIP},
+				},
 				// F66: the Job's containers run agent-chosen code (check-* runs
 				// the agent's tests, import-agent its repo). They make no API
 				// calls, so no token belongs in them. This is not a tidiness
@@ -1733,8 +1762,20 @@ func (r *LoopReconciler) ensureVerifyNetworkPolicy(ctx context.Context, loop *co
 		return nil
 	}
 	name := loop.Name + "-verify-netpol"
+	// I284 part 2 / D146 (a) routing: the verify pod's DNS egress goes to the
+	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
+	// netpol fence blocks the direct route; the forwarder records every query
+	// and forwards to the cluster DNS).
+	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{
+				"app.kubernetes.io/component":   "dns-forwarder",
+				"coxswain.io/dns-forwarder-for": loop.Name,
+			},
+		},
+	}
 	egress := []networkingv1.NetworkPolicyEgressRule{
-		{To: []networkingv1.NetworkPolicyPeer{dnsPeer()}, Ports: dnsPorts()},
+		{To: []networkingv1.NetworkPolicyPeer{dnsForwarderPeer}, Ports: dnsPorts()},
 	}
 	if peer := repoPeer(loop.Spec.Workspace.Repo, r.serviceNamespaceFromHost); peer != nil {
 		// An in-cluster repo: the direct repo-peer rule (no proxy hop).

@@ -826,6 +826,18 @@ func (r *LoopReconciler) phaseBootstrap(ctx context.Context, loop *coxv1alpha1.L
 	// sandbox Suspended meanwhile.
 	r.ensureAgentNetPolBeforeSandbox(ctx, loop)
 
+	// I284 part 2 / D146 (a) routing: the forwarder Service must exist before
+	// the sandbox is created (the sandbox's dnsConfig names the forwarder
+	// Service's ClusterIP; the gate in ensureSandbox holds the sandbox until
+	// the ClusterIP is known). The forwarder Service is created by
+	// ensureDNSForwarder (which also creates the forwarder pod + netpol);
+	// calling it here (before ensureSandbox) ensures the Service exists on
+	// the first reconcile, so the sandbox is created on the first reconcile
+	// (not held for an extra reconcile).
+	if err := r.ensureDNSForwarder(ctx, loop); err != nil {
+		return false, false, 0, err
+	}
+
 	memoryRequeue, err := r.ensureSandbox(ctx, loop, pauseBlocked)
 	if err != nil {
 		return false, false, 0, err
@@ -2745,6 +2757,25 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		memoryRequeue = r.surfaceMemoryPVCUnbound(ctx, loop, memoryPVCName(loop))
 	}
 
+	// I284 part 2 / D146 (a) routing: the sandbox's dnsConfig names the
+	// forwarder Service's ClusterIP (dnsPolicy None — the forwarder is the
+	// only DNS route). The ClusterIP is assigned by the apiserver when the
+	// Service is created (by ensureDNSForwarder, which runs later in the same
+	// reconcile pass), so a fresh Loop's first pass holds the sandbox until
+	// the ClusterIP is known. The hold is a short requeue (the ClusterIP is
+	// populated within one reconcile of the Service create).
+	dnsClusterIP, dnsNotReady, dnsErr := r.dnsForwarderServiceClusterIP(ctx, loop)
+	if dnsErr != nil {
+		return 0, dnsErr
+	}
+	if dnsNotReady && !isTerminalPhase(loop.Status.Phase) && !loopPaused(loop) {
+		r.surfaceDNSForwarderNotReady(loop, "the forwarder Service's ClusterIP is not yet assigned")
+		return time.Second, nil
+	}
+	if !dnsNotReady {
+		r.clearDNSForwarderNotReady(loop)
+	}
+
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, desired, func() error {
 		// C1 (ADR-0006 item 4): the sandbox pod is a zero-credential, hardened
 		// boundary. No SA token automount; the agent is non-root, drops all caps,
@@ -2804,16 +2835,20 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		noShare := false
 		desired.Spec.PodTemplate.Spec.ShareProcessNamespace = &noShare
 		desired.Spec.PodTemplate.Spec.AutomountServiceAccountToken = &falseP
-		// ndots:1 so the agent's resolver sends absolute names for the
-		// in-cluster Service URLs (COX_MODEL_BASE_URL, HTTPS_PROXY) without
-		// search-suffix expansion. KubeArmor's matchDNSQueries is an allowlist
-		// of the bare Service FQDNs; with ndots:5 (the k8s default) the
-		// resolver first queries <name>.<search-suffix> which is NOT on the
-		// allowlist, so KubeArmor denies the lookup (EPERM) and the agent
-		// cannot resolve the proxy or egress proxy Service names.
+		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
+		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
+		// DNS route; the netpol fence blocks the direct kube-dns path). The
+		// forwarder records every query (the Q4 audit), forwards to the
+		// cluster DNS, and the KubeArmorPolicy's matchDNSQueries has a DNS
+		// route of its own. ndots:1 (the agent's resolver sends absolute
+		// names for the in-cluster Service URLs without search-suffix
+		// expansion — KubeArmor's matchDNSQueries is an allowlist of the bare
+		// Service FQDNs).
 		ndotsVal := "1"
+		desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
 		desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
-			Options: []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndotsVal}},
+			Nameservers: []string{dnsClusterIP},
+			Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndotsVal}},
 		}
 		// I35: fsGroup so the /workspace + /scratch emptyDir volumes are owned by
 		// the agent's UID (writable). Set on the pod security context.
@@ -5458,8 +5493,22 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 			Ports: []networkingv1.NetworkPolicyPort{{Port: intstrPtr32(egressProxyPort), Protocol: new(corev1.ProtocolTCP)}},
 		})
 	}
+	// I284 part 2 / D146 (a) routing: the agent's DNS egress goes to the
+	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
+	// netpol fence blocks the direct route; the forwarder records every query
+	// and forwards to the cluster DNS). The forwarder pod is in the same
+	// namespace as the agent; the podSelector selects it by component + the
+	// per-Loop for-label.
+	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{
+				"app.kubernetes.io/component":   "dns-forwarder",
+				"coxswain.io/dns-forwarder-for": loopName,
+			},
+		},
+	}
 	agentEgress = append(agentEgress, networkingv1.NetworkPolicyEgressRule{
-		To:    []networkingv1.NetworkPolicyPeer{dnsPeer()},
+		To:    []networkingv1.NetworkPolicyPeer{dnsForwarderPeer},
 		Ports: dnsPorts(),
 	})
 	// I284 / D146 (a): the first clone no longer runs in this pod (it used to

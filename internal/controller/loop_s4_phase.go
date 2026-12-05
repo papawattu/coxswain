@@ -149,6 +149,24 @@ type PhaseClaim struct {
 	// lessons). An absent field (pre-P5b runners) is false: no lessons
 	// proposed, no writer Job.
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
+	// TerminationKey is the identity of the termination the live reader read
+	// the claim from (I47 follow-up): "<pod UID>/<container name>/<the
+	// termination's FinishedAt>". The key deliberately does NOT include a
+	// RestartCount-derived "incarnation": the kubelet raises RestartCount only
+	// when it starts a NEW container instance, so during the CrashLoopBackOff
+	// Waiting after a run exits, RestartCount still equals the exited instance's
+	// count, and a RestartCount-derived incarnation flips between the
+	// State.Terminated read and the LastTerminationState fallback read of the
+	// SAME termination (counting one termination twice). FinishedAt is stable
+	// across the State.Terminated and LastTerminationState reads of the same
+	// termination and changes for each new termination, so it is the dedupe key
+	// of the PhaseBlocked bounded count (a re-read of the same termination is the
+	// same claim — the live reader falls back to the agent container's
+	// LastTerminationState while the restarted agent runs — and must not
+	// count again; a new termination is a new attempt). Empty on claims that
+	// did not come from the live reader (test fakes); an empty key compares
+	// equal to a stored empty key, so such claims dedupe the same way.
+	TerminationKey string
 }
 
 // pausedConditionResumeTime returns the LastTransitionTime of the Paused
@@ -379,6 +397,23 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 			// Terminated so the retry is cheap and the message is stable.
 			return nil, fmt.Errorf("agent container terminated with a malformed claim: %w", err)
 		}
+		// The termination's identity (I47 follow-up P1, round 2): pod UID +
+		// the agent container + the FinishedAt of the termination the claim was
+		// read from. The key deliberately does NOT include a RestartCount-derived
+		// "incarnation": the kubelet raises RestartCount only when it starts a NEW
+		// container instance, so during the CrashLoopBackOff Waiting after a run
+		// exits, RestartCount still equals the exited instance's count, and a
+		// RestartCount-derived incarnation flips between the State.Terminated read
+		// and the LastTerminationState fallback read of the SAME termination
+		// (counting one termination twice). FinishedAt is stable across the
+		// State.Terminated and LastTerminationState reads of the same termination
+		// and changes for each new termination, so a re-read of this termination
+		// (every reconcile while the restarted agent runs, a pod event, an
+		// operator restart) is the SAME claim and counts at most once; a new
+		// termination (a new FinishedAt, or a recreated pod with a new UID) is a
+		// new attempt.
+		claim.TerminationKey = string(pod.UID) + "/" + cs.Name + "/" +
+			terminated.FinishedAt.UTC().Format(time.RFC3339Nano)
 		return claim, nil
 	}
 	// No agent container status yet (pod created, agent not registered).
@@ -449,6 +484,10 @@ func claimPhaseForAdvance(c *PhaseClaim) coxv1alpha1.LoopPhase {
 // the runner cannot import the operator's types, so the string value is the
 // contract, mirrored here).
 const claimSuccess = "success"
+
+// claimBlocked is the runner's result status for a blocked phase (the
+// ADR-0004 claim's "status" field; the runner's statusBlocked constant).
+const claimBlocked = "blocked"
 
 // recordPhaseClaim runs the S4 advance: it advances status.phase/
 // status.desiredPhase one step when the claim names the immediate-next phase
@@ -679,6 +718,29 @@ func progressEqual(a, b *coxv1alpha1.ProgressStatus) bool {
 		a.PlanAttempt == b.PlanAttempt && a.LessonsAvailable == b.LessonsAvailable
 }
 
+// isStalePlanningClaim (I42b) detects a Planning claim from a previous plan
+// attempt: a claim whose planAttempt differs from status.planAttempt, or a
+// claim with planAttempt 0 after a rejection (the mixed-version case where
+// the operator that processed the rejection did not increment
+// planAttempt). Returns true when the claim must be discarded (the caller
+// returns (false, changed, "")). The log calls are kept verbatim so the
+// operator's log stream is unchanged (extracted from
+// advancePhaseFromClaim for its gocyclo budget; no behavioural change).
+func isStalePlanningClaim(ctx context.Context, claim *PhaseClaim, loop *coxv1alpha1.Loop) bool {
+	if claim.ObservedPhase == coxv1alpha1.LoopPhasePlanning && claim.PlanAttempt != loop.Status.PlanAttempt {
+		logf.FromContext(ctx).Info("stale claim from a previous plan attempt ignored",
+			"claimPlanAttempt", claim.PlanAttempt,
+			"statusPlanAttempt", loop.Status.PlanAttempt)
+		return true
+	}
+	if claim.ObservedPhase == coxv1alpha1.LoopPhasePlanning && claim.PlanAttempt == 0 && loop.Status.Approval != nil && loop.Status.Approval.LastRejectionReason != "" {
+		logf.FromContext(ctx).Info("stale claim from a previous plan attempt ignored (rejection reason present, planAttempt 0)",
+			"claimPlanAttempt", claim.PlanAttempt)
+		return true
+	}
+	return false
+}
+
 // advancePhaseFromClaim (S4) reads the runner's ADR-0004 claim from the
 // sandbox pod's termination message and advances the phase machine. The claim
 // reader is the ONLY claim source (the legacy B1 seam that fell back to
@@ -830,15 +892,7 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// fresh claim with planAttempt > 0 is expected). This catches the
 		// mixed-version case where the operator that processed the rejection
 		// did not increment planAttempt.
-		if claim.ObservedPhase == coxv1alpha1.LoopPhasePlanning && claim.PlanAttempt != loop.Status.PlanAttempt {
-			logf.FromContext(ctx).Info("stale claim from a previous plan attempt ignored",
-				"claimPlanAttempt", claim.PlanAttempt,
-				"statusPlanAttempt", loop.Status.PlanAttempt)
-			return false, changed, ""
-		}
-		if claim.ObservedPhase == coxv1alpha1.LoopPhasePlanning && claim.PlanAttempt == 0 && loop.Status.Approval != nil && loop.Status.Approval.LastRejectionReason != "" {
-			logf.FromContext(ctx).Info("stale claim from a previous plan attempt ignored (rejection reason present, planAttempt 0)",
-				"claimPlanAttempt", claim.PlanAttempt)
+		if isStalePlanningClaim(ctx, claim, loop) {
 			return false, changed, ""
 		}
 		// S5a (OS5 P3): a CONSUMED claim is discarded, not re-consumed.
@@ -862,8 +916,12 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// from the claimed phase, so the same pod's claim is discarded on the
 		// very next reconcile. A BLOCKED claim still rides into progress (OS1
 		// observability of the runner's last word is unchanged) — a blocked
-		// claim never advances, so re-stamping it is idempotent and it is the
-		// runner's status, not a stale advance.
+		// claim never advances, so re-stamping PROGRESS with it is idempotent
+		// and it is the runner's status, not a stale advance. The re-read is
+		// NOT a no-op elsewhere: the I47 PhaseBlocked count is keyed to the
+		// claim's termination identity (loop_phase_block.go), so a re-read of
+		// the SAME termination does not re-count, while a new termination
+		// (the identity changes) does.
 		if claim.Status == claimSuccess && claim.ObservedPhase != loop.Status.Phase {
 			logf.FromContext(ctx).Info("claim already consumed (observedPhase no longer matches the current phase); discarding",
 				"observedPhase", claim.ObservedPhase,
@@ -951,6 +1009,25 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 			logf.FromContext(ctx).Info("runner detected a plan change; clearing the PlanApproved condition (re-entering the hold)",
 				"loop", loop.Name)
 		}
+		// I47 follow-up (PR #570): surface the blocked-claim hold as a
+		// PhaseBlocked condition + one Warning Event per transition (A), and
+		// bound it: the blocked claims for the same phase+iteration episode
+		// are counted and, at the bound, the Loop fails terminally with the
+		// distinct PhaseBlocked reason (C — the F6/I65 pattern). It runs
+		// BEFORE recordPhaseClaim so the terminal path records no progress
+		// and advances nothing, and AFTER the PlanMismatch/PlanChanged
+		// branches so those special cases keep their own handling (their
+		// blocked claims are never surfaced or counted). The ModelUnavailable
+		// special case is excluded inside (I89 keeps its own handling after
+		// recordPhaseClaim).
+		if terminal, blockChanged := r.applyPhaseBlockedSurfacing(ctx, loop, claim); terminal {
+			// Terminal: the Loop is Failed in place. No progress write, no
+			// advance, no applyModelAvailableCondition — the Failed condition
+			// and the PhaseBlockFailed Event are the record.
+			return false, true, ""
+		} else {
+			changed = changed || blockChanged
+		}
 		// F48b (kind finding): a claim the operator accepts is the recovery
 		// signal for a sandbox infra failure episode, so the attempt count the
 		// episode accumulated ends here (a helper: the gocyclo budget).
@@ -1001,7 +1078,7 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 // diagnostic (visible via `kubectl cox describe`); it does not gate the
 // phase machine or the verify decision (ADR-0005 anti-gaming preserved).
 func (r *LoopReconciler) applyModelAvailableCondition(loop *coxv1alpha1.Loop, claim *PhaseClaim) {
-	if claim.Status == "blocked" && strings.Contains(claim.BlockedReason, "ModelUnavailable") {
+	if claim.Status == claimBlocked && strings.Contains(claim.BlockedReason, "ModelUnavailable") {
 		setCondition(loop, coxv1alpha1.ModelAvailableCondition, metav1.ConditionFalse,
 			"ModelUnavailable", "model backend unavailable: "+claim.BlockedReason)
 	} else if claim.Status == "success" {

@@ -1208,6 +1208,61 @@ type LoopStatus struct {
 	// the first counted sandbox failure. Written by the operator only.
 	// +optional
 	Agent *AgentStatus `json:"agent,omitempty"`
+
+	// phaseBlock is the operator's bounded blocked-claim count for the
+	// current phase+iteration episode (I47 follow-up, PR #570). The
+	// blocked-claim hold (the runner's last claim is status=blocked and the
+	// advance waits for the next agent run's claim) is indefinite by
+	// design — the remedy is agent or human action on the workspace — so a
+	// pathological episode (the I47 commit-cap deadlock: every run leaves a
+	// too-big untracked file and the commit keeps refusing) would otherwise
+	// hold the Loop forever with no visible reason. The count makes the
+	// hold visible and bounded: attempts below the bound are held (with the
+	// PhaseBlocked condition); at the bound the Loop fails terminally with
+	// the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
+	// when the episode resolves (a success claim, or a special-case claim
+	// that takes over the hold) and, on any terminal failure by ANOTHER
+	// reason, cleared with the stale surface; when the bound itself fails
+	// the Loop it is kept on the status as the audit trail of the episode
+	// (the PhaseBlocked-terminated Failed condition names it).
+	// +optional
+	PhaseBlock *PhaseBlockStatus `json:"phaseBlock,omitempty"`
+}
+
+// PhaseBlockStatus is the operator's bounded blocked-claim count (I47
+// follow-up, PR #570). It is keyed to a phase+iteration episode: a claim
+// from a DIFFERENT episode starts a fresh count (a new verify-iterate or a
+// re-plan is a new failure the bound is not meant to absorb). Within an
+// episode the count is keyed to the TERMINATION's identity (lastCountedClaim):
+// the operator never acknowledges claims, and the live reader falls back to
+// the agent container's LastTerminationState while the restarted agent runs,
+// so the SAME blocked claim is re-read on every reconcile until a new
+// termination replaces it; the count advances only when the termination
+// identity changes (a new FinishedAt, or a recreated pod with a new UID),
+// the way the F6 sandbox count dedupes by identity rather than by time.
+type PhaseBlockStatus struct {
+	// episode is "<status.iteration>/<claim.observedPhase>" — the identity
+	// of the blocked-claim episode the attempts count belongs to.
+	// +optional
+	Episode string `json:"episode,omitempty"`
+
+	// attempts is the number of DISTINCT blocked terminations counted for
+	// this episode (a re-read of the same termination never counts again,
+	// whatever the clock does).
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// lastCountedClaim is the identity of the termination the operator last
+	// counted: "<pod UID>/<container name>/<the termination's
+	// FinishedAt>". The key deliberately omits the RestartCount-derived
+	// incarnation (the kubelet raises RestartCount only when it starts a new
+	// instance, so it flips between the State.Terminated read and the
+	// LastTerminationState fallback read of the same termination). A re-read of
+	// the same termination (the LastTerminationState fallback while the
+	// restarted agent runs, a pod event, or an operator restart with the same
+	// pod state) does not count; a new termination for the same episode does.
+	// +optional
+	LastCountedClaim string `json:"lastCountedClaim,omitempty"`
 }
 
 // AgentStatus is the operator's record of the sandbox pod's infra-failure
@@ -1734,6 +1789,28 @@ const (
 	// the phase machine does not read it (ADR-0005 is preserved — the only
 	// thing that advances the phase is a valid claim).
 	AgentFailedCondition = "AgentFailed"
+	// PhaseBlockedCondition (I47 follow-up, design note I47-COMMIT-BLOCK-SURFACE.md,
+	// PR #570) records that the operator is HOLDING a phase on a blocked
+	// claim: the runner's last claim for the phase is status=blocked (the
+	// motivating case is the commitWorkspace size-cap refusal — a new file
+	// over the 1 MiB cap — but any non-special blocked claim is surfaced),
+	// and no advance can happen until the next agent run produces a success
+	// claim. True carries the runner's blockedReason in the message (so
+	// `kubectl cox describe` names the offender — the offending file and the
+	// cap), and one Warning Event (reason PhaseBlocked) fires per transition
+	// into True. It is cleared (removed) when the phase produces a success
+	// claim. It is cleared (removed) on the terminal transition too: once
+	// the bounded count exhausts, the distinct Failed condition (reason
+	// PhaseBlocked) carries the durable record, mirroring F6's AgentFailed
+	// handling. The PlanMismatch / PlanChanged and ModelUnavailable blocked
+	// claims keep their own existing handling and never set it. The
+	// condition is a SURFACE (I90) plus the input to the bounded count
+	// (status.phaseBlock): the phase machine itself still advances only on
+	// a valid claim (ADR-0005); the bounded count's terminal failure is a
+	// SEPARATE decision the operator makes once the hold has lasted too long
+	// (the F6/I65 bounded-failure pattern mirrored onto the blocked-claim
+	// hold).
+	PhaseBlockedCondition = "PhaseBlocked"
 	// CheckpointsAvailableCondition (B1, D59) records whether volume-snapshot
 	// checkpoints are possible for this Loop. True + reason Available = the
 	// VolumeSnapshot CRD exists and the workspace PVC's CSI driver has a

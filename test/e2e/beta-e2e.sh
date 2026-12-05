@@ -418,6 +418,15 @@ log installer "install.yaml built (sha256 $INSTALL_SHA256; all coxswain images t
 # apply runs the locally-built set — no manifest re-pointing.
 # controller: the root Dockerfile; the other four: their cmd/<r>/Dockerfiles
 # (all built from the repo root, as the release workflow does).
+# Image provenance: label every built image with the commit it was built from.
+# A dirty working tree (staged, unstaged or untracked) is labelled with a
+# -dirty suffix: an image built from uncommitted code must not carry a clean
+# commit SHA in its provenance labels.
+GIT_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$GIT_SHA" != "unknown" ] && [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
+  GIT_SHA="$GIT_SHA-dirty"
+fi
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 : >"$EVIDENCE/digests.txt"
 echo "build tag: $BUILD_TAG (current main, commit $(git -C "$ROOT" rev-parse --short HEAD))" >>"$EVIDENCE/digests.txt"
 build_load_record() { # <name> <dockerfile> [make-arg-image]
@@ -429,7 +438,7 @@ build_load_record() { # <name> <dockerfile> [make-arg-image]
 	local base; base=$(printf '%s' "$name" | tr '/:' '__')
 	local iid="$EVIDENCE/iid-$base.txt"
 	log installer "building $name:$BUILD_TAG from $df"
-	docker build -f "$df" -t "$name:$BUILD_TAG" --iidfile "$iid" "$ROOT" \
+	docker build -f "$df" --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$name:$BUILD_TAG" --iidfile "$iid" "$ROOT" \
 		>"$EVIDENCE/docker-build-$base.log" 2>&1 \
 		|| { tail -30 "$EVIDENCE/docker-build-$base.log"; die "docker build of $name failed (see $EVIDENCE/docker-build-$base.log)"; }
 	kind load docker-image "$name:$BUILD_TAG" --name "$CLUSTER" >>"$EVIDENCE/docker-build-$base.log" 2>&1 \

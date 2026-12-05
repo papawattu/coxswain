@@ -52,8 +52,8 @@ FROM gcr.io/distroless/static:nonroot
 # guessed from its tag (the open finding of note/sandbox-exit-137 §9). The
 # builds pass --build-arg GIT_SHA / IMAGE_CREATED (Makefile, test/e2e); CI
 # labels the released images' revision itself (release.yml).
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 WORKDIR /

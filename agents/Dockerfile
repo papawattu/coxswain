@@ -56,8 +56,8 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/runner"]
 
 FROM agent-base AS pi
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG PI_VERSION=1.6.0
@@ -66,8 +66,8 @@ COPY agents/pi/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS opencode
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG OPENCODE_VERSION=1.19.6
@@ -76,8 +76,8 @@ COPY agents/opencode/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS codex
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG CODEX_VERSION=0.171.0
@@ -86,8 +86,8 @@ COPY agents/codex/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS claude-code
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG CLAUDE_CODE_VERSION=2.1.331
@@ -114,8 +114,8 @@ RUN npm run build && node src/pack.ts test/fixtures/hello dist/agent.mjs \
  && npm prune --omit=dev --no-audit --no-fund --ignore-scripts
 
 FROM agent-base AS standard-agent
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=standard-agent-build /src/dist/runtime.mjs /src/dist/agent.mjs /opt/coxswain/
@@ -130,8 +130,8 @@ USER 65532:65532
 # execs the adapter, which runs the venv's hermes binary directly.
 FROM ${GO_IMAGE} AS gotoolchain
 FROM ${HERMES_IMAGE} AS hermes
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=gotoolchain /usr/local/go /usr/local/go

@@ -168,11 +168,27 @@ The kind-ref cluster ran an integration candidate, `61ed6ff` (main, plus #529, #
 
 One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing CNI (kind-ref). It needs the samples Gitea seed in the Loop namespace, as the gocli sample does. Its execution test is `make agent-matrix-lab-test`, which is part of `make test`.
 
-**1. Build the images** at the commit under test, with one tag:
-- the operator and its proxies: `docker build` of `Dockerfile` and `cmd/{runner,model-proxy,tool-proxy,egress-proxy}/Dockerfile`, as `local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>`;
-- the agents: `make agent-images AGENT_TAG=<tag>`.
+**1. Build the images** at the commit under test, with one tag, each with
+the provenance build-args (every build that goes through the Makefile or the
+e2e scripts passes them automatically; these hand builds pass them
+explicitly):
 
-Every one of those builds passes `--build-arg GIT_SHA=<commit>` and `--build-arg IMAGE_CREATED=<UTC timestamp>` (the Makefile and the e2e scripts do this), so each image carries the provenance labels `org.opencontainers.image.revision` and `org.opencontainers.image.created`. The lab script records that for every image it deploys — `docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" <image>` — into `<evidence>/image-revisions.txt`, so the evidence shows which commit each deployed image actually is instead of a tag name asserting it (an image without the label is recorded as `<no revision label>`, which is a finding, not an error).
+```sh
+cd <repo checkout>            # at the commit under test
+GIT_SHA=$(git rev-parse HEAD)
+if [ -n "$(git status --porcelain)" ]; then GIT_SHA="$GIT_SHA-dirty"; fi   # a dirty tree is labelled, not silently labelled clean
+IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# the operator and its proxies (as local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>):
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main:<tag> -f Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/runner:<tag> -f cmd/runner/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-model-proxy:<tag> -f cmd/model-proxy/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-tool-proxy:<tag> -f cmd/tool-proxy/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-egress-proxy:<tag> -f cmd/egress-proxy/Dockerfile .
+# the agents:
+make agent-images AGENT_TAG=<tag>
+```
+
+Every one of those builds passes `--build-arg GIT_SHA=<commit>` and `--build-arg IMAGE_CREATED=<UTC timestamp>`, so each image carries the provenance labels `org.opencontainers.image.revision` and `org.opencontainers.image.created`. The lab script records that for every image it deploys — `docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" <image>` — into `<evidence>/image-revisions.txt`, so the evidence shows which commit each deployed image actually is instead of a tag name asserting it (an image without the label is recorded as `<no revision label>`, which is a finding, not an error).
 
 **2. Send them to the lab host:**
 - the images: `docker save … | ssh <lab> docker load`;

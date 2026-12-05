@@ -28,11 +28,19 @@ export DOCKER_BUILDKIT=1
 # build time (org.opencontainers.image.created), so a deployed image's origin
 # is shown by `docker image inspect` instead of guessed from its tag (the
 # open finding of note/sandbox-exit-137 §9). The Dockerfiles declare
-# ARG GIT_SHA / IMAGE_CREATED and label their final stage; every build recipe
-# below passes the args. CI labels the released images' revision itself
-# (.github/workflows/release.yml). The guard fails loudly instead of
-# labelling the image with an empty revision ($(shell) errors are silent).
-GIT_SHA ?= $(shell git rev-parse HEAD 2>/dev/null || echo "")
+# ARG GIT_SHA / IMAGE_CREATED (defaulting to `unknown`, so a build that
+# passes neither arg shows a visible `unknown` label instead of an empty
+# one) and label their final stage; every build recipe below passes the
+# args. A dirty working tree (staged, unstaged or untracked) is labelled
+# `HEAD-dirty`: an image built from uncommitted code must not carry a clean
+# commit SHA. CI labels the released images' revision itself
+# (.github/workflows/release.yml) — it does not pass IMAGE_CREATED, so a
+# released image's created label is the ARG default. The guard fails loudly
+# instead of labelling the image with an empty revision ($(shell) errors are
+# silent). Note: $(error) runs at parse time, so outside a git checkout EVERY
+# target fails (even `make help`) — acceptable: this repo is only built from
+# a checkout.
+GIT_SHA ?= $(shell sha=$$(git rev-parse HEAD 2>/dev/null || echo ""); if [ -n "$$sha" ] && [ -n "$$(git status --porcelain 2>/dev/null)" ]; then echo "$$sha-dirty"; else echo "$$sha"; fi)
 ifeq ($(strip $(GIT_SHA)),)
 $(error GIT_SHA is empty: the image provenance labels need a git checkout — run make from the repo root (or set GIT_SHA))
 endif

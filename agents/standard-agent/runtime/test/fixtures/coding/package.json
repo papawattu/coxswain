@@ -1,0 +1,9 @@
+{
+  "name": "standardagent-coding",
+  "version": "0.0.1",
+  "description": "SA2b fixture (I289): a minimal coding agent package — reads, writes and edits files, and runs a command.",
+  "type": "module",
+  "keywords": ["standardagent"],
+  "standardagent": { "entryAgents": ["coding_agent"] },
+  "peerDependencies": { "@standardagents/spec": ">=0.2.0" }
+}

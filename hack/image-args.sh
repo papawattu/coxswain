@@ -22,6 +22,13 @@
 # --memory-writer-image is NOT emitted here: config/manager/manager.yaml carries
 # it as IMG_PLACEHOLDER and the kustomization's `replacements` entry fills it
 # from the manager container's image (F19), so every render path gets it.
+# --dns-forwarder-image is NOT emitted here either: the forwarder pod runs the
+# operator's OWN image (the Dockerfile builds cmd/dns-forwarder to
+# /usr/local/bin/coxswain-dns-forwarder — no separate coxswain-dns-forwarder
+# image exists), so manager.yaml carries it as IMG_PLACEHOLDER and the SAME
+# replacements rule fills it from the manager container's image (I284 part 2
+# / D146 (a); the I284B round-1 P1-3 finding was that no render path passed
+# the flag at all, so a release ran the standin image).
 #
 # Usage: IMG=<registry>/<project>:<tag> hack/image-args.sh
 set -euo pipefail

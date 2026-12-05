@@ -69,6 +69,15 @@ spec:
           # `replacements` rule in kustomization.yaml, so it follows
           # `kustomize edit set image controller=$IMG` in every render path.
           - --memory-writer-image=IMG_PLACEHOLDER
+          # I284 part 2 / D146 (a): the per-Loop DNS forwarder pod runs the
+          # operator's OWN image too (the Dockerfile builds cmd/dns-forwarder
+          # to /usr/local/bin/coxswain-dns-forwarder) — the same
+          # IMG_PLACEHOLDER pattern as --memory-writer-image (the kustomization
+          # replacement fills BOTH from the manager container's image). Without
+          # it a release runs the operator with an EMPTY flag and every
+          # forwarder pod falls back to the standin image (the I284B round-1
+          # P1-3 finding: install.yaml and the chart never passed the flag).
+          - --dns-forwarder-image=IMG_PLACEHOLDER
         image: controller:latest
         name: manager
         # P2b (ADR-0009): the operator's own namespace, injected via the

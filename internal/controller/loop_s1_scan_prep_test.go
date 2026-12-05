@@ -108,7 +108,7 @@ func TestBuildVerifyJobSpecScanInits(t *testing.T) {
 	loop.Status.BaseCommit = s5aBaseCommit
 	loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: s5aHeadCommit}
 	r := &LoopReconciler{MemoryWriterImage: "example.com/operator:test"}
-	spec := r.buildVerifyJobSpec(loop)
+	spec := r.buildVerifyJobSpec(loop, "")
 	names := make([]string, 0, len(spec.Template.Spec.InitContainers))
 	by := map[string]corev1.Container{}
 	for _, c := range spec.Template.Spec.InitContainers {

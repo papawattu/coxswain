@@ -955,6 +955,10 @@ func s6SucceededLessonsAvailableWith(name, ns string, wrap func(client.Client) c
 	// rides the claim into progress via recordPhaseClaim, so the memory-writer
 	// Job's eligibility gate reads it when the Loop reaches Succeeded).
 	s5aClaimPodWithLessonsAvailable(ns, name, "Implementing", s6HeadCommit, true)
+	// I284b (round 2): the verify gate holds until the forwarder pod is owned
+	// + Ready; drive it (envtest has no kubelet) so the advance reconcile
+	// creates the verify Job.
+	d61WaitForwarderReady(ctx, ns, name)
 	s6Reconcile(r, ns, name)
 	// D61: ready the verify proxy.
 	d61ReadyVerifyProxy(r, ns, name)

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/dnsforwarder"
 	"github.com/papawattu/coxswain/internal/egress"
 	"github.com/papawattu/coxswain/internal/toolproxy"
 )
@@ -58,12 +59,14 @@ const (
 	ModelProxyLabel = "coxswain.io/proxy-for"
 	// ToolProxyLabel is on the Loop's tool proxy pod.
 	ToolProxyLabel = "coxswain.io/tool-proxy-for"
+	// DNSForwarderLabel is on the Loop's DNS forwarder pod (I284 part 2 / D146 (a)).
+	DNSForwarderLabel = "coxswain.io/dns-forwarder-for"
 )
 
 // DefaultLoopLabels returns the operator's per-Loop pod labels, in the order
 // the attributor tries them.
 func DefaultLoopLabels() []string {
-	return []string{LoopLabel, EgressProxyLabel, ModelProxyLabel, ToolProxyLabel}
+	return []string{LoopLabel, EgressProxyLabel, ModelProxyLabel, ToolProxyLabel, DNSForwarderLabel}
 }
 
 // LogSource follows pod container logs through the Kubernetes API (pods/log).
@@ -153,6 +156,7 @@ func (d *PodDiscoverer) Discover(ctx context.Context) ([]Peer, error) {
 	for _, proxy := range []struct{ label, source string }{
 		{EgressProxyLabel, egress.Source},
 		{ToolProxyLabel, toolproxy.Source},
+		{DNSForwarderLabel, dnsforwarder.Source},
 	} {
 		sel, err := existsSelector(proxy.label)
 		if err != nil {

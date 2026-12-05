@@ -45,7 +45,7 @@ func jobPodSpecsUnderTest(t *testing.T, r *LoopReconciler) map[string]corev1.Pod
 		t.Fatalf("buildJudgeJob: %v", err)
 	}
 	return map[string]corev1.PodSpec{
-		"verify":        r.buildVerifyJobSpec(loop).Template.Spec,
+		"verify":        r.buildVerifyJobSpec(loop, "").Template.Spec,
 		"memory-writer": r.buildMemoryWriterJob(loop, "fenced-memory", "succeeded").Spec.Template.Spec,
 		"judge":         judge.Spec.Template.Spec,
 		"deliver":       r.buildDeliverJobSpec(loop).Template.Spec,
@@ -100,7 +100,7 @@ func TestJobPodsNoFenceWaitUnderAllowUnenforcedNetwork(t *testing.T) {
 func TestVerifyJobNoFenceWaitWithoutRepo(t *testing.T) {
 	loop := jobFenceLoop()
 	loop.Spec.Workspace.Repo = ""
-	spec := (&LoopReconciler{}).buildVerifyJobSpec(loop).Template.Spec
+	spec := (&LoopReconciler{}).buildVerifyJobSpec(loop, "").Template.Spec
 	for _, c := range spec.InitContainers {
 		if c.Name == cni.FenceWaitContainerName {
 			t.Fatal("a repo-less verify pod has no NetworkPolicy to wait for")

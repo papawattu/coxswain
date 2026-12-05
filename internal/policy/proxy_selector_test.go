@@ -78,19 +78,34 @@ func toolProxyLabelsMirror(loopName, toolName string) map[string]string {
 	}
 }
 
+// dnsForwarderLabelsMirror mirrors internal/controller.dnsForwarderLabels
+// (the per-Loop DNS forwarder pod/Service label set, I284B/D146(a) part 2).
+// It is DISJOINT from the agent, the model proxy and the egress proxy (no
+// coxswain.io/loop, no agent component) — the forwarder is operator
+// infrastructure the operator Gets through the same scoped cache.
+func dnsForwarderLabelsMirror(loopName string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":        "coxswain-dns-forwarder",
+		ComponentLabelKey:               ComponentDNSForwarderLabel,
+		"coxswain.io/dns-forwarder-for": loopName,
+	}
+}
+
 // TestProxyComponentSelectorMatchesBothProxies asserts the selector matches
-// all four operator-owned proxy label sets (model proxy, Judge proxy,
-// egress proxy, tool proxy — the I44 pin, widened for D41c and J5b so a new
-// operator-owned component without a selector entry is a test failure: the
-// spurious AlreadyExists create loop the I42b kind acceptance found).
+// all five operator-owned component label sets (model proxy, Judge proxy,
+// egress proxy, tool proxy, DNS forwarder — the I44 pin, widened for D41c,
+// J5b and I284B so a new operator-owned component without a selector entry is
+// a test failure: the spurious AlreadyExists create loop the I42b kind
+// acceptance found, re-found for the forwarder in the I284B kind acceptance).
 func TestProxyComponentSelectorMatchesBothProxies(t *testing.T) {
 	sel := ProxyComponentSelector()
 
 	for name, lset := range map[string]map[string]string{
-		"model-proxy":  modelProxyLabels("some-loop"),
-		"judge-proxy":  judgeProxyLabelsMirror("some-loop"),
-		"egress-proxy": egressProxyLabelsMirror("some-loop"),
-		"tool-proxy":   toolProxyLabelsMirror("some-loop", "gh"),
+		"model-proxy":   modelProxyLabels("some-loop"),
+		"judge-proxy":   judgeProxyLabelsMirror("some-loop"),
+		"egress-proxy":  egressProxyLabelsMirror("some-loop"),
+		"tool-proxy":    toolProxyLabelsMirror("some-loop", "gh"),
+		"dns-forwarder": dnsForwarderLabelsMirror("some-loop"),
 	} {
 		if !sel.Matches(labelsSet(lset)) {
 			t.Errorf("ProxyComponentSelector does not match %s label set %v", name, lset)

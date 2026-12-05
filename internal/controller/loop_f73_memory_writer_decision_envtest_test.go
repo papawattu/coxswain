@@ -186,13 +186,20 @@ func f73StampJobComplete(ns, jobName string) {
 }
 
 // f73DrainWarningEvents returns the Warning Events the recorder has emitted so
-// far, without blocking (the FakeRecorder buffers into a channel).
+// far, without blocking (the FakeRecorder buffers into a channel). The
+// filtered DNSForwarderNotReady event is reported to dnsNotReadyFlapGuard so
+// a flapping condition fails the spec instead of being hidden (I284B round-1
+// P1-2).
 func f73DrainWarningEvents(rec *record.FakeRecorder) []string {
 	var out []string
 	for {
 		select {
 		case e := <-rec.Events:
 			if strings.HasPrefix(e, corev1.EventTypeWarning) {
+				if strings.Contains(e, "DNSForwarderNotReady") {
+					dnsNotReadyFlapGuard(rec)
+					continue
+				}
 				out = append(out, e)
 			}
 		default:

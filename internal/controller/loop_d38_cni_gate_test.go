@@ -76,8 +76,14 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		Expect(err).NotTo(HaveOccurred()) // the gate waits, never errors / never fails the Loop
 	}
-	reconcileTwice := func(ns, name string) {
+	// I284b (round 2): the verify/sandbox gates also hold until the operator's
+	// forwarder pod is owned + Ready. envtest has no kubelet, so drive it
+	// (d61WaitForwarderReady) between the first reconcile (which creates the
+	// pod) and the reconcile under test; the D38 gate result is unchanged by
+	// the extra reconcile (the probe result is fixed per spec).
+	reconcileLoopReady := func(ns, name string) {
 		reconcileLoop(ns, name)
+		d61WaitForwarderReady(ctx, ns, name)
 		reconcileLoop(ns, name) // I43: a second reconcile of the same Loop must keep the state
 	}
 
@@ -92,7 +98,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoop(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
@@ -116,7 +122,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileTwice(ns, "l1") // I43 same-Loop: the state must hold across a second reconcile
+		reconcileLoopReady(ns, "l1") // I43 same-Loop: the state must hold across a second reconcile
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
@@ -140,7 +146,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoop(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
@@ -164,7 +170,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoop(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
@@ -190,7 +196,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoop(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
@@ -215,7 +221,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 
 		// First, an enforcing CNI: the sandbox runs.
 		prober.SetResult(cni.CNIProbeResult{Reason: cni.ReasonCNIEnforced})
-		reconcileLoop(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue())
@@ -243,7 +249,7 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileTwice(ns, "l1")
+		reconcileLoopReady(ns, "l1")
 
 		Eventually(func() bool {
 			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning

@@ -247,7 +247,23 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 		return mutateDNSForwarderService(r.Scheme, loop, svcDesired)
 	})
 	if err != nil {
-		return fmt.Errorf("ensure dns forwarder service %s/%s: %w", ns, dnsForwarderServiceName(loopName), err)
+		// A stale cached Get can return NotFound while the Service exists: the
+		// forwarder is ensured twice per reconcile (before ensureSandbox AND in
+		// ensureProxyAndNetPolicies), so one call's Create can race the other's
+		// still-stale CreateOrUpdate into an AlreadyExists. Treat the Create's
+		// AlreadyExists as success — re-Get to confirm the Service is present
+		// and continue, instead of failing the whole reconcile (which would
+		// hold the sandbox Suspended). This mirrors the forwarder pod's Create
+		// handling below.
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("ensure dns forwarder service %s/%s: %w", ns, dnsForwarderServiceName(loopName), err)
+		}
+		if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dnsForwarderServiceName(loopName)}, svcDesired); getErr != nil {
+			return fmt.Errorf("ensure dns forwarder service %s/%s (re-Get after already-exists): %w", ns, dnsForwarderServiceName(loopName), getErr)
+		}
+		log.Info("dns forwarder service create raced an already-exists; treating as present",
+			"service", dnsForwarderServiceName(loopName), "loop", loopName)
+		svcOp = controllerutil.OperationResultNone
 	}
 	log.V(1).Info("ensured loop dns forwarder service", "op", svcOp, "service", dnsForwarderServiceName(loopName))
 

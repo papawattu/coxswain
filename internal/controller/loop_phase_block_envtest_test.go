@@ -79,10 +79,11 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 
 	// writeAgentTerminationAt sets (or replaces) the sandbox pod's status
 	// with a TERMINATED agent container carrying message — the one-shot
-	// runner's single container run for the current phase, with an explicit
-	// termination identity: FinishedAt `at` and restart count `rc` (a
-	// distinct termination — a new agent run that ended blocked — for the
-	// count's identity key).
+	// runner's single container run for the current phase. `at` is the
+	// termination's FinishedAt — with the pod UID and the agent container
+	// name, the identity key the count keys on. `rc` sets the pod's
+	// RestartCount, which is deliberately NOT part of the key (round 2
+	// dropped the incarnation; the key is pod UID + container + FinishedAt).
 	writeAgentTerminationAt := func(ns, name, message string, at time.Time, rc int32) {
 		pod := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, pod)).To(Succeed())
@@ -96,7 +97,8 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	}
 
 	// writeAgentTermination is writeAgentTerminationAt with the stand-in's
-	// identity (FinishedAt zero, restart count 0).
+	// identity: FinishedAt zero (the key is pod UID + container + this
+	// FinishedAt; the restart count 0 is not part of the key).
 	writeAgentTermination := func(ns, name, message string) {
 		writeAgentTerminationAt(ns, name, message, time.Time{}, 0)
 	}
@@ -272,7 +274,8 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		defer cleanup()
 
 		// Each attempt is a NEW blocked run: a distinct termination (a new
-		// FinishedAt, an incremented restart count) carrying the same
+		// FinishedAt — the key's distinguishing field — plus an incremented
+		// restart count, which is not part of the key) carrying the same
 		// commit-cap refusal.
 		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
 		at2 := time.Date(2026, 12, 4, 12, 2, 0, 0, time.UTC)

@@ -106,22 +106,29 @@ In **both** runs the sandbox pod's owner is the **`Sandbox` CR**
 (agents.x-k8s.io), and the **agent-sandbox-controller** deletes the pod
 **because `Sandbox.spec.OperatingMode == Suspended`** — a controller-initiated
 deletion. That stops the agent container and SIGKILLs it at stop-timeout →
-exit 137. The coxswain operator **never directly deletes the pod**; it only
-writes `OperatingMode` on the `Sandbox` CR.
+exit 137. The coxswain operator **never directly deletes the pod**; on these
+paths it acts on the `Sandbox` CR — it writes `OperatingMode`, and on the F6
+retry and the phase advance it deletes the `Sandbox` CR itself (`DeleteSandboxForRetry`,
+`2a73073:internal/controller/loop_s4_phase.go:1769`, §6; `O:514`) — the pod
+delete is the agent-sandbox-controller's.
 
 - D154 `S` pod: `ownerReferences[0].kind: Sandbox` (`S:27`),
   `uid 516365bc…` (`S:29`); pod `uid b874995c…` (`S:33`).
 - I284A saved pod `P = .samples/i284a-kind-20261203/raw/sandbox-pod-probed-d3e0edd8.yaml`
   (`i284-loop-sandbox` in `samples`): owned by the `Sandbox` CR
-  `i284-loop-sandbox` (owner ref, `P:18`-`P:25`).
+  `i284-loop-sandbox` (owner ref, `P:17`-`P:23`).
 
 The agent-sandbox-controller's own log says so verbatim: `Deleting Pod because
 .Spec.OperatingMode is Suspended` (§4.1, §5.1).
 
-**Why the container ignored SIGTERM (30s before the SIGKILL):** for I284A the
-agent is `sh -c "sleep infinity"` as PID 1 (`P:29`-`P:32`), which ignores
-SIGTERM. For the D154 runner, why SIGTERM did not stop it is **not shown**
-(only the D154 attempt-1 stop→+30s→kill sequence is shown, §2/§5.3).
+**Why the container ignored SIGTERM (30s before the SIGKILL):** the captured
+agent command is `sh -c "sleep infinity"` as PID 1 — **shown for the later
+instance `P`** (`P:29`-`P:32`); that the killed incarnation ran the same
+command is **inferred from the same `spec.agent`** in the failed Loop
+(`L:18`-`L:19`, the `spec.agent.image`), not shown directly. `sleep infinity`
+as PID 1 ignores SIGTERM. For the D154 runner, why SIGTERM did not stop it is
+**not shown** (only the D154 attempt-1 stop→+30s→kill sequence is shown,
+§2/§5.3).
 
 ## 4. The I284A run (`kind-i284-accept`) — ended **Failed**
 
@@ -130,8 +137,9 @@ Loop, uid `eefc5b4e`, `L:16`, captured 06:16:14Z); `CJ = clone-job.yaml`;
 `P = sandbox-pod-probed-d3e0edd8.yaml`; `LP = loop-probed-d3e0edd8.yaml` (a
 **later** Loop instance, uid `d3e0edd8`, `LP:8`/`LP:15`, created
 06:18:48Z).
-Loop `i284-loop` (namespace `samples`), repo `coxswain-i284a` (in-cluster
-Gitea, ref `initial`).
+Loop `i284-loop` (namespace `samples`), repo
+`http://gitea.samples.svc:3000/samples/gocli.git` (`L:33`; the probed Loop
+shows the same, `LP:32`), ref `initial` (`L:32`).
 
 ### 4.1 Timeline (shown)
 
@@ -204,8 +212,9 @@ fail-closed` comment + `return true`). When `baseCommit` is already set it
 holds only while a live clone pod still exists (`clonePodStillPresent`,
 `:480`). The gate is called last in the sandbox-gate sequence at
 `2a73073:internal/controller/loop_controller.go:3135`. The `CloneFailed`
-evidence-loss event is emitted by `surfaceCloneFailed` at
-`2a73073:internal/controller/loop_clone_job.go:291`.
+evidence-loss event is raised from the clone-failure check at
+`2a73073:internal/controller/loop_clone_job.go:291` (message literal; the
+emitting `surfaceCloneFailed` is `:319`-`:325`).
 
 (`2a73073` is the final head of #560, identical to the merged squash
 `9e0680d` on `internal/`/`cmd/`, so these citations describe the deployed
@@ -226,7 +235,7 @@ ref `initial`).
 > **Unlike I284A, the D154 loop did NOT end `Failed`.** It hit the same two
 > `exit 137` retries (13:47:00Z, 13:47:41Z); incarnation 4 (`A:226`,
 > 13:47:41Z) then ran to completion — the phase advanced `Planning →
-> Implementing` (`O:513`, 13:49:24Z, the claim-wins path) — the operator
+> Implementing` (`O:513`, 13:49:24Z) — the operator
 > deleted the sandbox **for the phase advance** (`O:514`), incarnation 5
 > (`A:264`, 13:49:26Z) handled the next phase, and the Loop reached
 > `Succeeded` (`RS:138`) with `baseCommit` pinned (`RS:44`). The operator log
@@ -347,9 +356,10 @@ excludes OOM for this kill (§2).
 - The **clone-evidence-loss** path fires when the clone Job is
   `Complete`/`Succeeded` but its **pod is gone** and `baseCommit` is unset.
   `surfaceCloneFailed`
-  (`2a73073:internal/controller/loop_clone_job.go:319`-`:337`) **sets the
+  (`2a73073:internal/controller/loop_clone_job.go:319`-`:325`; the function
+  ends before the `cleanupCloneJob` doc comment at `:326`-`:337`) **sets the
   `WorkspaceCloneFailed` condition (reason `CloneFailed`) and emits the
-  `CloneFailed` event** (message at `:291`). It does **not** delete the Job —
+  `CloneFailed` event** (message literal at `:291`). It does **not** delete the Job —
   the code comment at `:67`-`:68`: the operator "keeps the failed Job in
   place (evidence) and never deletes it"; the event text instructs a human to
   "delete the clone Job to re-run the clone".
@@ -380,19 +390,33 @@ Ruled out / not shown:
   sets a condition and an event; it never deletes the Job (§7).
 - **Not the operator's drift path:** `Deleted drifted` count 0
   (`loop_clone_job.go:256-258` is the only Job-delete path).
-- **Not the agent-sandbox-controller:** its `Refusing to delete pod: pod is
-  owned by a different controller` (`A:32`–`A:33`) is about the orphaned
-  **sandbox** pod (owned by the deleted `Sandbox` CR) — it says nothing
-  about the clone pod.
+- **Not *shown* to be the agent-sandbox-controller (not ruled out):** its
+  post-F6 delete-related lines (`A:32`–`A:33`, `Refusing to delete pod: pod
+  is owned by a different controller`) are about the orphaned **sandbox**
+  pod (owned by the deleted `Sandbox` CR); the saved log shows no line of it
+  deleting a clone pod — and that silence does not exclude it.
 - **Not Job TTL:** the saved `CJ` spec has no `ttlSecondsAfterFinished`; and
   the 7 re-creations show the Job object did **not** persist.
 
-**Open:** what deleted the clone Job and its pods? (A node/eviction event, an
-external actor, or a kubelet pod-GC is not shown in the saved logs.) The
-D154 run is a second data point on the same behaviour: its `-sjf2r`/`-hwtkr`/`-xxqd5`
-clone pods died mid-attach (`K:21`/`K:29`/`K:49`) with the operator's
-clone-failure paths **not** active (`CloneFailed` 0) — which points away from
-the coxswain operator, though no deleter is shown in either run.
+**Leading hypothesis (both runs): the operator's own `cleanupCloneJob`.** It
+runs when the first clone is no longer needed (e.g. `baseCommit` pinned),
+deletes **any live clone-for-labelled pod**, and keeps the Job object
+(`loop_clone_job.go:326`-`:337` doc comment at `2a73073`). It is **not** a
+clone-failure path, so `CloneFailed` = 0 says nothing about it. For I284A:
+if the operator's view had `baseCommit` set at 05:53:37 (the §4.1 gate
+inference), `cleanupCloneJob` would delete the clone pod, which fits the
+05:58:24 `CloneFailed` "its pod is gone" (`O:168`). For D154: its
+`-sjf2r`/`-hwtkr`/`-xxqd5` clone pods died mid-attach (`K:21`/`K:29`/`K:49`) —
+D154's clone Job was created once (`O:87`) and its pods were **replaced
+under that one Job**, which is **not** the same behaviour as I284A's 7 Job
+re-creations; `CloneFailed` 0 is consistent with a non-failure deleter (or
+with the Job controller's own backoff, `backoffLimit` 3,
+`loop_clone_job.go:69`/`:152`). No deleter is shown in either run's saved
+logs.
+
+**Still open:** what deleted the clone **Job object** 7 times in I284A?
+(`cleanupCloneJob` keeps the Job; a node/eviction event, an external actor,
+or a kubelet pod-GC is not shown in the saved logs.)
 
 ### 8.2 I284A: the baseCommit set→empty reversal (the unexplained core)
 
@@ -451,9 +475,13 @@ second is therefore **not shown** for D154 — the clone-gate hypothesis
 5. **D154 incarnation mapping:** the saved `S` pod
    (`creationTimestamp 13:46:13Z`, captured 13:46:36Z) is incarnation 2 per
    the `A`/`S` timestamps; the README frames the captured pod as "the FIRST
-   sandbox, the one later killed" (`README.md:45-46`). The exact
-   per-incarnation kill attribution is not cleanly resolvable from the saved
-   evidence; treat the mapping as best-effort. (The D154
+   sandbox, the one later killed" (`README.md:45-46`). The kill of the
+   saved `S` pod itself is resolved (`S:369` container
+   `b3e65d6a` = the `CD:15`-`CD:16` kill at 13:47:00Z, §5.3); what stays
+   best-effort is the incarnation **label** (`A`/`S` timestamps say
+   incarnation 2, the README's "first sandbox" framing says incarnation 1)
+   and the attribution of the first kill (13:46:30Z, `CD:11`-`CD:12`) to a
+   saved pod, since the killed pod's JSON was not captured for it. (The D154
    agent-sandbox-controller log has no setup/Starting lines — a continuous
    stream from 01:09:30Z through the run, so no mid-run restart; the I284A
    A-log has exactly one pre-run `starting manager`, 05:47:56Z.)
@@ -499,7 +527,8 @@ second is therefore **not shown** for D154 — the clone-gate hypothesis
     (`s4ClaimAndVerifyJob`) and `loop_controller.go:1134` (`Reconcile`); at
     `2a73073` those lines are exactly those call sites. At `0f5b84b` they are
     unrelated code (`:905` a comment, `:909` an `errors.Is` check, `:1130` a
-    comment, `:1134` `s4Err != nil`).
+    comment, `:1134` a comment — `// terminal Job records the verdict …`,
+    the J1c3 Judge block).
 
 ### D154 run
 

@@ -409,6 +409,11 @@ var _ = Describe("P2d: budget decision (read + delta, wall clock, cost, onExceed
 		// the budget RequeueAfter (min wins): seed the baseCommit on the
 		// FIRST reconcile, then read the RequeueAfter on the SECOND.
 		reconcileP2d(r, ns, "p2d-s5")
+		// I284b (round 2): the forwarder gate schedules a short requeue while
+		// the forwarder pod is not owned + Ready; drive it (envtest has no
+		// kubelet) so the reconcile under test reads the budget timer, not the
+		// forwarder hold.
+		d61WaitForwarderReady(ctx, ns, "p2d-s5")
 		// R39 I144: an UNBOUND memory PVC now schedules its own re-announce
 		// window (5 minutes), which is sooner than this spec's 1740s budget
 		// window and would win the trailing requeue (the earlier window wins).

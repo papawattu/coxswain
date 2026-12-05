@@ -126,6 +126,10 @@ func s6Succeeded(name, ns string, repo string) *LoopReconciler {
 	s5aEnsureSandbox(ns, name) // the annotation recycle deleted the Sandbox
 	// Implementing claim with the headCommit (pins status.currentVerify).
 	s5aClaimPod(ns, name, "Implementing", s6HeadCommit)
+	// I284b (round 2): the verify gate holds until the forwarder pod is owned
+	// + Ready; drive it (envtest has no kubelet) so the advance reconcile
+	// creates the verify Job.
+	d61WaitForwarderReady(ctx, ns, name)
 	s6Reconcile(r, ns, name)
 	// D61 (I90): the verify-egress hold requires the egress proxy pod to be
 	// Ready and owned before the operator creates the verify Job (external

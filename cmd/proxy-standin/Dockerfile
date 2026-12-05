@@ -12,8 +12,8 @@ FROM gcr.io/distroless/static:nonroot
 # deployed image's origin is shown by `docker image inspect` instead of
 # guessed from its tag (note/sandbox-exit-137 §9). The builds pass
 # --build-arg GIT_SHA / IMAGE_CREATED.
-ARG GIT_SHA
-ARG IMAGE_CREATED
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=build /app/proxy /usr/local/bin/proxy

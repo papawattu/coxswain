@@ -57,6 +57,12 @@ COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown
 # the full commit each image is built from and the build time, so a deployed
 # image's origin is shown by `docker image inspect` (note/sandbox-exit-137 §9).
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+# A dirty working tree (staged, unstaged or untracked) is labelled with a
+# -dirty suffix: an image built from uncommitted code must not carry a clean
+# commit SHA in its provenance labels.
+if [ "$GIT_SHA" != "unknown" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]; then
+  GIT_SHA="$GIT_SHA-dirty"
+fi
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 CTRL_IMG="coxswain-controller:${IMG_TAG}"

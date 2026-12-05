@@ -12,14 +12,25 @@
 #     checkout's own HEAD> and --build-arg IMAGE_CREATED=<RFC3339>;
 #   - the REAL e2e docker-build lines (grep-extracted from the committed
 #     test/e2e scripts, run with the stubbed docker): the same two args;
+#     every build script also carries the dirty-tree GIT_SHA=-dirty
+#     derivation (checked);
 #   - the REAL hack/agent-matrix-lab.sh record_image_revisions (sourced with
 #     AGENT_MATRIX_LIB=1): records each image's revision label into the
 #     evidence, with a "<no revision label>" fallback for images that
-#     predate the label;
+#     predate the label, and flags a revision label that differs from the
+#     expected sha;
 #   - the Dockerfiles: every in-scope final stage declares ARG GIT_SHA /
-#     IMAGE_CREATED and the two LABELs (a docker build is needed for the
-#     labels to take effect on a real image; this is the static check).
-# ~5 s. Wired into `make test` (image-provenance-test target).
+#     IMAGE_CREATED (defaulting to `unknown`, so a build without the args
+#     shows a visible label) and the two LABELs (a docker build is needed
+#     for the labels to take effect on a real image; this is the static
+#     check);
+#   - repo scan: every docker build/buildx line in the Makefile, test/ and
+#     hack/ that builds a repo Dockerfile passes both provenance build-args
+#     (a new build line without them fails here);
+#   - dirty working tree: the Makefile derivation and all seven e2e
+#     derivations carry a -dirty suffix when the tree is dirty (run, not
+#     grepped).
+# ~10 s. Wired into `make test` (image-provenance-test target).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -115,6 +126,9 @@ check_e2e() { # $1 = script, $2 = expected build-line count, $3 = harness name, 
   # shellcheck disable=SC2016  # the literal derivation line in the script is the point
   grep -Fq 'GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"' "$f" \
     || fail "$f: missing the GIT_SHA=rev-parse HEAD derivation"
+  # A dirty working tree must be labelled, not silently labelled with a clean SHA.
+  grep -Fq 'GIT_SHA="$GIT_SHA-dirty"' "$f" \
+    || fail "$f: missing the dirty-tree GIT_SHA=-dirty suffix"
   {
     echo 'set -u'
     echo 'die() { echo "DIE: $*" >&2; exit 1; }'
@@ -136,6 +150,30 @@ check_e2e() { # $1 = script, $2 = expected build-line count, $3 = harness name, 
 check_e2e test/e2e/p2-e2e.sh 2 p2-run.sh CTRL_IMG=local/e2e/ctrl:1 RUNNER_IMG=local/e2e/runner:1
 check_e2e test/e2e/p2b-e2e.sh 2 p2b-run.sh CTRL_IMG=local/e2b/ctrl:1 PROXY_IMG=local/e2b/proxy:1
 check_e2e test/e2e/i42-e2e.sh 3 i42-run.sh IMG=local/i42/ctrl:1 PROXY_IMG=local/i42/proxy:1 EGRESS_IMG=local/i42/egress:1
+# d38 (controller, proxy stand-in, egress proxy), d41 (controller, tool
+# proxy — the e2e probe image is built from the test/e2e/probe context and
+# is not a repo image) and p2e (controller): the same harness over their
+# build lines.
+check_e2e test/e2e/d38-cni-e2e.sh 3 d38-run.sh IMG=local/d38/ctrl:1 PROXY_IMG=local/d38/proxy:1 EGRESS_IMG=local/d38/egress:1
+check_e2e test/e2e/d41-e2e.sh 2 d41-run.sh IMG=local/d41/ctrl:1 TOOL_IMG=local/d41/tool:1
+check_e2e test/e2e/p2e-e2e.sh 1 p2e-run.sh CTRL_IMG=local/p2e/ctrl:1
+
+# beta-e2e.sh derives from $ROOT (not $REPO_ROOT) and builds through
+# build_load_record with a $df dockerfile param, so the (cd ... && docker
+# build) extraction does not reach it: the same derivations, checked
+# statically (its build line is covered by the repo scan; its derivation is
+# executed in the dirty-tree section below).
+for v in 'GIT_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"' 'GIT_SHA="$GIT_SHA-dirty"' 'IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"'; do
+  grep -Fq -- "$v" test/e2e/beta-e2e.sh || fail "beta-e2e.sh: missing $v"
+done
+
+# The ARG defaults make a build without the provenance args visible
+# (label `unknown`), not silently empty.
+for f in Dockerfile cmd/egress-proxy/Dockerfile cmd/model-proxy/Dockerfile cmd/proxy-standin/Dockerfile cmd/runner/Dockerfile cmd/tool-proxy/Dockerfile; do
+  grep -Fq -- 'ARG GIT_SHA=unknown' "$f" || fail "$f: missing the ARG GIT_SHA=unknown default"
+  grep -Fq -- 'ARG IMAGE_CREATED=unknown' "$f" || fail "$f: missing the ARG IMAGE_CREATED=unknown default"
+done
+grep -q -- 'ARG GIT_SHA=unknown' agents/Dockerfile || fail "agents/Dockerfile: missing the ARG GIT_SHA=unknown default"
 
 # ---- the real record_image_revisions (sourced from agent-matrix-lab.sh) ----
 # shellcheck source=/dev/null  # the real script, sourced for its functions (AGENT_MATRIX_LIB)
@@ -155,12 +193,30 @@ want "$T/evid1/image-revisions.txt" "local/coxswain/runner:provtag revision=$SHA
   record_image_revisions "$T/evid2" provtag "agent-nolabel"
 ) >/dev/null
 want "$T/evid2/image-revisions.txt" "local/coxswain/agent-nolabel:provtag revision=<no revision label> created=<no created label>" "record_image_revisions records a missing label as a finding"
+# An image whose revision label is not the expected sha is flagged (it was
+# built from different code, or a dirty tree whose label carries the -dirty
+# suffix); a missing label stays a finding, not a mismatch.
+OTHER_SHA=9999999999999999999999999999999999999999
+mkdir -p "$T/evid3" "$T/evid4"
+(
+  # shellcheck disable=SC2030,SC2031  # the stub docker is on PATH for this subshell only
+  export PATH="$T/bin:$PATH" STUB_REV="$SHA" STUB_CREATED="2026-01-01T00:00:00Z"
+  record_image_revisions "$T/evid3" provtag "main" "$OTHER_SHA"
+) >/dev/null
+want "$T/evid3/image-revisions.txt" "MISMATCH: revision label != $OTHER_SHA" "record_image_revisions flags a wrong revision label"
+want "$T/evid3/image-revisions.txt" "local/coxswain/main:provtag" "record_image_revisions names the flagged image"
+(
+  # shellcheck disable=SC2030,SC2031  # the stub docker is on PATH for this subshell only
+  export PATH="$T/bin:$PATH" STUB_REV= STUB_CREATED=
+  record_image_revisions "$T/evid4" provtag "agent-nolabel" "$OTHER_SHA"
+) >/dev/null
+grep -q "MISMATCH" "$T/evid4/image-revisions.txt" && fail "record_image_revisions: a missing label must be a finding, not a MISMATCH"
 
 # ---- the Dockerfiles: every in-scope final stage declares the args+labels -
 py_check() {
 python3 - "$@" <<'PY'
 import re, sys
-WANT = ["ARG GIT_SHA", "ARG IMAGE_CREATED",
+WANT = ["ARG GIT_SHA=unknown", "ARG IMAGE_CREATED=unknown",
         "LABEL org.opencontainers.image.revision=$GIT_SHA",
         "LABEL org.opencontainers.image.created=$IMAGE_CREATED"]
 path, spec = sys.argv[1], sys.argv[2]
@@ -192,4 +248,66 @@ py_check cmd/tool-proxy/Dockerfile last
 py_check cmd/runner/Dockerfile last
 py_check agents/Dockerfile pi,opencode,codex,claude-code,standard-agent,hermes
 
-echo "image-provenance-test: OK (make recipes, e2e build lines, record_image_revisions, Dockerfiles)"
+# ---- repo scan: every repo-Dockerfile build line passes the args ----------
+# A new docker build/buildx line in the Makefile, test/ or hack/ that builds
+# a repo Dockerfile — the root Dockerfile, Dockerfile.cross, cmd/<name>/
+# Dockerfile, agents/Dockerfile, the beta build_load_record's $df param, or a
+# repo-root context — must carry the provenance build-args. Builds of other
+# contexts (the e2e probe image from test/e2e/probe, a stdin '-' context)
+# are out of scope by construction.
+repo_build_lines() {
+  awk '
+    {
+      start = FNR
+      line = $0
+      while (line ~ /\\[ \t]*$/ && (getline nxt) > 0) { sub(/\\[ \t]*$/, "", line); line = line " " nxt }
+      if (line ~ /docker build|buildx build|\$\(CONTAINER_TOOL\) build/ &&
+          line ~ /-f Dockerfile(\.cross)?|-f cmd\/[^ ]+\/Dockerfile|-f agents\/Dockerfile|-f "\$df"|\(cd "\$REPO_ROOT" &&|-t [^ ]+ \.[ \t]*$/)
+        print FILENAME ":" start ": " line
+    }' "$@"
+}
+SCANNED="$(repo_build_lines Makefile test/e2e/*.sh hack/*.sh | grep -v 'image-provenance-test\.sh' || true)"
+[ -n "$SCANNED" ] || fail "repo scan: found no repo-Dockerfile build lines (broken scanner)"
+# positive controls: lines known to be in scope must be in the scan
+for probe in 'Makefile:.*-f Dockerfile ' 'test/e2e/p2-e2e.sh:.*cmd/runner/Dockerfile' 'test/e2e/beta-e2e.sh:.*-f "\$df"'; do
+  echo "$SCANNED" | grep -Eq "$probe" || fail "repo scan: positive control missing: $probe"
+done
+MISSING=$(echo "$SCANNED" | grep -v -- '--build-arg GIT_SHA=' || true)
+[ -z "$MISSING" ] || fail "repo scan: build lines without --build-arg GIT_SHA=:$MISSING"
+MISSING2=$(echo "$SCANNED" | grep -v -- '--build-arg IMAGE_CREATED=' || true)
+[ -z "$MISSING2" ] || fail "repo scan: build lines without --build-arg IMAGE_CREATED=:$MISSING2"
+
+# ---- dirty working tree: the label carries a -dirty suffix ----------------
+# Real execution: a scratch git repo with the real Makefile, then all seven
+# e2e derivation blocks (their real text, extracted) run against it clean
+# and dirty.
+mkdir -p "$T/gitrepo"
+( cd "$T/gitrepo" && git init -q && git config user.email t@example && git config user.name t && cp "$ROOT/Makefile" . && git add Makefile && git commit -qm init )
+CLEAN_SHA="$(git -C "$T/gitrepo" rev-parse HEAD)"
+: > "$T/docker.log"
+( cd "$T/gitrepo" && STUB_LOG="$T/docker.log" PATH="$T/bin:$PATH" make -s proxy-build CONTAINER_TOOL=docker )
+want "$T/docker.log" "--build-arg GIT_SHA=$CLEAN_SHA" "clean tree: the Makefile passes the exact commit"
+[ "$(grep -c -- "--build-arg GIT_SHA=$CLEAN_SHA-dirty" "$T/docker.log")" = "0" ] || fail "clean tree: no -dirty suffix expected"
+derive_block() { # $1 = e2e script: its real GIT_SHA derivation (GIT_SHA= ... through the closing fi)
+  awk '/^GIT_SHA="\$\(git -C "\$/{f=1} f{print; if ($0 == "fi") exit}' "$1"
+}
+run_derivations() { # $1 = expected GIT_SHA; runs each script's real derivation block
+  local spec f v out
+  for spec in "test/e2e/p2-e2e.sh:REPO_ROOT" "test/e2e/p2b-e2e.sh:REPO_ROOT" "test/e2e/i42-e2e.sh:REPO_ROOT" \
+              "test/e2e/d38-cni-e2e.sh:REPO_ROOT" "test/e2e/d41-e2e.sh:REPO_ROOT" "test/e2e/p2e-e2e.sh:REPO_ROOT" \
+              "test/e2e/beta-e2e.sh:ROOT"; do
+    f=${spec%%:*}; v=${spec#*:}
+    derive_block "$f" > "$T/derive.sh"
+    [ -s "$T/derive.sh" ] || fail "$f: no GIT_SHA derivation block found"
+    out=$(env "$v"="$T/gitrepo" bash -c '. "$1"; printf "%s" "$GIT_SHA"' _ "$T/derive.sh")
+    [ "$out" = "$1" ] || fail "$f: derivation gave $out, want $1"
+  done
+}
+run_derivations "$CLEAN_SHA"
+touch "$T/gitrepo/untracked"   # dirty the tree (untracked)
+: > "$T/docker.log"
+( cd "$T/gitrepo" && STUB_LOG="$T/docker.log" PATH="$T/bin:$PATH" make -s proxy-build CONTAINER_TOOL=docker )
+want "$T/docker.log" "--build-arg GIT_SHA=$CLEAN_SHA-dirty" "dirty tree: the Makefile passes the commit with the -dirty suffix"
+run_derivations "$CLEAN_SHA-dirty"
+
+echo "image-provenance-test: OK (make recipes, e2e build lines, repo scan, dirty tree, record_image_revisions, Dockerfiles)"

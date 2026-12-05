@@ -211,8 +211,17 @@ echo "   KubeArmor ns=$KA_NS defaultFilePosture=$FP (leave it alone: this script
 
 echo
 echo "--- STEP 1: build + load images ---"
+# Image provenance: label every built image with the commit it was built from.
+# A dirty working tree (staged, unstaged or untracked) is labelled with a
+# -dirty suffix: an image built from uncommitted code must not carry a clean
+# commit SHA in its provenance labels.
+GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$GIT_SHA" != "unknown" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]; then
+  GIT_SHA="$GIT_SHA-dirty"
+fi
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "   building controller image $IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
 # The tool proxy image: built from the repo UNLESS TOOL_PROXY_IMAGE_PREBUILT=1
 # (a mutation run pre-builds a scratch-tagged tool-proxy image from a scratch
 # worktree and wants the e2e to use it as-is, not rebuild the real one).
@@ -223,7 +232,7 @@ if [ "${TOOL_PROXY_IMAGE_PREBUILT:-0}" = "1" ]; then
   fi
 else
   echo "   building tool-proxy image $TOOL_IMG ..."
-  (cd "$REPO_ROOT" && docker build -q -t "$TOOL_IMG" -f cmd/tool-proxy/Dockerfile .) || { echo "FATAL: tool-proxy build failed"; exit 2; }
+  (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$TOOL_IMG" -f cmd/tool-proxy/Dockerfile .) || { echo "FATAL: tool-proxy build failed"; exit 2; }
 fi
 echo "   building 4c connect-probe image $PROBE_IMG ..."
 (cd "$REPO_ROOT/test/e2e/probe" && docker build -q -t "$PROBE_IMG" .) || { echo "FATAL: probe build failed"; exit 2; }

@@ -571,6 +571,22 @@ usage_reading() {
   return 0
 }
 
+# kind_load_images: save each lab image and kind-load it into $KIND_NAME.
+# No --platform: every lab image is amd64-only, and docker 20.10 (devbox,
+# 20.10.24+dfsg1) rejects the flag with 'unknown flag' (rc 125) — T-1
+# b61200e8db, qa 1669d2bc5e. The execution test (agent-matrix-lab-test.sh)
+# runs this block with a docker stub that emulates that rejection.
+kind_load_images() {
+  local i tar
+  for i in $IMGS; do
+    tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
+    docker save -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
+    $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
+    rm -f "$tar"
+  done
+  echo "kind load done: $IMGS @ $TAG"
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -659,13 +675,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "caught signal"; exit 130' INT TERM
 KIND=kind; [ -x "$HOME/go/bin/kind" ] && KIND=$HOME/go/bin/kind
-for i in $IMGS; do
-  tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
-  docker save --platform linux/amd64 -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
-  $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
-  rm -f "$tar"
-done
-echo "kind load done: $IMGS @ $TAG"
+kind_load_images
 
 echo "== $(date -u +%H:%M:%SZ) U: CRDs, RBAC, admission at $SHA"
 $K apply --server-side --force-conflicts -f config/crd/bases/ > "$EVID/crd.log" 2>&1 || fatal "crd $(tail -2 "$EVID/crd.log")"

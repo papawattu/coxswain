@@ -8,7 +8,10 @@
 #     outputs captured from the R6 kind run (hack/testdata/agent-matrix, copied
 #     byte for byte) and on the probe's own output;
 #   - the REAL lab script's preflight with stubbed kubectl and docker: a missing
-#     image stops it before any cluster change.
+#     image stops it before any cluster change;
+#   - the REAL lab script's image-load block (kind_load_images) with docker and
+#     kind stubbed: the harness must not use `docker save --platform` (devbox's
+#     docker 20.10.24 rejects it — T-1 b61200e8db, qa 1669d2bc5e);
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="$ROOT/hack/testdata/agent-matrix"
@@ -309,6 +312,56 @@ usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
 want "$T/o" "NOT PROVEN: kubectl --context kind-test -n coxswain-system logs agent-matrix-usage-reader-m-hermes failed" "a failed logs is NOT PROVEN"
 want "$T/o" "has no log directory" "prints the failing output"
 [ ! -e "$T/usage.json" ] || fail "a failed logs leaves no usage.json"
+
+# I286/T-1 b61200e8db: the REAL kind_load_images, with a stubbed docker and
+# kind on PATH. The docker stub emulates devbox's docker 20.10.24 (qa
+# 1669d2bc5e): `docker save --platform` is rejected with 'unknown flag:
+# --platform' (rc 1). If the flag is put back, the stub rejects it, the
+# positive control fails, and kind_load_images dies on its fatal — red.
+DS="$T/stubbin3"; mkdir -p "$DS"
+cat > "$DS/docker" <<'EOS'
+#!/usr/bin/env bash
+echo "docker $*" >> "${DSTUB_LOG:-/dev/null}"
+[ "${1:-}" = "save" ] || exit 0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --platform) echo "docker: unknown flag: --platform" >&2; echo "See 'docker save --help'." >&2; exit 1 ;;
+    -o) shift; [ $# -gt 0 ] || { echo "docker: flag needs an argument: -o" >&2; exit 1; }; echo tar > "$1" ;;
+  esac
+  shift
+done
+exit 0
+EOS
+cat > "$DS/kind" <<'EOS'
+#!/usr/bin/env bash
+echo "kind $*" >> "${DSTUB_LOG:-/dev/null}"
+[ "${1:-}" = "load" ] || exit 0
+[ -s "$3" ] || { echo "kind: open $3: no such file or directory" >&2; exit 1; }
+exit 0
+EOS
+chmod +x "$DS/docker" "$DS/kind"
+PATH="$DS:$PATH"
+# Positive control: the stub rejects --platform like devbox's docker does
+# (real devbox docker 20.10.24: rc 125, 'unknown flag: --platform'). Own log:
+# the call is the emulation, and must not count as the harness's use.
+DSTUB_LOG="$T/emul-stub.log"; export DSTUB_LOG
+if docker save --platform linux/amd64 -o "$T/emul.tar" local/coxswain/main:tag1 2> "$T/emul.err"; then
+  fail "the docker stub must reject --platform like devbox's docker 20.10.24"
+fi
+want "$T/emul.err" "unknown flag: --platform" "the stub emulates devbox's docker 20.10.24 (qa 1669d2bc5e)"
+DSTUB_LOG="$T/docker-stub.log"; export DSTUB_LOG
+: > "$DSTUB_LOG"
+export IMGS="main usage-reader" TAG=tag1 KIND=kind KIND_NAME=kind-test
+EVID="$T/kload"; mkdir -p "$EVID"
+fatal() { echo "FATAL: $*" >&2; exit 2; }  # as in the run section
+kind_load_images > "$T/o"
+want "$T/o" "kind load done: main usage-reader @ tag1" "every lab image is saved and kind-loaded"
+want "$DSTUB_LOG" "docker save -o " "docker save is called in the plain form"
+want "$DSTUB_LOG" "local/coxswain/main:tag1" "main is saved"
+want "$DSTUB_LOG" "local/coxswain/usage-reader:tag1" "the reader image is saved"
+wantnot "$DSTUB_LOG" "--platform" "devbox's docker 20.10.24 has no --platform for save"
+want "$DSTUB_LOG" "agent-matrix-usage-reader." "the reader's tar is kind-loaded"
+want "$DSTUB_LOG" "--name kind-test" "the lab cluster is targeted"
 
 # X on R6's real runner log.
 x_verdict mx-runner "$TD/r6x-runner.agent.log" > "$T/o"

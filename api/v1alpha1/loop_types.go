@@ -419,7 +419,10 @@ type JudgeConfig struct {
 	// endpointSecretRef names the Secret with the Judge endpoint's API key,
 	// mounted only into the Judge's proxy. Set together with modelEndpoint.
 	// Immutable for the same reason as the Loop's spec.agent.endpointSecretRef
-	// (the proxy pod's spec.volumes is immutable).
+	// (the proxy pod's spec.volumes is immutable). No key-removal parent rule
+	// for this pair: both field rules allow the empty value (self == ''), so
+	// removing the key is the designed "no judge endpoint of its own" state,
+	// not an immutability bypass.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:XValidation:rule="self == '' || self == oldSelf",message="judge endpointSecretRef is immutable (the Judge proxy pod's spec.volumes cannot change)"
@@ -764,7 +767,11 @@ type BudgetConfig struct {
 // replace without the key) skipped the rule and silently reset the field to
 // its zero value. These parent-object rules close that path for the fields
 // that have no designed emptying: while the key was present before, it must
-// be present again with the same value.
+// be present again with the same value. They stay on this type even though
+// LoopSpec (below) adds agent-guarded rules for the same two fields: a
+// key-level removal reports the rule here, and the LoopSpec rules cover what
+// a rule on this optional type cannot - removal of the whole spec.agent
+// object, which skips every rule here.
 //
 // endpointSecretRef and modelEndpoint are deliberately NOT guarded: removing
 // both keys is the designed "unconfigure the model endpoint" transition —
@@ -772,11 +779,8 @@ type BudgetConfig struct {
 // when the endpoint is no longer configured (the D33 proxy-pod spec, R15
 // round 4, and the I42f KubeArmorPolicy cleanup spec assert it). For
 // modelEndpoint the field rule also allows the empty value (self == oldSelf
-// || self == ”); the has==has rule above rejects an asymmetric removal of
+// || self == ""); the has==has rule above rejects an asymmetric removal of
 // the endpoint/secretRef pair.
-//
-// Removing the whole spec.agent object still skips every rule on this type
-// (a documented edge in the review record of this fix).
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.harness) || (has(self.harness) && self.harness == oldSelf.harness)",message="harness is immutable (removing the key is rejected)"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) && self.tmpSizeLimit == oldSelf.tmpSizeLimit)",message="tmpSizeLimit is immutable (removing the key is rejected)"
 type AgentConfig struct {
@@ -896,7 +900,13 @@ type AgentEnvVar struct {
 // merge-patch null, or a replace without the key) skipped the field rule and
 // silently cleared the field. spec itself is required (it cannot be removed),
 // so these object-level rules run on every update: while either key was
-// present before, it must be present again with the same value.
+// present before, it must be present again with the same value. The harness
+// and tmpSizeLimit guards live here as well as on AgentConfig: a rule on the
+// optional AgentConfig type is skipped when the whole spec.agent object is
+// removed, while a LoopSpec rule also runs on that removal (it is rejected,
+// and the values survive).
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.agent) || !has(oldSelf.agent.harness) || (has(self.agent) && has(self.agent.harness) && self.agent.harness == oldSelf.agent.harness)",message="agent.harness is immutable (removing spec.agent is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.agent) || !has(oldSelf.agent.tmpSizeLimit) || (has(self.agent) && has(self.agent.tmpSizeLimit) && self.agent.tmpSizeLimit == oldSelf.agent.tmpSizeLimit)",message="agent.tmpSizeLimit is immutable (removing spec.agent is rejected)"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom == oldSelf.restoreFrom)",message="restoreFrom is immutable (removing the key is rejected)"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)",message="forkOf is immutable (removing the key is rejected)"
 type LoopSpec struct {

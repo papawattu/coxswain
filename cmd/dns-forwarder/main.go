@@ -154,22 +154,12 @@ func main() {
 		}
 	}()
 
-	mux := dns.NewServeMux()
-	mux.HandleFunc("/", func(w dns.ResponseWriter, req *dns.Msg) { f.handle(ctx, w, req) })
-
 	// UDP :53 (the primary path; the kubelet and the agent's resolver use UDP)
 	// + TCP :53 (truncated responses + larger answers).
-	udpAddr := net.JoinHostPort("", port)
-	udpConn, err := net.ListenPacket("udp", udpAddr)
+	udpSrv, tcpSrv, err := newServers(ctx, f, net.JoinHostPort("", port))
 	if err != nil {
-		log.Fatalf("dns-forwarder: listen udp %s: %v", udpAddr, err)
+		log.Fatalf("dns-forwarder: %v", err)
 	}
-	udpSrv := &dns.Server{PacketConn: udpConn, Handler: mux}
-	tcpLn, err := net.Listen("tcp", udpAddr)
-	if err != nil {
-		log.Fatalf("dns-forwarder: listen tcp %s: %v", udpAddr, err)
-	}
-	tcpSrv := &dns.Server{Listener: tcpLn, Handler: mux}
 
 	go func() {
 		if err := udpSrv.ActivateAndServe(); err != nil {
@@ -193,6 +183,32 @@ func main() {
 	recs := f.coalescer.Flush()
 	f.mu.Unlock()
 	f.emit(recs)
+}
+
+// newServers builds the forwarder's UDP+TCP dns.Servers for addr (the
+// handler is shared: one query path, two transports). The handler is
+// registered under the ROOT zone ".": miekg/dns's ServeMux treats "." as the
+// catch-all for every zone (the match() last-resort root lookup). Registering
+// under "/" instead registers the zone "/." (CanonicalName("/") == "/."), and
+// every real query falls through to the mux's REFUSED fallback — the I284B
+// kind run found the sandbox's whole DNS path answering REFUSED because of
+// exactly this (no f.handle()-direct spec can see it; only a query through
+// the real server wiring can, see TestForwarderRealUDPServer).
+func newServers(ctx context.Context, f *forwarder, addr string) (*dns.Server, *dns.Server, error) {
+	mux := dns.NewServeMux()
+	mux.HandleFunc(".", func(w dns.ResponseWriter, req *dns.Msg) { f.handle(ctx, w, req) })
+
+	udpConn, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen udp %s: %w", addr, err)
+	}
+	udpSrv := &dns.Server{PacketConn: udpConn, Handler: mux}
+	tcpLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen tcp %s: %w", addr, err)
+	}
+	tcpSrv := &dns.Server{Listener: tcpLn, Handler: mux}
+	return udpSrv, tcpSrv, nil
 }
 
 // upstreamAddr reads the nameserver from the pod's own /etc/resolv.conf (the

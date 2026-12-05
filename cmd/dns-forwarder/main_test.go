@@ -224,6 +224,51 @@ func TestForwarderServesNXDomain(t *testing.T) {
 	}
 }
 
+// TestForwarderRealUDPServer runs a REAL UDP query through the production
+// server wiring (newServers — the mux and handler exactly as main() installs
+// them) against the stub upstream, and asserts the client gets the upstream's
+// A answer. This is the guard for the I284B kind-run finding: the handler was
+// registered under the mux pattern "/" (CanonicalName("/") == "/." — a zone
+// named "/", not the root), so every real query fell through to the mux's
+// REFUSED fallback and the sandbox's whole DNS path answered REFUSED. A spec
+// that calls f.handle() directly (as the other specs here do) cannot see that
+// defect — only a query through the real server wiring can.
+func TestForwarderRealUDPServer(t *testing.T) {
+	upstream, stop := startStubUpstream(t)
+	defer stop()
+	f, buf := newTestForwarder(t, upstream)
+
+	udp, tcp, err := newServers(context.Background(), f, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("newServers: %v", err)
+	}
+	defer func() { _ = udp.Shutdown(); _ = tcp.Shutdown() }()
+	go func() { _ = udp.ActivateAndServe() }()
+
+	addr := udp.PacketConn.LocalAddr().String()
+	c := &dns.Client{Net: "udp"}
+	resp, _, err := c.Exchange(query("model-proxy.samples.svc.cluster.local"), addr)
+	if err != nil {
+		t.Fatalf("the client's query failed: %v", err)
+	}
+	if resp.Rcode != dns.RcodeSuccess {
+		t.Fatalf("rcode = %s, want NOERROR (a REFUSED here means the handler is not the root-zone catch-all)",
+			dns.RcodeToString[resp.Rcode])
+	}
+	if len(resp.Answer) != 1 || resp.Answer[0].(*dns.A).A.String() != "10.99.0.1" {
+		t.Fatalf("the client must get the stub upstream's A answer 10.99.0.1, got %+v", resp.Answer)
+	}
+
+	// The real server path also emits the Q4 line (via the shared coalescer).
+	f.mu.Lock()
+	recs := f.coalescer.Flush()
+	f.mu.Unlock()
+	f.emit(recs)
+	if r := mustParseRecord(t, lastLine(buf)); r.Target != "model-proxy.samples.svc.cluster.local." {
+		t.Fatalf("the Q4 line target = %q, want the queried FQDN", r.Target)
+	}
+}
+
 // TestUpstreamAddrFrom reads the upstream from a temp resolv.conf (the testable
 // form of upstreamAddr).
 func TestUpstreamAddrFrom(t *testing.T) {

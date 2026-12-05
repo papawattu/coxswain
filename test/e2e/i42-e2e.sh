@@ -64,6 +64,11 @@ LOOP=i42-loop
 E2E_NS=coxswain-system
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# Image provenance labels (org.opencontainers.image.revision / .created):
+# the full commit each image is built from and the build time, so a deployed
+# image's origin is shown by `docker image inspect` (note/sandbox-exit-137 §9).
+GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 IMG="coxswain-controller:${IMG_TAG}"
 PROXY_IMG="coxswain-proxy:standin"
@@ -141,11 +146,11 @@ echo "   KubeArmor ns=$KA_NS defaultFilePosture=$FP (leave it alone: this script
 echo
 echo "--- STEP 1: build + load images ---"
 echo "   building controller image $IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
 echo "   building $PROXY_IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
 echo "   building $EGRESS_IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
 IMG_DIGEST="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null)"
 EGRESS_DIGEST="$(docker image inspect "$EGRESS_IMG" --format '{{.Id}}' 2>/dev/null)"
 PROXY_DIGEST="$(docker image inspect "$PROXY_IMG" --format '{{.Id}}' 2>/dev/null)"

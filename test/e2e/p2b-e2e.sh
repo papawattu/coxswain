@@ -53,6 +53,11 @@ FAKE_POD="p2b-fake-model"
 FAKE_IMG="python:3-alpine"
 CURL_IMG="python:3-alpine"   # the curler reuses the fake-model image (always present on the kind node)
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# Image provenance labels (org.opencontainers.image.revision / .created):
+# the full commit each image is built from and the build time, so a deployed
+# image's origin is shown by `docker image inspect` (note/sandbox-exit-137 §9).
+GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 CTRL_IMG="coxswain-controller:${IMG_TAG}"
 PROXY_IMG="coxswain-proxy:metering"   # the reconciler default (proxyImage)
@@ -78,9 +83,9 @@ echo "===================================================================="
 # ===========================================================================
 echo "--- STEP 0: build + kind-load images (controller, metering proxy) ---"
 kubectl --context "$CTX" get nodes >/dev/null 2>&1 || { echo "FATAL: cannot reach cluster $CTX"; exit 2; }
-(cd "$REPO_ROOT" && docker build -q -t "$CTRL_IMG" -f Dockerfile .) \
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$CTRL_IMG" -f Dockerfile .) \
   || { echo "FATAL: controller build failed"; exit 2; }
-(cd "$REPO_ROOT" && docker build -q -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) \
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) \
   || { echo "FATAL: metering proxy build failed"; exit 2; }
 for img in "$CTRL_IMG" "$PROXY_IMG" "$FAKE_IMG" "$CURL_IMG"; do
   echo "   kind load: $img"

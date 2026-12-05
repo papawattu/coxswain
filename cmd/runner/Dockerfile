@@ -23,6 +23,14 @@ ENV CGO_ENABLED=0
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOFLAGS=-mod=mod go build -o /out/runner ./cmd
 
 FROM golang:1.26
+# Provenance: the commit this image was built from and the build time, so a
+# deployed image's origin is shown by `docker image inspect` instead of
+# guessed from its tag (note/sandbox-exit-137 §9). The builds pass
+# --build-arg GIT_SHA / IMAGE_CREATED.
+ARG GIT_SHA
+ARG IMAGE_CREATED
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         python3 \

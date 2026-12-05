@@ -22,13 +22,17 @@ limitations under the License.
 // terminal phase; the only quiet marker is from 05:58), and the kind run
 // never fired the in-process guard. So this spec does not claim a writer.
 //
-// The API-level guarantee (the CEL transition rule on status.baseCommit,
-// `self == oldSelf || oldSelf == ”`, ADR-0005 D10) is what makes the clear
-// impossible regardless of the writer: the apiserver rejects ANY clear of a
-// pinned baseCommit — from every one of the operator's status write sites and
-// from a human `kubectl edit` — with a 422 Invalid. This spec asserts that
-// rejection (and the two allowed transitions: the first pin, empty -> set,
-// and a no-change update, self == oldSelf).
+// The API-level guarantee (the CEL transition rules on status.baseCommit —
+// `self == oldSelf || oldSelf == ""` on the field, and
+// `!has(oldSelf.baseCommit) || size(oldSelf.baseCommit) == 0 ||
+// (has(self.baseCommit) && self.baseCommit == oldSelf.baseCommit)` on the
+// status object, ADR-0005 D10) is what makes the clear impossible regardless
+// of the writer: the apiserver rejects ANY clear of a pinned baseCommit — by
+// value (the field rule) or by key removal (the status rule) — from every one
+// of the operator's status write sites and from a human `kubectl edit`, with
+// a 422 Invalid. This spec asserts those rejections (and the two allowed
+// transitions: the first pin, empty -> set, and a no-change update,
+// self == oldSelf).
 //
 // The operator's in-process guard (restorePinnedBaseCommit, re-reading the
 // immutable baseCommit from the non-cached apiReader before the trailing
@@ -49,6 +53,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 )
@@ -134,6 +139,46 @@ var _ = Describe("I284: the baseCommit clear is rejected by the API (round 3, D1
 
 		Expect(getLoop().Status.BaseCommit).To(Equal(pinnedSHA),
 			"the pinned baseCommit is preserved (the change was rejected)")
+	})
+
+	It("the status subresource rejects a JSON-patch remove of the baseCommit key (the key-removal path)", func() {
+		newLoop("key-removal spec")
+		pinBaseCommit()
+
+		// A JSON-patch remove drops the key from the incoming status. The
+		// field-level rule is evaluated only for keys present in the payload,
+		// so only the status-level rule can catch this (I284 round 2): the
+		// apiserver must refuse the removal and the stored SHA must survive.
+		fk := getLoop()
+		err := k8sClient.Status().Patch(ctx, fk, client.RawPatch(types.JSONPatchType,
+			[]byte(`[{"op":"remove","path":"/status/baseCommit"}]`)))
+		Expect(err).To(HaveOccurred(), "the key removal must be rejected")
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(),
+			"the key removal must be rejected as INVALID (the status-level CEL rule), not by some other failure; got %v", err)
+		Expect(err.Error()).To(ContainSubstring("baseCommit cannot be removed"),
+			"the rejection must name the removal rule; got %v", err)
+
+		Expect(getLoop().Status.BaseCommit).To(Equal(pinnedSHA),
+			"the pinned baseCommit is preserved (the removal was rejected)")
+	})
+
+	It("the status subresource rejects a merge-patch null clear of the baseCommit key (the null-clear path)", func() {
+		newLoop("null-clear spec")
+		pinBaseCommit()
+
+		// A JSON merge patch with a null value removes the key (RFC 7386) —
+		// the same bypass path as the JSON-patch remove above.
+		fk := getLoop()
+		err := k8sClient.Status().Patch(ctx, fk, client.RawPatch(types.MergePatchType,
+			[]byte(`{"status":{"baseCommit":null}}`)))
+		Expect(err).To(HaveOccurred(), "the null clear must be rejected")
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(),
+			"the null clear must be rejected as INVALID (the status-level CEL rule), not by some other failure; got %v", err)
+		Expect(err.Error()).To(ContainSubstring("baseCommit cannot be removed"),
+			"the rejection must name the removal rule; got %v", err)
+
+		Expect(getLoop().Status.BaseCommit).To(Equal(pinnedSHA),
+			"the pinned baseCommit is preserved (the null clear was rejected)")
 	})
 
 	It("restorePinnedBaseCommit restores the pinned baseCommit (defence in depth on top of the CEL rule)", func() {

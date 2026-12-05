@@ -99,7 +99,10 @@ already follows the operator's per-Loop proxy pods' stdout by label
   - Agent netpol: the DNS egress rule switches from `dnsPeer()` (the
     `k8s-app: kube-dns` namespace selector, `loop_controller.go:5951`) to a
     **podSelector peer** on the forwarder pod (`coxswain.io/dns-forwarder-for=<loop>`,
-    same namespace), ports 53 UDP+TCP (`dnsPorts()`) — the same shape the
+    same namespace), ports 5353 UDP+TCP (`dnsForwarderIngressPorts()` — the
+    forwarder **pod** port, not the service port: the policy is evaluated on
+    the post-DNAT tuple, so the dport the policy sees is 5353, the same
+    reason as the peer switch below) — the same shape the
     egress proxy's agent-netpol rule already uses (a podSelector on
     `egressProxyLabels`, `loop_controller.go:5294-5302`). NOT an `ipBlock` on
     the Service ClusterIP: NetworkPolicy is evaluated on the **post-DNAT**

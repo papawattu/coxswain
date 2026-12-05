@@ -110,7 +110,7 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 			"the agent NetworkPolicy must have zero ingress rules (deny-all)")
 
 		// Egress rule 0: to this Loop's proxy on 8080 (per-Loop peer, P1-1).
-		// Egress rule 1: DNS to kube-dns in kube-system (P1-3).
+		// Egress rule 1: DNS to the per-Loop forwarder (I284 part 2 / D146 (a)).
 		// I284 / D146 (a): the agent netpol carries NO repo egress rule — the
 		// first clone runs in the <loop>-clone Job with its own netpol
 		// (<loop>-clone-netpol), so the agent pod can never reach the repo host.
@@ -137,9 +137,18 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 		Expect(dnsPeer.PodSelector.MatchLabels).To(HaveKeyWithValue(
 			"coxswain.io/dns-forwarder-for", "agent-np",
 		))
+		// The forwarder peer port is the POD port (5353), not the service
+		// port (53): the rule is evaluated on the post-DNAT tuple (the
+		// sandbox addresses the forwarder Service ClusterIP:53, which
+		// kube-proxy rewrites to the pod's 5353 before the policy sees
+		// the packet) — a 53 rule matches nothing and drops every query.
 		Expect(dnsEgress.Ports).To(ContainElement(networkingv1.NetworkPolicyPort{
 			Protocol: new(corev1.ProtocolUDP),
-			Port:     intstrPtr(53),
+			Port:     intstrPtr(5353),
+		}))
+		Expect(dnsEgress.Ports).To(ContainElement(networkingv1.NetworkPolicyPort{
+			Protocol: new(corev1.ProtocolTCP),
+			Port:     intstrPtr(5353),
 		}))
 
 		// I284 / D146 (a): the repo rule moved to the CLONE pod's netpol. The

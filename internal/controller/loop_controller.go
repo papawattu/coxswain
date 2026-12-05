@@ -5508,9 +5508,15 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 			},
 		},
 	}
+	// The forwarder peer gets the forwarder POD port (5353), not the service
+	// port (53): NetworkPolicy is evaluated on the post-DNAT tuple — the
+	// sandbox resolves via the forwarder Service (ClusterIP:53) and kube-proxy
+	// rewrites it to the pod's 5353 before Calico's policy sees the packet.
+	// A 53 rule here matches nothing and drops every DNS query (the kind
+	// run showed the agent pod's egress chain dropping them all).
 	agentEgress = append(agentEgress, networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{dnsForwarderPeer},
-		Ports: dnsPorts(),
+		Ports: dnsForwarderIngressPorts(),
 	})
 	// I284 / D146 (a): the first clone no longer runs in this pod (it used to
 	// be the init-workspace init container, whose repo egress rule was

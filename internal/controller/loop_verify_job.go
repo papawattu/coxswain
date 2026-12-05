@@ -1777,7 +1777,11 @@ func (r *LoopReconciler) ensureVerifyNetworkPolicy(ctx context.Context, loop *co
 		},
 	}
 	egress := []networkingv1.NetworkPolicyEgressRule{
-		{To: []networkingv1.NetworkPolicyPeer{dnsForwarderPeer}, Ports: dnsPorts()},
+		// The forwarder peer gets the forwarder POD port (5353), not the service
+		// port (53): the policy is evaluated on the post-DNAT tuple — the verify
+		// pod resolves via the forwarder Service (ClusterIP:53), which kube-proxy
+		// rewrites to the pod's 5353 before Calico's policy sees the packet.
+		{To: []networkingv1.NetworkPolicyPeer{dnsForwarderPeer}, Ports: dnsForwarderIngressPorts()},
 	}
 	if peer := repoPeer(loop.Spec.Workspace.Repo, r.serviceNamespaceFromHost); peer != nil {
 		// An in-cluster repo: the direct repo-peer rule (no proxy hop).

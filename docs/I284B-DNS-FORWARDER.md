@@ -67,11 +67,11 @@ already follows the operator's per-Loop proxy pods' stdout by label
   bound here, and is not chosen. The
   forwarder pod carries `coxswain.io/dns-forwarder-for=<loop>` (a new label,
   next to `coxswain.io/egress-proxy-for` / `-tool-proxy-for`,
-  `internal/alerts/discover.go:56-60`) plus the proxy-component label so the
+  `internal/alerts/discover.go:62-69`) plus the proxy-component label so the
   manager's scoped Pod/Service cache (`ProxyComponentSelector`) and the relay
   see it. Readiness probe: TCP:53, like the egress proxy.
 - **Routing the sandbox's resolver.** The operator already stamps
-  `spec.podTemplate.spec.dnsConfig` on the sandbox (`loop_controller.go:2752-2762`,
+  `spec.podTemplate.spec.dnsConfig` on the sandbox (`loop_controller.go:2849-2866`,
   `ndots:1` for the KubeArmor `matchDNSQueries` allowlist) and stamps no
   `dnsPolicy` (nothing outside tests sets one), so the pod is `ClusterFirst`.
   On any policy other than `None`, `dnsConfig.nameservers` is **merged** into
@@ -88,7 +88,7 @@ already follows the operator's per-Loop proxy pods' stdout by label
   and because the searches equal the ClusterFirst default, the resolver's
   query sequence for the allowlisted names is unchanged — KubeArmor's
   `matchDNSQueries` matches query NAMES, not the nameserver
-  (`loop_controller.go:2755-2758` stays true). The **Service ClusterIP** (not
+  (`loop_controller.go:2849-2853` stays true). The **Service ClusterIP** (not
   the pod IP) is the resolver target: it is stable across forwarder pod
   recreation, so a forwarder restart does not churn the sandbox pod. (The
   policy peer the fence uses is a different concern — see the fence bullet.)
@@ -97,14 +97,15 @@ already follows the operator's per-Loop proxy pods' stdout by label
   `resolv.conf` from kind.
 - **The fence.**
   - Agent netpol: the DNS egress rule switches from `dnsPeer()` (the
-    `k8s-app: kube-dns` namespace selector, `loop_controller.go:5951`) to a
+    `k8s-app: kube-dns` namespace selector, `dnsPeer()`,
+    `loop_controller.go:6092`) to a
     **podSelector peer** on the forwarder pod (`coxswain.io/dns-forwarder-for=<loop>`,
     same namespace), ports 5353 UDP+TCP (`dnsForwarderIngressPorts()` — the
     forwarder **pod** port, not the service port: the policy is evaluated on
     the post-DNAT tuple, so the dport the policy sees is 5353, the same
     reason as the peer switch below) — the same shape the
     egress proxy's agent-netpol rule already uses (a podSelector on
-    `egressProxyLabels`, `loop_controller.go:5294-5302`). NOT an `ipBlock` on
+    `egressProxyLabels`, `loop_controller.go:5442-5444`). NOT an `ipBlock` on
     the Service ClusterIP: NetworkPolicy is evaluated on the **post-DNAT**
     destination, and kube-proxy (iptables/ipvs) rewrites the ClusterIP to a
     pod IP before Calico's policy sees the packet — so an egress rule whose
@@ -114,7 +115,7 @@ already follows the operator's per-Loop proxy pods' stdout by label
     gate holds, or the Loop fails on timeouts). The sandbox still ADDRESSES
     the Service ClusterIP in `resolv.conf`; only the policy peer changes.
     This is the same class as the "No IPBlock: an operator-resolved IP is
-    unsafe" finding (`loop_verify_job.go:1724`). **The direct kube-dns rule
+    unsafe" finding (`loop_verify_job.go:1773`). **The direct kube-dns rule
     is removed** — otherwise the agent could bypass the forwarder by opening
     a UDP socket at the cluster DNS ClusterIP itself (an unrecorded name
     route — the I284 finding, moved one hop). The forwarder is the agent's
@@ -124,21 +125,21 @@ already follows the operator's per-Loop proxy pods' stdout by label
     `coxswain.io/verify-for=<loop>`, the verify route below); egress ONLY to
     the cluster DNS (`dnsPeer()`) — its single outbound route.
   - KubeArmor's `matchDNSQueries` allowlist is untouched: it matches query
-    NAMES, not the nameserver (`loop_controller.go:2755-2758` stays true).
+    NAMES, not the nameserver (`loop_controller.go:2849-2853` stays true).
 - **The gate.** The sandbox holds (Suspended) until the forwarder pod is
   owned by the Loop **and** Ready — the same `IsControlledBy`+`PodReady`
   gate as the model proxy (D35a) and egress proxy (I42b,
-  `loop_controller.go:3015`), fail-closed (absent/unreadable → hold). The
+  `loop_controller.go:3124`), fail-closed (absent/unreadable → hold). The
   hold is SURFACED on the Loop (R26 I90: a held path must be visible from
   `kubectl cox describe`): a `DNSForwarderNotReady` condition — True while
   the gate holds, a stable reason phrase plus ONE Warning Event on the
   transition, cleared when the pod is owned+Ready — following the model
-  proxy's `ModelProxyNotReady` pattern (F84, `loop_controller.go:2814-2891`)
+  proxy's `ModelProxyNotReady` pattern (F84, `loop_controller.go:2919-2951`)
   rather than the egress proxy's older silent-hold precedent (which predates
   the surfaced-hold pattern the reviewer's P3-2 flags).
 - **The relay.** `alerts.PodDiscoverer` gains a third label entry
   (`DNSForwarderLabel → "dns-forwarder"`); `ParseLine`
-  (`internal/alerts/alerts.go:245`) gains a DNS branch (distinctive fields:
+  (`internal/alerts/alerts.go:253`) gains a DNS branch (distinctive fields:
   `source: dns-forwarder` + the `answers`/`rcode` shape — it must not be
   reachable via the `verdict`/`tool`/`Operation` branches). The forwarder
   RECORDS; it never blocks (enforcement stays with KubeArmor's
@@ -149,8 +150,8 @@ already follows the operator's per-Loop proxy pods' stdout by label
   operator-owned, they execute no agent-written code. The VERIFY Job is
   different: it executes the agent's diff (`go test` / `go build` on the
   agent's workspace), and its netpol allows `dnsPeer()` directly
-  (`loop_verify_job.go:1737`) — so agent-controlled code keeps an unrecorded
-  name route, in the very Job that runs it. That is the I284 finding moved
+  (`loop_verify_job.go:1773-1780`) — so agent-controlled code keeps an
+  unrecorded name route, in the very Job that runs it. That is the I284 finding moved
   from the sandbox to verify, and leaving it would defeat the audit's point
   in exactly the phase where the agent's behavior is judged. The verify pod
   gets the same treatment as the sandbox: `dnsPolicy: None` +
@@ -162,6 +163,16 @@ already follows the operator's per-Loop proxy pods' stdout by label
   vanishing, not the sandbox's operating mode — the sandbox is Suspended
   during `Verifying` (`loop_p2f_paused.go:165`) while the model proxy, on the
   same lifecycle, stays up.
+- **Known limitation (upstream, P3):** the upstream is the first nameserver
+  in the forwarder pod's OWN `/etc/resolv.conf`, read at startup and dialed by
+  IP; the exchange uses the `miekg/dns` default 2 s timeout. On a cluster with
+  NodeLocal DNSCache, that nameserver is the node-local cache IP
+  (169.254.20.10), which the forwarder netpol's egress (kube-dns only)
+  would not match — every forwarded query would SERVFAIL. The hermes-style
+  clusters this project targets have no NodeLocal DNSCache, so the acceptance
+  runs are unaffected; a NodeLocal cluster needs the netpol egress extended
+  to the cache IP (or the upstream pinned to the cluster DNS Service IP)
+  before the forwarder can be used there.
 - **Unchanged:** the clone and deliver Jobs keep resolving through the
   cluster DNS directly — operator-owned, they execute no agent-written code,
   so their DNS is not an agent exfil route (part 1 moved the clone out of the

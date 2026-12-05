@@ -268,6 +268,14 @@ const (
 	ComponentJudgeProxyLabel  = "judge-proxy"
 	ComponentEgressProxyLabel = "egress-proxy"
 	ComponentToolProxyLabel   = "tool-proxy"
+	// ComponentDNSForwarderLabel (I284B/D146(a), part 2): the per-Loop DNS
+	// forwarder pod + Service. Like the egress proxy (I42b) it is an
+	// operator-owned component the operator Gets through the scoped cache, so
+	// it MUST be in ProxyComponentSelector — absent, the cached Get misses and
+	// every reconcile falls through to Create (AlreadyExists) + a false
+	// DNSForwarderNotReady (the I42b cache-miss storm, re-found for the
+	// forwarder in the I284B kind acceptance).
+	ComponentDNSForwarderLabel = "dns-forwarder"
 )
 
 // DefaultClusterDomain is the default cluster service DNS domain (R16 I44
@@ -278,11 +286,11 @@ const DefaultClusterDomain = "cluster.local"
 
 // ProxyComponentSelector is the label selector for the operator's Pod and
 // Service cache. It matches the model proxy, the Judge proxy, the egress
-// proxy and the tool proxies — the operator-owned per-Loop proxy components
-// the operator Gets through the cache. It must stay in sync with
-// proxyLabels, judgeProxyLabels, egressProxyLabels and toolProxyLabels
-// (internal/controller); TestProxyComponentSelectorMatchesBothProxies pins
-// all four label sets.
+// proxy, the tool proxies and the DNS forwarder — the operator-owned
+// per-Loop components the operator Gets through the cache. It must stay in
+// sync with proxyLabels, judgeProxyLabels, egressProxyLabels, toolProxyLabels
+// and dnsForwarderLabels (internal/controller);
+// TestProxyComponentSelectorMatchesBothProxies pins all five label sets.
 //
 // NOTE (I45): the agent component is deliberately EXCLUDED from this
 // selector — the manager's pod cache must stay proxies-only. The I45
@@ -291,7 +299,7 @@ const DefaultClusterDomain = "cluster.local"
 // denial, but that is a separate concern from the operator's cache scoping.
 func ProxyComponentSelector() labels.Selector {
 	r, _ := labels.NewRequirement(ComponentLabelKey, selection.In,
-		[]string{ComponentProxyLabel, ComponentJudgeProxyLabel, ComponentEgressProxyLabel, ComponentToolProxyLabel})
+		[]string{ComponentProxyLabel, ComponentJudgeProxyLabel, ComponentEgressProxyLabel, ComponentToolProxyLabel, ComponentDNSForwarderLabel})
 	return labels.NewSelector().Add(*r)
 }
 

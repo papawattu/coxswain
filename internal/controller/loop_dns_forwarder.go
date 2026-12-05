@@ -30,6 +30,7 @@ import (
 	"hash/fnv"
 
 	"github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/policy"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,8 +57,13 @@ const (
 // dnsForwarderComponent is the forwarder pod's component label value
 // (disjoint from the agent, egress-proxy and model-proxy component labels —
 // the forwarder must not carry coxswain.io/loop or the agent component label,
-// or the agent's exec/network rules would bind to it).
-const dnsForwarderComponent = "dns-forwarder"
+// or the agent's exec/network rules would bind to it). It aliases
+// policy.ComponentDNSForwarderLabel so the label and the operator's scoped
+// cache selector (policy.ProxyComponentSelector) cannot drift apart: the
+// forwarder must be in the selector, or the cached Get misses and every
+// reconcile falls through to Create (AlreadyExists) — the I42b cache-miss
+// storm, re-found for the forwarder in the I284B kind acceptance.
+const dnsForwarderComponent = policy.ComponentDNSForwarderLabel
 
 // dnsForwarderBinaryPath is the forwarder binary's path in the operator image
 // (the Dockerfile builds it, like coxswain-memory-write). The forwarder pod

@@ -99,12 +99,21 @@ echo "   KubeArmor absent on this cluster (as required; KubeArmor-dependent chec
 
 echo
 echo "--- STEP 1: build + load images ---"
+# Image provenance: label every built image with the commit it was built from.
+# A dirty working tree (staged, unstaged or untracked) is labelled with a
+# -dirty suffix: an image built from uncommitted code must not carry a clean
+# commit SHA in its provenance labels.
+GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$GIT_SHA" != "unknown" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]; then
+  GIT_SHA="$GIT_SHA-dirty"
+fi
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "   building controller image $IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
 echo "   building $PROXY_IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
 echo "   building $EGRESS_IMG ..."
-(cd "$REPO_ROOT" && docker build -q -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
 # PROBE_IMG = the operator's CNI self-test probe image (the --cni-probe-image
 # default). The operator creates the probe pod by image name, so it must be
 # loadable by the kind node (pre-loaded here for offline hosts).

@@ -118,6 +118,17 @@ STUB_IMG="python:3-alpine"
 GIT_IMG="alpine/git:v2.54.0"
 CHECK_IMG="golang:1.26"
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# Image provenance labels (org.opencontainers.image.revision / .created):
+# the full commit each image is built from and the build time, so a deployed
+# image's origin is shown by `docker image inspect` (note/sandbox-exit-137 §9).
+GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+# A dirty working tree (staged, unstaged or untracked) is labelled with a
+# -dirty suffix: an image built from uncommitted code must not carry a clean
+# commit SHA in its provenance labels.
+if [ "$GIT_SHA" != "unknown" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]; then
+  GIT_SHA="$GIT_SHA-dirty"
+fi
+IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TIMESTAMP=$(date -u +%Y%m%d%H%M%S)
 # The Loop-name suffix (unique per run): the Loop names p2h-<base> expand to
 # p2h-<base>-${TS} (bash parameter expansion on the p2h-<base> variable) so
@@ -268,10 +279,10 @@ echo $$ > "$LOCK_FILE"
 if in_steps 0; then
 if [ "${P2H_OPERATOR_IMAGE:-}" = "" ]; then
   echo "--- STEP 0a: build the operator image (this branch) ---"
-  (cd "$REPO_ROOT" && docker build -q -t "$CTRL_IMG" -f Dockerfile .) || die "controller build failed"
+  (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$CTRL_IMG" -f Dockerfile .) || die "controller build failed"
 fi
 echo "--- STEP 0b: build the reference runner image (this branch) ---"
-(cd "$REPO_ROOT" && docker build -q -t "$RUNNER_IMG" -f cmd/runner/Dockerfile .) || die "runner build failed"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$RUNNER_IMG" -f cmd/runner/Dockerfile .) || die "runner build failed"
 BUILT_SHA="$(docker image inspect "$CTRL_IMG" --format '{{.Id}}' 2>/dev/null | sed 's/.*sha256://')"
 [ -n "$BUILT_SHA" ] || die "could not read the built operator digest"
 echo "   operator image: $CTRL_IMG (sha256:$BUILT_SHA)" | tee "$LOG_DIR/built-digest.txt"

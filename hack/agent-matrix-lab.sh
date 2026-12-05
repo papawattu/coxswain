@@ -459,6 +459,45 @@ for n in nodes:
 PY
 }
 
+# Image provenance: for every image about to be deployed, record its
+# org.opencontainers.image.revision label (the commit it was built from) and
+# its org.opencontainers.image.created label into the evidence, so the lab
+# record shows what code each deployed image is (docs/AGENT-HARNESSES.md
+# "Running T3, T4 and O3": the evidence records the label for each deployed
+# image). A missing label (an image built before the label existed, or a
+# hand-built image without the build args) is recorded as
+# "<no revision label>" — that is a finding, not an error.
+record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated image names, $4 = expected revision (optional)
+  {
+    echo "== image provenance ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+    for i in $3; do
+      img="local/coxswain/$i:$2"
+      rev=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$img" 2>/dev/null)
+      cr=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.created"}}' "$img" 2>/dev/null)
+      case "$rev" in "" | "<no value>") rev="<no revision label>" ;; esac
+      case "$cr" in "" | "<no value>") cr="<no created label>" ;; esac
+      echo "$img revision=$rev created=$cr"
+    done
+  } | tee "$1/image-revisions.txt"
+  # An image whose revision label is not the expected sha (the commit the run
+  # was asked to use) is flagged: it was built from different code (or a dirty
+  # tree, whose label carries the -dirty suffix). A missing label is already
+  # recorded as a finding above, not a mismatch.
+  local exp="${4:-}"
+  [ -n "$exp" ] || return 0
+  local bad="" line
+  while IFS= read -r line; do
+    case "$line" in
+      *" revision=$exp created="*) ;;
+      *" revision=<no revision label>"*) ;;
+      *" revision="*) bad="$bad $line" ;;
+    esac
+  done < "$1/image-revisions.txt"
+  if [ -n "$bad" ]; then
+    echo "MISMATCH: revision label != $exp:$bad" | tee -a "$1/image-revisions.txt"
+  fi
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -504,6 +543,12 @@ cat <<EOF
    evidence $EVID
 EOF
 for i in $IMGS; do docker image inspect local/coxswain/$i:$TAG >/dev/null 2>&1 || fatal "image local/coxswain/$i:$TAG missing"; done
+# Record each deployed image's provenance into the evidence (the
+# org.opencontainers.image.revision label = the commit it was built from),
+# flagging any image whose label is not $SHA (the commit the run was asked to
+# use — the script already checks $SHA exists in the checkout, the label is
+# what the deployed image actually is).
+record_image_revisions "$EVID" "$TAG" "$IMGS" "$SHA"
 git cat-file -e "$SHA" 2>/dev/null || fatal "$SHA not in $CHECKOUT"
 # The operator's D30 gate: a BPF-labelled node with no Ready KubeArmor agent
 # holds every Loop Suspended (NodeNotEnforcing). After a lab reboot KubeArmor's

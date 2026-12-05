@@ -282,6 +282,17 @@ func main() {
 		"The image the egress proxy sidecar pods run (one per Loop with network allows, I42b). "+
 			"Default: empty (the reconciler's coxswain-egress-proxy:standin dev stand-in; the release's "+
 			"ghcr.io/<owner>/coxswain-egress-proxy image may be kind-loaded / pre-pulled and passed here).")
+	// I284 part 2: the per-Loop DNS forwarder image. The forwarder runs the
+	// dns-forwarder binary; in production the operator passes the operator
+	// image (the same image the manager, egress proxy and model proxy use).
+	// Default: empty (the reconciler's coxswain-controller:standin dev stand-in;
+	// envtest does not schedule pods, so the stand-in is never actually run).
+	var dnsForwarderImage string
+	flag.StringVar(&dnsForwarderImage, "dns-forwarder-image", "",
+		"The image the per-Loop DNS forwarder pods run (I284 part 2 / D146 (a)). "+
+			"The forwarder runs the dns-forwarder binary, so a released install passes the "+
+			"operator image here (the same image the manager runs). "+
+			"Default: empty (the reconciler's coxswain-controller:standin dev stand-in).")
 	// C2 + D101 (Phase 6): the Loop node-placement flags. Empty (the default)
 	// means no placement — today's behaviour. A malformed token is a STARTUP
 	// error naming the bad token (parsed in loop_placement_flag.go; the
@@ -551,6 +562,7 @@ func main() {
 		VerifyImage:            verifyImage,
 		ToolProxyImage:         toolProxyImage,
 		EgressProxyImage:       egressProxyImage,
+		DNSForwarderImage:      dnsForwarderImage,
 		ProxyImage:             proxyImage,
 		OperatorNamespace:      operatorNamespace,
 		// C2 + D101: the Loop node-placement flags (parsed above; empty =

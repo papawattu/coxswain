@@ -540,6 +540,16 @@ type LoopReconciler struct {
 	// tool proxy pod is created and this image is unused.
 	ToolProxyImage string
 
+	// DNSForwarderImage is the per-Loop DNS forwarder pod image (I284 part 2 /
+	// D146 (a)). The forwarder runs the dns-forwarder binary; in production the
+	// operator passes the operator image (the same image the manager, egress
+	// proxy and model proxy use — the operator image carries every cmd/ binary).
+	// Defaults to the operator image (empty means "the operator's own image"),
+	// overridable for the smoke test. Unlike the egress proxy (no network
+	// allows = no pod), the forwarder ALWAYS runs: every Loop's sandbox and
+	// verify resolve through it, so this image is always used.
+	DNSForwarderImage string
+
 	// WorkspaceGitImage is the trusted image the workspace clone container
 	// runs (S3a, GAP 1; I284: the <loop>-clone Job's pod, pre-I284 the
 	// sandbox's init container): it must carry git. The operator selects it
@@ -4290,6 +4300,19 @@ func (r *LoopReconciler) egressProxyImage() string {
 	return "coxswain-egress-proxy:standin"
 }
 
+// dnsForwarderImage is the per-Loop DNS forwarder pod image (I284 part 2).
+// In production the operator passes the operator image (the same image the
+// manager, egress proxy and model proxy use — it carries every cmd/ binary
+// including dns-forwarder); the container command is the dns-forwarder binary.
+// The default (empty) is a stand-in for envtests (envtest does not schedule
+// pods, so the stand-in is never actually run).
+func (r *LoopReconciler) dnsForwarderImage() string {
+	if r.DNSForwarderImage != "" {
+		return r.DNSForwarderImage
+	}
+	return "coxswain-controller:standin"
+}
+
 // buildEgressProxyPod builds the egress proxy pod spec (I42b). The pod carries
 // the effective policy's network allows as EGRESS_POLICY_JSON, the effective
 // policy hash as EGRESS_POLICY_HASH, and the operator's pod/service CIDRs as
@@ -6639,6 +6662,13 @@ func (r *LoopReconciler) ensureProxyAndNetPolicies(ctx context.Context, loop *co
 	}
 	// I42b: the egress proxy pod + Service (gated on network allows).
 	if err := r.ensureEgressProxy(ctx, loop); err != nil {
+		return false, err
+	}
+	// I284 part 2 / D146 (a): the per-Loop DNS forwarder pod + Service +
+	// NetworkPolicy (ALWAYS runs: every Loop's sandbox + verify resolve
+	// through it — the forwarder is the sandbox's only DNS route + the audit
+	// source). Surfaced as the DNSForwarderNotReady condition.
+	if err := r.ensureDNSForwarder(ctx, loop); err != nil {
 		return false, err
 	}
 	// I284 / D146 (a): the clone Job + its NetworkPolicy (gated on a first

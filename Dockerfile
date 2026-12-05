@@ -44,6 +44,11 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o co
 # (/usr/local/bin/coxswain-subvert-scan, cmd/subvert-scan).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-subvert-scan ./cmd/subvert-scan
 
+# I284 part 2 / D146 (a): the per-Loop DNS forwarder (cmd/dns-forwarder;
+# the forwarder pod's container runs /usr/local/bin/coxswain-dns-forwarder
+# directly, the same pattern as coxswain-memory-write).
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-dns-forwarder ./cmd/dns-forwarder
+
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM gcr.io/distroless/static:nonroot
@@ -53,6 +58,7 @@ COPY --from=builder /workspace/coxswain-memory-write /usr/local/bin/coxswain-mem
 COPY --from=builder /workspace/coxswain-init /usr/local/bin/coxswain-init
 COPY --from=builder /workspace/coxswain-judge /usr/local/bin/coxswain-judge
 COPY --from=builder /workspace/coxswain-subvert-scan /usr/local/bin/coxswain-subvert-scan
+COPY --from=builder /workspace/coxswain-dns-forwarder /usr/local/bin/coxswain-dns-forwarder
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

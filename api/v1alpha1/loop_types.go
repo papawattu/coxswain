@@ -757,6 +757,28 @@ type BudgetConfig struct {
 //
 // +kubebuilder:validation:XValidation:rule="has(self.endpointSecretRef) == has(self.modelEndpoint)",message="endpointSecretRef and modelEndpoint must be set together (a Loop with a model Secret must also name the model endpoint)"
 // +kubebuilder:validation:XValidation:rule="!(has(self.harness) && has(self.image))",message="set at most one of harness and image"
+//
+// Key-removal immutability guard: a field-level transition rule
+// (self == oldSelf) is evaluated only while the key is PRESENT in the new
+// object, so removing the key (a JSON-patch remove, a merge-patch null, or a
+// replace without the key) skipped the rule and silently reset the field to
+// its zero value. These parent-object rules close that path for the fields
+// that have no designed emptying: while the key was present before, it must
+// be present again with the same value.
+//
+// endpointSecretRef and modelEndpoint are deliberately NOT guarded: removing
+// both keys is the designed "unconfigure the model endpoint" transition —
+// the proxy pod/Service and the model proxy KubeArmorPolicy are cleaned up
+// when the endpoint is no longer configured (the D33 proxy-pod spec, R15
+// round 4, and the I42f KubeArmorPolicy cleanup spec assert it). For
+// modelEndpoint the field rule also allows the empty value (self == oldSelf
+// || self == ”); the has==has rule above rejects an asymmetric removal of
+// the endpoint/secretRef pair.
+//
+// Removing the whole spec.agent object still skips every rule on this type
+// (a documented edge in the review record of this fix).
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.harness) || (has(self.harness) && self.harness == oldSelf.harness)",message="harness is immutable (removing the key is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) && self.tmpSizeLimit == oldSelf.tmpSizeLimit)",message="tmpSizeLimit is immutable (removing the key is rejected)"
 type AgentConfig struct {
 	// image is the agent container image (e.g. the reference conformance runner
 	// or an adapter for an external agent). Required when agent is set.
@@ -867,6 +889,16 @@ type AgentEnvVar struct {
 // Phase 4). See the type's own fields.
 
 // A Loop is one-shot and single-goal (docs/adr/0003).
+//
+// Key-removal immutability guard (same mechanism as AgentConfig's): a
+// field-level transition rule is evaluated only while the key is present in
+// the new object, so removing restoreFrom or forkOf (a JSON-patch remove, a
+// merge-patch null, or a replace without the key) skipped the field rule and
+// silently cleared the field. spec itself is required (it cannot be removed),
+// so these object-level rules run on every update: while either key was
+// present before, it must be present again with the same value.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom == oldSelf.restoreFrom)",message="restoreFrom is immutable (removing the key is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)",message="forkOf is immutable (removing the key is rejected)"
 type LoopSpec struct {
 	// goal is the natural-language objective for this Loop.
 	// +kubebuilder:validation:Required

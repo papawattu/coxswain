@@ -187,6 +187,12 @@ spec:
                   rule: has(self.endpointSecretRef) == has(self.modelEndpoint)
                 - message: set at most one of harness and image
                   rule: '!(has(self.harness) && has(self.image))'
+                - message: harness is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.harness) || (has(self.harness) && self.harness
+                    == oldSelf.harness)'
+                - message: tmpSizeLimit is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) &&
+                    self.tmpSizeLimit == oldSelf.tmpSizeLimit)'
               approval:
                 description: |-
                   approval is the user's plan-approval settings (PLAN-BETA B3; PLAN.md
@@ -789,6 +795,12 @@ spec:
             - goal
             - workspace
             type: object
+            x-kubernetes-validations:
+            - message: restoreFrom is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom
+                == oldSelf.restoreFrom)'
+            - message: forkOf is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)'
           status:
             description: status defines the observed state of Loop
             properties:

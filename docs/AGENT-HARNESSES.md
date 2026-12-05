@@ -175,6 +175,7 @@ explicitly):
 
 ```sh
 cd <repo checkout>            # at the commit under test
+export DOCKER_BUILDKIT=1      # plain docker (e.g. 20.10) rejects `FROM --platform=$BUILDPLATFORM` without BuildKit; the Makefile exports the same
 GIT_SHA=$(git rev-parse HEAD)
 if [ -n "$(git status --porcelain)" ]; then GIT_SHA="$GIT_SHA-dirty"; fi   # a dirty tree is labelled, not silently labelled clean
 IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)

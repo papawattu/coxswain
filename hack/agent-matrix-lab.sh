@@ -676,7 +676,7 @@ record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated i
   local bad="" line
   while IFS= read -r line; do
     case "$line" in
-      " revision=$exp "*) ;;
+      *" revision=$exp created="*) ;;
       *" revision=<no revision label>"*) ;;
       *" revision="*) bad="$bad $line" ;;
     esac

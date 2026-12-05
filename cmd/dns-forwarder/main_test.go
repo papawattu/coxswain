@@ -344,8 +344,9 @@ func TestForwarderTCPClientGetsFullAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the tcp client's query failed: %v", err)
 	}
-	if tcpResp.MsgHdr.Truncated {
-		t.Fatalf("a tcp client's answer must not be truncated (TC=%v), got answers=%d", tcpResp.MsgHdr.Truncated, len(tcpResp.Answer))
+	if tcpResp.Truncated {
+		t.Fatalf("a tcp client's answer must not be truncated, got answers=%d",
+			len(tcpResp.Answer))
 	}
 	if len(tcpResp.Answer) != 60 {
 		t.Fatalf("the tcp client must get all 60 answers, got %d", len(tcpResp.Answer))

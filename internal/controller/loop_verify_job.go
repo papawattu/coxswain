@@ -1618,7 +1618,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// dnsForwarderReadiness sets for an empty ClusterIP) — the guard is the
 	// defence in depth against that edge (the I284B round-2 P3: paused/
 	// terminal edge with Nameservers: [""]).
-	var verifyDNSPolicy corev1.DNSPolicy = corev1.DNSClusterFirst
+	var verifyDNSPolicy = corev1.DNSClusterFirst
 	var verifyDNSConfig *corev1.PodDNSConfig
 	if dnsClusterIP != "" {
 		verifyDNSPolicy = corev1.DNSNone

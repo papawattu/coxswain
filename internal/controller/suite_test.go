@@ -206,7 +206,7 @@ var _ = BeforeSuite(func() {
 	}, "10s").Should(BeTrue())
 	markInformer, err := markCache.GetInformer(ctx, &corev1.Pod{})
 	Expect(err).NotTo(HaveOccurred())
-	markInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+	_, err = markInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			if pod, ok := obj.(*corev1.Pod); ok {
 				markOne(ctx, pod.Name, pod.Namespace)
@@ -218,6 +218,7 @@ var _ = BeforeSuite(func() {
 			}
 		},
 	})
+	Expect(err).NotTo(HaveOccurred())
 	go func() {
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()

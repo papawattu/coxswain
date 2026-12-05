@@ -131,7 +131,7 @@ var _ = Describe("I284b: the forwarder-routed dnsConfig (sandbox + verify)", fun
 		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst(ns)),
 			"the ClusterFirst search domains must be stamped explicitly (dnsPolicy None injects none)")
 		Expect(podSpec.DNSConfig.Options).To(ConsistOf([]corev1.PodDNSConfigOption{
-			{Name: "ndots", Value: ptrTo("1")},
+			{Name: "ndots", Value: new("1")},
 		}), "ndots must be 1")
 	})
 
@@ -151,9 +151,7 @@ var _ = Describe("I284b: the forwarder-routed dnsConfig (sandbox + verify)", fun
 		Expect(podSpec.DNSConfig.Nameservers).To(Equal([]string{"10.96.200.10"}))
 		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst("i284b-dns-ns")))
 		Expect(podSpec.DNSConfig.Options).To(ConsistOf([]corev1.PodDNSConfigOption{
-			{Name: "ndots", Value: ptrTo("1")},
+			{Name: "ndots", Value: new("1")},
 		}))
 	})
 })
-
-func ptrTo(s string) *string { return &s }

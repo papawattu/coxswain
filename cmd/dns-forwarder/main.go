@@ -255,10 +255,10 @@ func upstreamAddrFrom(path string) (string, error) {
 	return "", fmt.Errorf("no nameserver line in %s", path)
 }
 
-// forward sends req to the upstream by IP and returns the response. net is
-// "udp" or "tcp" (the client's own transport — see handle).
-func forward(ctx context.Context, net string, upstream string, req *dns.Msg) (*dns.Msg, error) {
-	c := &dns.Client{Net: net}
+// forward sends req to the upstream by IP and returns the response.
+// network is "udp" or "tcp" (the client's own transport — see handle).
+func forward(ctx context.Context, network string, upstream string, req *dns.Msg) (*dns.Msg, error) {
+	c := &dns.Client{Net: network}
 	resp, _, err := c.ExchangeContext(ctx, req, upstream)
 	return resp, err
 }

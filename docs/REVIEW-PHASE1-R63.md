@@ -67,7 +67,7 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
   **Acceptance:** per D146. Either way, `ADR-0007:649-651` states what is actually true.
 
-- [ ] **I285: the eBPF audit did not record the runner's connections to the model proxy**
+- [x] **I285: the eBPF audit did not record the runner's connections to the model proxy** (`1314913`)
 
   **Where:** the activity audit's eBPF source. ADR-0007 Q4 (`:92-96`) and `CONTEXT.md:129` say it records "network connects — allowed and blocked".
 

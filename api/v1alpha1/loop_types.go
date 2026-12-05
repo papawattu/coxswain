@@ -1132,6 +1132,22 @@ type CheckpointStatus struct {
 }
 
 // LoopStatus defines the observed state of a Loop.
+//
+// baseCommit is immutable once set (ADR-0005 D10, I284): the field-level
+// transition rule on status.baseCommit is evaluated only when the key is
+// present in the incoming payload, so removing the key (a JSON-patch `remove`
+// or a merge-patch `null`) would bypass it. This status-level rule covers the
+// removal: once the stored value is present and non-empty, the incoming
+// status must carry the same value. The rule is written with
+// `size(oldSelf.baseCommit) == 0` instead of `oldSelf.baseCommit == ""` (the
+// identical comparison for a string) because gofmt rewrites a pair of
+// consecutive apostrophes in a top-level doc comment to a typographic quote
+// and would corrupt the CEL rule.
+// Remaining edge (documented, not enforced): removing the whole /status
+// (e.g. a JSON-patch `remove /status`) still bypasses it, because a rule on
+// the status property is not evaluated when the status property is absent
+// from the payload.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.baseCommit) || size(oldSelf.baseCommit) == 0 || (has(self.baseCommit) && self.baseCommit == oldSelf.baseCommit)",message="baseCommit cannot be removed once set"
 type LoopStatus struct {
 	// phase is the current phase of the state machine.
 	// +kubebuilder:default=Pending
@@ -1173,18 +1189,16 @@ type LoopStatus struct {
 	// baseCommit is the SHA resolved from spec.workspace.ref at Loop start and
 	// pinned for the Loop's life (ADR-0005 D10). It is one of the two operator-
 	// pinned SHAs the TamperedVerify glob diff compares; the agent has no write
-	// path to it. Immutable once set.
-	//
-	// The XValidation transition rule below is the API-level guarantee (I284
-	// round 3 / D146 (a)): the apiserver rejects ANY clear of a pinned baseCommit
-	// — from every status write site and from a human `kubectl edit` — not just
-	// the operator's: a full status replace that carries a stale (empty)
-	// baseCommit is refused with a 422 Invalid instead of silently dropping the
-	// pinned SHA. oldSelf is the stored value, so `self == oldSelf` (no change)
-	// and `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value
-	// -> a different value (including empty) is rejected. The operator's
+	// path to it. Immutable once set: a clear (set to empty) or a change is
+	// rejected by the field-level transition rule below, and a key removal is
+	// rejected by the status-level rule above the struct (I284 round 2) — so a
+	// clear from any status writer, including a human `kubectl edit`, is
+	// refused with a 422 Invalid instead of silently dropping the pinned SHA.
+	// oldSelf is the stored value, so `self == oldSelf` (no change) and
+	// `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value ->
+	// a different value (including empty) is rejected. The operator's
 	// in-process guard (restorePinnedBaseCommit) is defence in depth on top of
-	// this rule.
+	// these rules.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf || oldSelf == ''",message="baseCommit is immutable once set (a clear would drop the pinned SHA, ADR-0005 D10)"
 	// +optional
 	BaseCommit string `json:"baseCommit"`

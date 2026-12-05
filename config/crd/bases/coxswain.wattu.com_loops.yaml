@@ -963,18 +963,16 @@ spec:
                   baseCommit is the SHA resolved from spec.workspace.ref at Loop start and
                   pinned for the Loop's life (ADR-0005 D10). It is one of the two operator-
                   pinned SHAs the TamperedVerify glob diff compares; the agent has no write
-                  path to it. Immutable once set.
-
-                  The XValidation transition rule below is the API-level guarantee (I284
-                  round 3 / D146 (a)): the apiserver rejects ANY clear of a pinned baseCommit
-                  — from every status write site and from a human `kubectl edit` — not just
-                  the operator's: a full status replace that carries a stale (empty)
-                  baseCommit is refused with a 422 Invalid instead of silently dropping the
-                  pinned SHA. oldSelf is the stored value, so `self == oldSelf` (no change)
-                  and `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value
-                  -> a different value (including empty) is rejected. The operator's
+                  path to it. Immutable once set: a clear (set to empty) or a change is
+                  rejected by the field-level transition rule below, and a key removal is
+                  rejected by the status-level rule above the struct (I284 round 2) — so a
+                  clear from any status writer, including a human `kubectl edit`, is
+                  refused with a 422 Invalid instead of silently dropping the pinned SHA.
+                  oldSelf is the stored value, so `self == oldSelf` (no change) and
+                  `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value ->
+                  a different value (including empty) is rejected. The operator's
                   in-process guard (restorePinnedBaseCommit) is defence in depth on top of
-                  this rule.
+                  these rules.
                 type: string
                 x-kubernetes-validations:
                 - message: baseCommit is immutable once set (a clear would drop the
@@ -1862,6 +1860,10 @@ spec:
                     type: string
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: baseCommit cannot be removed once set
+              rule: '!has(oldSelf.baseCommit) || size(oldSelf.baseCommit) == 0 ||
+                (has(self.baseCommit) && self.baseCommit == oldSelf.baseCommit)'
         required:
         - spec
         type: object

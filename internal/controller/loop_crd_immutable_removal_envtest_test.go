@@ -22,7 +22,11 @@
 // object rules on LoopSpec (api/v1alpha1/loop_types.go - harness and
 // tmpSizeLimit with an agent guard, restoreFrom and forkOf plain) make a
 // removal Invalid while the key was present before, including removal of
-// the whole optional spec.agent object. These specs run
+// the whole optional spec.agent object. The field-level rules on
+// AgentConfig (harness, tmpSizeLimit) are kept as well: redundant for
+// enforcement - with either removed, the LoopSpec parent rules still
+// reject - but they provide the field-scoped message these specs assert
+// on an in-object key removal. These specs run
 // against the real API server (envtest loads config/crd/bases), so they
 // exercise the generated CRD's x-kubernetes-validations, not a Go
 // re-implementation.
@@ -167,18 +171,43 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		Expect(k8sClient.Create(ctx, l)).To(Succeed())
 		key := types.NamespacedName{Namespace: ns, Name: "l"}
 
-		By("JSON-patch remove of the whole spec.agent: Invalid (a rule on AgentConfig would be skipped when its object is absent)")
-		assertInvalid(rawPatch(key, types.JSONPatchType,
-			[]byte(`[{"op":"remove","path":"/spec/agent"}]`)), "agent.harness"+removedAgentMsg)
+		By("JSON-patch remove of the whole spec.agent: Invalid, both the harness and the tmpSizeLimit guards (a rule on AgentConfig would be skipped when its object is absent)")
+		err := rawPatch(key, types.JSONPatchType,
+			[]byte(`[{"op":"remove","path":"/spec/agent"}]`))
+		assertInvalid(err, "agent.harness"+removedAgentMsg)
+		assertInvalid(err, "agent.tmpSizeLimit"+removedAgentMsg)
 
-		By("merge-patch null of spec.agent: Invalid (same removal on the merge-patch path)")
-		assertInvalid(rawPatch(key, types.MergePatchType,
-			[]byte(`{"spec":{"agent":null}}`)), "agent.harness"+removedAgentMsg)
+		By("merge-patch null of spec.agent: Invalid, both guards (same removal on the merge-patch path)")
+		err = rawPatch(key, types.MergePatchType,
+			[]byte(`{"spec":{"agent":null}}`))
+		assertInvalid(err, "agent.harness"+removedAgentMsg)
+		assertInvalid(err, "agent.tmpSizeLimit"+removedAgentMsg)
 
 		By("the values survive: harness and tmpSizeLimit are unchanged")
 		got := getLoop(ns, "l")
 		Expect(got.Spec.Agent.Harness).To(Equal("pi"))
 		Expect(got.Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
+	})
+
+	It("rejects removal of the whole spec.agent when only tmpSizeLimit is set (the harness guard is silent: no harness key was present)", func() {
+		ns := immutNs("imm-tslo")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+		l := immutLoop(ns, func(l *coxv1alpha1.Loop) {
+			l.Spec.Agent.TmpSizeLimit = "2Gi"
+		})
+		Expect(k8sClient.Create(ctx, l)).To(Succeed())
+		key := types.NamespacedName{Namespace: ns, Name: "l"}
+
+		By("JSON-patch remove of spec.agent with no harness set: Invalid (only the tmpSizeLimit guard can fire; without the LoopSpec rule, this removal resets tmpSizeLimit to the 1Gi platform default)")
+		assertInvalid(rawPatch(key, types.JSONPatchType,
+			[]byte(`[{"op":"remove","path":"/spec/agent"}]`)), "agent.tmpSizeLimit"+removedAgentMsg)
+
+		By("merge-patch null of spec.agent: Invalid (same removal on the merge-patch path)")
+		assertInvalid(rawPatch(key, types.MergePatchType,
+			[]byte(`{"spec":{"agent":null}}`)), "agent.tmpSizeLimit"+removedAgentMsg)
+
+		By("the key is still present with its original value")
+		Expect(getLoop(ns, "l").Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
 	})
 
 	It("rejects a JSON-patch remove and a merge-patch null of spec.agent.tmpSizeLimit", func() {

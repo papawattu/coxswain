@@ -459,6 +459,28 @@ for n in nodes:
 PY
 }
 
+# Image provenance: for every image about to be deployed, record its
+# org.opencontainers.image.revision label (the commit it was built from) and
+# its org.opencontainers.image.created label into the evidence, so the lab
+# record shows what code each deployed image is (docs/AGENT-HARNESSES.md
+# "Running T3, T4 and O3": the evidence records the label for each deployed
+# image). A missing label (an image built before the label existed, or a
+# hand-built image without the build args) is recorded as
+# "<no revision label>" — that is a finding, not an error.
+record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated image names
+  {
+    echo "== image provenance ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+    for i in $3; do
+      img="local/coxswain/$i:$2"
+      rev=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$img" 2>/dev/null)
+      cr=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.created"}}' "$img" 2>/dev/null)
+      case "$rev" in "" | "<no value>") rev="<no revision label>" ;; esac
+      case "$cr" in "" | "<no value>") cr="<no created label>" ;; esac
+      echo "$img revision=$rev created=$cr"
+    done
+  } | tee "$1/image-revisions.txt"
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -504,6 +526,9 @@ cat <<EOF
    evidence $EVID
 EOF
 for i in $IMGS; do docker image inspect local/coxswain/$i:$TAG >/dev/null 2>&1 || fatal "image local/coxswain/$i:$TAG missing"; done
+# Record each deployed image's provenance into the evidence (the
+# org.opencontainers.image.revision label = the commit it was built from).
+record_image_revisions "$EVID" "$TAG" "$IMGS"
 git cat-file -e "$SHA" 2>/dev/null || fatal "$SHA not in $CHECKOUT"
 # The operator's D30 gate: a BPF-labelled node with no Ready KubeArmor agent
 # holds every Loop Suspended (NodeNotEnforcing). After a lab reboot KubeArmor's

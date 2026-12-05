@@ -172,6 +172,8 @@ One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing
 - the operator and its proxies: `docker build` of `Dockerfile` and `cmd/{runner,model-proxy,tool-proxy,egress-proxy}/Dockerfile`, as `local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>`;
 - the agents: `make agent-images AGENT_TAG=<tag>`.
 
+Every one of those builds passes `--build-arg GIT_SHA=<commit>` and `--build-arg IMAGE_CREATED=<UTC timestamp>` (the Makefile and the e2e scripts do this), so each image carries the provenance labels `org.opencontainers.image.revision` and `org.opencontainers.image.created`. The lab script records that for every image it deploys — `docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" <image>` — into `<evidence>/image-revisions.txt`, so the evidence shows which commit each deployed image actually is instead of a tag name asserting it (an image without the label is recorded as `<no revision label>`, which is a finding, not an error).
+
 **2. Send them to the lab host:**
 - the images: `docker save … | ssh <lab> docker load`;
 - the commit: `git push <lab>:projects/coxswain <sha>:refs/lab/<tag>`.

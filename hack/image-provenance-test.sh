@@ -127,6 +127,7 @@ check_e2e() { # $1 = script, $2 = expected build-line count, $3 = harness name, 
   grep -Fq 'GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"' "$f" \
     || fail "$f: missing the GIT_SHA=rev-parse HEAD derivation"
   # A dirty working tree must be labelled, not silently labelled with a clean SHA.
+  # shellcheck disable=SC2016  # the literal $GIT_SHA-dirty line in the script is the point
   grep -Fq 'GIT_SHA="$GIT_SHA-dirty"' "$f" \
     || fail "$f: missing the dirty-tree GIT_SHA=-dirty suffix"
   {
@@ -163,6 +164,7 @@ check_e2e test/e2e/p2e-e2e.sh 1 p2e-run.sh CTRL_IMG=local/p2e/ctrl:1
 # build) extraction does not reach it: the same derivations, checked
 # statically (its build line is covered by the repo scan; its derivation is
 # executed in the dirty-tree section below).
+# shellcheck disable=SC2016  # the literal derivation lines in the script are the point
 for v in 'GIT_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"' 'GIT_SHA="$GIT_SHA-dirty"' 'IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"'; do
   grep -Fq -- "$v" test/e2e/beta-e2e.sh || fail "beta-e2e.sh: missing $v"
 done
@@ -207,7 +209,7 @@ want "$T/evid3/image-revisions.txt" "MISMATCH: revision label != $OTHER_SHA" "re
 want "$T/evid3/image-revisions.txt" "local/coxswain/main:provtag" "record_image_revisions names the flagged image"
 (
   # shellcheck disable=SC2030,SC2031  # the stub docker is on PATH for this subshell only
-  export PATH="$T/bin:$PATH" STUB_REV= STUB_CREATED=
+  export PATH="$T/bin:$PATH" STUB_REV='' STUB_CREATED=''
   record_image_revisions "$T/evid4" provtag "agent-nolabel" "$OTHER_SHA"
 ) >/dev/null
 grep -q "MISMATCH" "$T/evid4/image-revisions.txt" && fail "record_image_revisions: a missing label must be a finding, not a MISMATCH"
@@ -269,6 +271,7 @@ repo_build_lines() {
 SCANNED="$(repo_build_lines Makefile test/e2e/*.sh hack/*.sh | grep -v 'image-provenance-test\.sh' || true)"
 [ -n "$SCANNED" ] || fail "repo scan: found no repo-Dockerfile build lines (broken scanner)"
 # positive controls: lines known to be in scope must be in the scan
+# shellcheck disable=SC2016  # the literal scan output format is the point
 for probe in 'Makefile:.*-f Dockerfile ' 'test/e2e/p2-e2e.sh:.*cmd/runner/Dockerfile' 'test/e2e/beta-e2e.sh:.*-f "\$df"'; do
   echo "$SCANNED" | grep -Eq "$probe" || fail "repo scan: positive control missing: $probe"
 done
@@ -285,6 +288,7 @@ mkdir -p "$T/gitrepo"
 ( cd "$T/gitrepo" && git init -q && git config user.email t@example && git config user.name t && cp "$ROOT/Makefile" . && git add Makefile && git commit -qm init )
 CLEAN_SHA="$(git -C "$T/gitrepo" rev-parse HEAD)"
 : > "$T/docker.log"
+# shellcheck disable=SC2031  # PATH is for the make run in the subshell only
 ( cd "$T/gitrepo" && STUB_LOG="$T/docker.log" PATH="$T/bin:$PATH" make -s proxy-build CONTAINER_TOOL=docker )
 want "$T/docker.log" "--build-arg GIT_SHA=$CLEAN_SHA" "clean tree: the Makefile passes the exact commit"
 [ "$(grep -c -- "--build-arg GIT_SHA=$CLEAN_SHA-dirty" "$T/docker.log")" = "0" ] || fail "clean tree: no -dirty suffix expected"
@@ -299,6 +303,7 @@ run_derivations() { # $1 = expected GIT_SHA; runs each script's real derivation 
     f=${spec%%:*}; v=${spec#*:}
     derive_block "$f" > "$T/derive.sh"
     [ -s "$T/derive.sh" ] || fail "$f: no GIT_SHA derivation block found"
+    # shellcheck disable=SC2016  # the literal $GIT_SHA in the derived block is the point
     out=$(env "$v"="$T/gitrepo" bash -c '. "$1"; printf "%s" "$GIT_SHA"' _ "$T/derive.sh")
     [ "$out" = "$1" ] || fail "$f: derivation gave $out, want $1"
   done
@@ -306,6 +311,7 @@ run_derivations() { # $1 = expected GIT_SHA; runs each script's real derivation 
 run_derivations "$CLEAN_SHA"
 touch "$T/gitrepo/untracked"   # dirty the tree (untracked)
 : > "$T/docker.log"
+# shellcheck disable=SC2031  # PATH is for the make run in the subshell only
 ( cd "$T/gitrepo" && STUB_LOG="$T/docker.log" PATH="$T/bin:$PATH" make -s proxy-build CONTAINER_TOOL=docker )
 want "$T/docker.log" "--build-arg GIT_SHA=$CLEAN_SHA-dirty" "dirty tree: the Makefile passes the commit with the -dirty suffix"
 run_derivations "$CLEAN_SHA-dirty"

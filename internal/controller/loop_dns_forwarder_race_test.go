@@ -119,4 +119,61 @@ var _ = Describe("DNS forwarder Service ensure — create/already-exists race", 
 		Expect(err).To(HaveOccurred(), "a non-AlreadyExists create failure must still fail the reconcile")
 		Expect(err.Error()).To(ContainSubstring("boom-create-failure"))
 	})
+
+	It("confirms presence via the non-cached apiReader when the cached client stays stale", func() {
+		// The real-operator scenario: r.Client is the informer-cached client and
+		// its Get stays NotFound (stale) while the apiserver has the Service;
+		// Create reports AlreadyExists. The re-Get must therefore go through the
+		// non-cached apiReader (direct apiserver read), not the cached client.
+		ctx := context.Background()
+		loop := &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "i284b-svc-apireader"},
+			Spec: coxv1alpha1.LoopSpec{
+				Agent: coxv1alpha1.AgentConfig{EndpointSecretRef: "f53-model", ModelEndpoint: "model.example.com:443"},
+			},
+		}
+		svcName := dnsForwarderServiceName(loop.Name)
+
+		// Direct (non-cached) reader: the apiserver HAS the Service.
+		direct := fake.NewClientBuilder().
+			WithScheme(k8sClient.Scheme()).
+			WithObjects(&corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Namespace: loop.Namespace, Name: svcName},
+				Spec:       corev1.ServiceSpec{ClusterIP: "10.107.200.78"},
+			}).
+			Build()
+
+		// Cached client: every Get for the Service is stale (NotFound) and the
+		// Create reports AlreadyExists — the race the fix must survive. All
+		// other objects (netpol, pod) pass through to the real store.
+		cached := fake.NewClientBuilder().
+			WithScheme(k8sClient.Scheme()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, real client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, isSvc := obj.(*corev1.Service); isSvc && key.Name == svcName {
+						return apierrors.NewNotFound(corev1.Resource("services"), key.Name)
+					}
+					return real.Get(ctx, key, obj, opts...)
+				},
+				Create: func(ctx context.Context, real client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, isSvc := obj.(*corev1.Service); isSvc {
+						return apierrors.NewAlreadyExists(corev1.Resource("services"), key2Name(obj))
+					}
+					return real.Create(ctx, obj, opts...)
+				},
+			}).
+			Build()
+		r := &LoopReconciler{Client: cached, Scheme: k8sClient.Scheme(), apiReader: direct}
+
+		Expect(r.ensureDNSForwarder(ctx, loop)).To(Succeed(),
+			"a stale cached client must not fail the ensure when the apiReader confirms the Service exists")
+	})
 })
+
+// key2Name extracts the object's name for error messages in the interceptors.
+func key2Name(obj client.Object) string {
+	if o, ok := obj.(metav1.Object); ok {
+		return o.GetName()
+	}
+	return ""
+}

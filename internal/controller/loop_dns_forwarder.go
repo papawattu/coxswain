@@ -258,8 +258,19 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 		if !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("ensure dns forwarder service %s/%s: %w", ns, dnsForwarderServiceName(loopName), err)
 		}
-		if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dnsForwarderServiceName(loopName)}, svcDesired); getErr != nil {
-			return fmt.Errorf("ensure dns forwarder service %s/%s (re-Get after already-exists): %w", ns, dnsForwarderServiceName(loopName), getErr)
+		// The re-Get must bypass the informer cache — it is the stale cache that
+		// made CreateOrUpdate take the Create path, so a cached re-Get would
+		// report NotFound even though the apiserver has the Service. Confirm
+		// presence against the apiserver via the non-cached apiReader (the F55(2)
+		// pattern), falling back to the cached client only when no apiReader is
+		// wired (fake-client tests, where the store has no staleness).
+		key := client.ObjectKey{Namespace: ns, Name: dnsForwarderServiceName(loopName)}
+		getErr := r.Get(ctx, key, svcDesired)
+		if getErr != nil && r.apiReader != nil {
+			getErr = r.apiReader.Get(ctx, key, svcDesired)
+		}
+		if getErr != nil {
+			return fmt.Errorf("ensure dns forwarder service %s/%s (re-Get after already-exists): %w", ns, key.Name, getErr)
 		}
 		log.Info("dns forwarder service create raced an already-exists; treating as present",
 			"service", dnsForwarderServiceName(loopName), "loop", loopName)

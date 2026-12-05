@@ -52,7 +52,7 @@ var _ = Describe("DNS forwarder Service ensure — create/already-exists race", 
 			Spec:       corev1.ServiceSpec{ClusterIP: "10.107.200.77"},
 		}
 
-		var svcGets int32
+		var svcGets atomic.Int32
 		c := fake.NewClientBuilder().
 			WithScheme(k8sClient.Scheme()).
 			WithObjects(existing).
@@ -63,7 +63,7 @@ var _ = Describe("DNS forwarder Service ensure — create/already-exists race", 
 					// re-Get after the AlreadyExists (and everything else) sees
 					// the real object.
 					if _, isSvc := obj.(*corev1.Service); isSvc && key.Name == svcName {
-						if atomic.AddInt32(&svcGets, 1) == 1 {
+						if svcGets.Add(1) == 1 {
 							return apierrors.NewNotFound(corev1.Resource("services"), key.Name)
 						}
 					}

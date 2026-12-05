@@ -30,6 +30,7 @@ import (
 	"hash/fnv"
 
 	"github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/alerts"
 	"github.com/papawattu/coxswain/internal/policy"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -78,14 +79,6 @@ func dnsForwarderPodName(loopName string) string { return derivedName(loopName, 
 // dnsForwarderServiceName returns the forwarder Service name for a Loop.
 func dnsForwarderServiceName(loopName string) string { return derivedName(loopName, "-dns") }
 
-// dnsForwarderServiceFQDN returns the per-Loop forwarder Service FQDN the
-// sandbox's and verify's dnsConfig point at (the FQDN is the name the netpol
-// peer + the relay use to identify the forwarder). Built from
-// dnsForwarderServiceName (the controller's name) — NOT a `-dns.` literal.
-func (r *LoopReconciler) dnsForwarderServiceFQDN(loopName, namespace string) string {
-	return dnsForwarderServiceName(loopName) + "." + namespace + ".svc." + r.clusterDomain()
-}
-
 // dnsForwarderLabels returns the forwarder pod + Service labels. Disjoint from
 // the agent pod labels (no coxswain.io/loop, no agent component) so the
 // agent's exec/network rules never bind to the forwarder. The
@@ -94,9 +87,9 @@ func (r *LoopReconciler) dnsForwarderServiceFQDN(loopName, namespace string) str
 // dns-forwarder source by this label.
 func dnsForwarderLabels(loopName string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":        "coxswain-dns-forwarder",
-		"app.kubernetes.io/component":   dnsForwarderComponent,
-		"coxswain.io/dns-forwarder-for": loopName,
+		labelAppName:             "coxswain-dns-forwarder",
+		policy.ComponentLabelKey: dnsForwarderComponent,
+		alerts.DNSForwarderLabel: loopName,
 	}
 }
 
@@ -124,7 +117,7 @@ func mutateDNSForwarderService(scheme *runtime.Scheme, loop *v1alpha1.Loop, svcD
 	}
 	svcDesired.Spec.Selector = dnsForwarderLabels(loop.Name)
 	svcDesired.Spec.Type = corev1.ServiceTypeClusterIP
-	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == "None" {
+	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == serviceClusterIPNone {
 		svcDesired.Spec.ClusterIP = ""
 		svcDesired.Spec.IPFamilyPolicy = &ipFamilyPreferDualStack
 		svcDesired.Spec.IPFamilies = nil
@@ -186,8 +179,8 @@ func (r *LoopReconciler) buildDNSForwarderPod(loopName, ns string) *corev1.Pod {
 				},
 				Env: []corev1.EnvVar{
 					{Name: "DNS_FORWARDER_PORT", Value: fmt.Sprintf("%d", dnsForwarderPort)},
-					{Name: "LOOP_NAME", Value: loopName},
-					{Name: "LOOP_NAMESPACE", Value: ns},
+					{Name: envLoopName, Value: loopName},
+					{Name: envLoopNS, Value: ns},
 				},
 				// The forwarder listens on UDP + TCP 5353. A TCP readiness
 				// probe on the pod's port (the forwarder listens on TCP too).
@@ -356,13 +349,13 @@ func (r *LoopReconciler) ensureDNSForwarderNetpol(ctx context.Context, loop *v1a
 
 	// The forwarder's own PodSelector: the forwarder pod (the component label).
 	forwarderSelector := metav1.LabelSelector{
-		MatchLabels: map[string]string{"app.kubernetes.io/component": dnsForwarderComponent},
+		MatchLabels: map[string]string{policy.ComponentLabelKey: dnsForwarderComponent},
 	}
 	// The verify pod's selector (coxswain.io/verify-for=<loop>); the sandbox
 	// pod's selector is coxswain.io/loop=<loop> (the agent pod label).
 	sandboxPeer := networkingv1.NetworkPolicyPeer{
 		PodSelector: &metav1.LabelSelector{
-			MatchLabels: map[string]string{"coxswain.io/loop": loopName},
+			MatchLabels: map[string]string{verifyLoopLabel: loopName},
 		},
 	}
 	verifyPeer := networkingv1.NetworkPolicyPeer{

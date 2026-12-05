@@ -64,6 +64,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/alerts"
+	"github.com/papawattu/coxswain/internal/policy"
 	"github.com/papawattu/coxswain/internal/tamper"
 )
 
@@ -1769,8 +1771,8 @@ func (r *LoopReconciler) ensureVerifyNetworkPolicy(ctx context.Context, loop *co
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
 		PodSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{
-				"app.kubernetes.io/component":   "dns-forwarder",
-				"coxswain.io/dns-forwarder-for": loop.Name,
+				policy.ComponentLabelKey: dnsForwarderComponent,
+				alerts.DNSForwarderLabel: loop.Name,
 			},
 		},
 	}

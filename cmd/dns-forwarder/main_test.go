@@ -164,7 +164,7 @@ func TestForwarderCoalescesIdenticalQueries(t *testing.T) {
 	defer stop()
 	f, buf := newTestForwarder(t, upstream)
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		w := new(stubWriter)
 		f.handle(context.Background(), w, query("a.example.com"))
 	}

@@ -39,6 +39,7 @@ import (
 	"time"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/alerts"
 	"github.com/papawattu/coxswain/internal/cni"
 	"github.com/papawattu/coxswain/internal/deliverytitle"
 	"github.com/papawattu/coxswain/internal/egress"
@@ -2814,7 +2815,7 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		if desired.Spec.PodTemplate.ObjectMeta.Labels == nil {
 			desired.Spec.PodTemplate.ObjectMeta.Labels = map[string]string{}
 		}
-		maps.Copy(desired.Spec.PodTemplate.ObjectMeta.Labels, map[string]string{"coxswain.io/loop": loop.Name})
+		maps.Copy(desired.Spec.PodTemplate.ObjectMeta.Labels, map[string]string{verifyLoopLabel: loop.Name})
 		maps.Copy(desired.Spec.PodTemplate.ObjectMeta.Labels, agentPodLabels(loop.Name))
 		// A1 (D52): the sandbox pod carries a REQUIRED node affinity
 		// (kubearmor.io/enforcer=bpf by default), so the scheduler guarantees
@@ -4222,7 +4223,7 @@ func mutateEgressProxyService(scheme *runtime.Scheme, loop *coxv1alpha1.Loop, sv
 	// pre-F11 code reset it to nil on every pass, so the before/after differed
 	// (ipFamilies ["IPv4"] vs nil) and the update fired on every reconcile —
 	// 140 "op:updated" in 2 min).
-	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == "None" {
+	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == serviceClusterIPNone {
 		svcDesired.Spec.ClusterIP = ""
 		svcDesired.Spec.IPFamilyPolicy = &ipFamilyPreferDualStack
 		svcDesired.Spec.IPFamilies = nil
@@ -4267,7 +4268,7 @@ func mutateModelProxyService(scheme *runtime.Scheme, loop *coxv1alpha1.Loop, svc
 	// Update the Service on every reconcile (the F11 storm — the real cause,
 	// measured: 140 "op:updated" in 2 min, from the IPFamilies reset). See
 	// mutateEgressProxyService for the full rationale.
-	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == "None" {
+	if svcDesired.ResourceVersion == "" || svcDesired.Spec.ClusterIP == serviceClusterIPNone {
 		svcDesired.Spec.ClusterIP = ""
 		svcDesired.Spec.IPFamilyPolicy = &ipFamilyPreferDualStack
 		svcDesired.Spec.IPFamilies = nil
@@ -4286,7 +4287,7 @@ func egressProxyServiceName(loopName string) string { return derivedName(loopNam
 // pod. The egress proxy gets its own component label + egress-proxy-for label.
 func egressProxyLabels(loopName string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":       "coxswain-egress-proxy",
+		labelAppName:                   "coxswain-egress-proxy",
 		"app.kubernetes.io/instance":   loopName,
 		policy.ComponentLabelKey:       netpolEgressProxyComponent,
 		labelPartOf:                    partOfCoxswain,
@@ -4402,8 +4403,8 @@ func (r *LoopReconciler) buildEgressProxyPod(loopName, ns, image string, network
 				Env: []corev1.EnvVar{
 					{Name: "EGRESS_POLICY_JSON", Value: string(policyJSON)},
 					{Name: "EGRESS_POLICY_HASH", Value: policyHash},
-					{Name: "LOOP_NAME", Value: loopName},
-					{Name: "LOOP_NAMESPACE", Value: ns},
+					{Name: envLoopName, Value: loopName},
+					{Name: envLoopNS, Value: ns},
 					{Name: envPodCIDR, Value: podCIDR},
 					{Name: envServiceCIDR, Value: serviceCIDR},
 				},
@@ -4838,7 +4839,7 @@ const (
 
 func toolProxyLabels(loopName, toolName string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":     "coxswain-tool-proxy",
+		labelAppName:                 "coxswain-tool-proxy",
 		"app.kubernetes.io/instance": loopName,
 		policy.ComponentLabelKey:     policy.ComponentToolProxyLabel,
 		labelPartOf:                  partOfCoxswain,
@@ -4963,8 +4964,8 @@ func (r *LoopReconciler) buildToolProxyPod(loopName, ns, image string, tool coxv
 		{Name: "TOOL_UPSTREAM", Value: tool.Upstream},
 		{Name: "TOOL_RULES_JSON", Value: string(rulesJSON)},
 		{Name: "TOOL_POLICY_HASH", Value: policyHash},
-		{Name: "LOOP_NAME", Value: loopName},
-		{Name: "LOOP_NAMESPACE", Value: ns},
+		{Name: envLoopName, Value: loopName},
+		{Name: envLoopNS, Value: ns},
 		{Name: "POD_CIDR", Value: podCIDR},
 		{Name: "SERVICE_CIDR", Value: serviceCIDR},
 	}
@@ -5502,8 +5503,8 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
 		PodSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{
-				"app.kubernetes.io/component":   "dns-forwarder",
-				"coxswain.io/dns-forwarder-for": loopName,
+				policy.ComponentLabelKey: dnsForwarderComponent,
+				alerts.DNSForwarderLabel: loopName,
 			},
 		},
 	}

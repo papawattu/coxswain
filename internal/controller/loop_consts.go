@@ -14,6 +14,17 @@ const (
 	// managedByLabel is the "app.kubernetes.io/managed-by" label key.
 	managedByLabel = "app.kubernetes.io/managed-by"
 
+	// labelAppName is the "app.kubernetes.io/name" label key (the per-Loop
+	// component pods: egress proxy, tool proxy, DNS forwarder).
+	labelAppName = "app.kubernetes.io/name"
+
+	// serviceClusterIPNone is the ClusterIP the apiserver assigns to a
+	// headless Service. The per-Loop Service builders (egress proxy, DNS
+	// forwarder) reset Spec.ClusterIP="" only on the create path — when the
+	// object is new or headless — and leave the assigned IP alone on updates
+	// (the D33 no-op-reconcile pattern).
+	serviceClusterIPNone = "None"
+
 	// loopLabelKey is the "coxswain.wattu.com/loop" label key (the per-Loop
 	// scope label the checkpoint, proxy, and sandbox builders share).
 	loopLabelKey = "coxswain.wattu.com/loop"

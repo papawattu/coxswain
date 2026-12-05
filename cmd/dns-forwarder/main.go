@@ -181,7 +181,8 @@ func main() {
 			log.Printf("dns-forwarder: tcp: %v", err)
 		}
 	}()
-	log.Printf("dns-forwarder: listening on :%s (udp+tcp), loop=%s ns=%s upstream=%s\n", port, loopName, namespace, upstream)
+	log.Printf("dns-forwarder: listening on :%s (udp+tcp), loop=%s ns=%s upstream=%s\n",
+		port, loopName, namespace, upstream)
 
 	<-ctx.Done()
 	_ = udpSrv.Shutdown()

@@ -15,8 +15,11 @@ func testCoalescer(t *testing.T) (*Coalescer, func(time.Time)) {
 	return c, func(d time.Time) { now = d }
 }
 
-func tuple(name, qtype, rcode, answers string) QueryTuple {
-	return QueryTuple{Name: name, QType: qtype, RCode: rcode, Answers: answers}
+// tuple builds an A/NOERROR query tuple (the tests only vary name and
+// answers; every query in this package is an A query that the stub upstream
+// answers with NOERROR).
+func tuple(name, answers string) QueryTuple {
+	return QueryTuple{Name: name, QType: "A", RCode: "NOERROR", Answers: answers}
 }
 
 func detailOf(recs []AuditRecord) string {
@@ -28,7 +31,7 @@ func detailOf(recs []AuditRecord) string {
 
 func TestCoalesceIdenticalWithinWindow(t *testing.T) {
 	c, set := testCoalescer(t)
-	a := tuple("a.example.com", "A", "NOERROR", "10.0.0.1")
+	a := tuple("a.example.com", "10.0.0.1")
 	set(time.Unix(0, 0))
 	if got := c.Record(a); len(got) != 0 {
 		t.Fatalf("first query emits nothing (it is buffered), got %d lines", len(got))
@@ -59,8 +62,8 @@ func TestCoalesceIdenticalWithinWindow(t *testing.T) {
 
 func TestCoalesceDistinctTuplesAlwaysRecorded(t *testing.T) {
 	c, set := testCoalescer(t)
-	a := tuple("a.example.com", "A", "NOERROR", "10.0.0.1")
-	b := tuple("b.example.com", "A", "NOERROR", "10.0.0.2")
+	a := tuple("a.example.com", "10.0.0.1")
+	b := tuple("b.example.com", "10.0.0.2")
 	set(time.Unix(0, 0))
 	_ = c.Record(a) // buffer a
 	// A DIFFERENT tuple (b) is always recorded on its own: it emits a's line
@@ -93,7 +96,7 @@ func TestCoalesceDistinctTuplesAlwaysRecorded(t *testing.T) {
 
 func TestCoalesceFixedWindowEmitsPerWindow(t *testing.T) {
 	c, set := testCoalescer(t)
-	a := tuple("a.example.com", "A", "NOERROR", "10.0.0.1")
+	a := tuple("a.example.com", "10.0.0.1")
 	set(time.Unix(0, 0))
 	_ = c.Record(a) // run 1 starts at t=0
 	set(time.Unix(0, int64(0.5*float64(time.Second))))
@@ -118,7 +121,7 @@ func TestCoalesceFixedWindowEmitsPerWindow(t *testing.T) {
 
 func TestCoalesceWindowDoesNotSlide(t *testing.T) {
 	c, set := testCoalescer(t)
-	a := tuple("a.example.com", "A", "NOERROR", "10.0.0.1")
+	a := tuple("a.example.com", "10.0.0.1")
 	// A sustained flood: identical queries every 0.4s. The window is FIXED
 	// (anchored at the run's first query), so it does NOT slide — the run's
 	// line is emitted once the fixed window (1s) has closed, not indefinitely
@@ -149,7 +152,7 @@ func TestCoalesceFlushIdempotent(t *testing.T) {
 	if fl := c.Flush(); len(fl) != 0 {
 		t.Fatalf("Flush with nothing pending emits nothing, got %d", len(fl))
 	}
-	c.Record(tuple("a.example.com", "A", "NOERROR", "10.0.0.1"))
+	c.Record(tuple("a.example.com", "10.0.0.1"))
 	if fl := c.Flush(); len(fl) != 1 {
 		t.Fatalf("Flush emits the pending run, got %d", len(fl))
 	}

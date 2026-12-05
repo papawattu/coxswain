@@ -1074,22 +1074,23 @@ type LoopStatus struct {
 	// The XValidation transition rule below is the API-level guarantee (I284
 	// round 3 / D146 (a)): the apiserver rejects ANY clear of a pinned baseCommit
 	// — from every status write site and from a human `kubectl edit` — not just
-	// the operator's. A full status replace that carries a stale (empty)
-	// baseCommit with a current resourceVersion (the "Frankenstein" object the
-	// rv-refresh-without-status-refresh sites build) is refused with a 422
-	// Invalid instead of silently dropping the pinned SHA. oldSelf is the
-	// stored value, so `self == oldSelf` (no change) and `oldSelf == ''` (the
-	// first pin, empty -> set) are allowed; a set value -> a different value
-	// (including empty) is rejected. The operator's in-process guard
-	// (restorePinnedBaseCommit) is defence in depth on top of this rule.
+	// the operator's: a full status replace that carries a stale (empty)
+	// baseCommit is refused with a 422 Invalid instead of silently dropping the
+	// pinned SHA. oldSelf is the stored value, so `self == oldSelf` (no change)
+	// and `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value
+	// -> a different value (including empty) is rejected. The operator's
+	// in-process guard (restorePinnedBaseCommit) is defence in depth on top of
+	// this rule.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf || oldSelf == ''",message="baseCommit is immutable once set (a clear would drop the pinned SHA, ADR-0005 D10)"
 	// +optional
-	// baseCommit must NOT be omitempty: the field has to be present in every
-	// status-update payload (even when empty) so the apiserver evaluates the
-	// field-level XValidation transition rule above. With omitempty the clear
-	// would omit the field, the rule would not be evaluated, and the full status
-	// replace would silently drop the pinned SHA (the rv 5027 incident).
 	BaseCommit string `json:"baseCommit"`
+
+	// baseCommit deliberately has no omitempty (implementation rationale, kept
+	// out of the CRD description above): the field has to be present in every
+	// status-update payload (even when empty) so the apiserver evaluates the
+	// field-level XValidation transition rule. With omitempty a clear would
+	// omit the field, the rule would not be evaluated, and a full status
+	// replace could drop the pinned SHA.
 
 	// verify carries the operator's record of the last verify run's evidence
 	// (ADR-0005 D14): the tamper-check container's exit code (0 = clean) and the

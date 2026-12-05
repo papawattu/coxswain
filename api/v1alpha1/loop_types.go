@@ -1438,7 +1438,8 @@ type JudgeProxyUsage struct {
 	// lastCompletionTokens is the last-read cumulative completion-token counter.
 	// +optional
 	LastCompletionTokens int64 `json:"lastCompletionTokens,omitempty"`
-	// lastRequests is the last-read cumulative metered-request counter.
+	// lastRequests is the last-read cumulative request counter (all forwarded
+	// requests, metered plus unmetered).
 	// +optional
 	LastRequests int64 `json:"lastRequests,omitempty"`
 	// lastUnmeteredRequests is the last-read cumulative unmetered-request counter.
@@ -1462,7 +1463,8 @@ type BudgetStatus struct {
 	// +optional
 	CompletionTokens int64 `json:"completionTokens,omitempty"`
 
-	// requests is the accumulated number of metered model requests.
+	// requests is the accumulated number of requests the proxy forwarded to
+	// the upstream (metered plus unmetered).
 	// +optional
 	Requests int64 `json:"requests,omitempty"`
 
@@ -1510,8 +1512,8 @@ type BudgetStatus struct {
 	// +optional
 	LastCompletionTokens int64 `json:"lastCompletionTokens,omitempty"`
 
-	// lastRequests is the last-READ CUMULATIVE metered-request counter from
-	// the proxy (item 2).
+	// lastRequests is the last-READ CUMULATIVE request counter from the proxy
+	// (item 2; all forwarded requests, metered plus unmetered).
 	// +optional
 	LastRequests int64 `json:"lastRequests,omitempty"`
 

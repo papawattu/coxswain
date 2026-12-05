@@ -861,8 +861,8 @@ spec:
                     type: integer
                   lastRequests:
                     description: |-
-                      lastRequests is the last-READ CUMULATIVE metered-request counter from
-                      the proxy (item 2).
+                      lastRequests is the last-READ CUMULATIVE request counter from the proxy
+                      (item 2; all forwarded requests, metered plus unmetered).
                     format: int64
                     type: integer
                   lastUnmeteredRequests:
@@ -887,8 +887,8 @@ spec:
                     format: int64
                     type: integer
                   requests:
-                    description: requests is the accumulated number of metered model
-                      requests.
+                    description: requests is the accumulated number of requests the proxy forwarded to
+                      the upstream (metered plus unmetered).
                     format: int64
                     type: integer
                   unmeteredRequests:

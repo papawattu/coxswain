@@ -81,8 +81,11 @@ func TestMeteringUnmetered(t *testing.T) {
 	m := newTestMeter(t, "test-model", time.Now())
 	m.AddUnmetered()
 	r := m.Reading()
-	if r.UnmeteredRequests != 1 || r.PromptTokens != 0 || r.CompletionTokens != 0 {
-		t.Fatalf("reading after AddUnmetered = %+v, want unmetered=1 tokens=0", r)
+	// The request counter counts the unmetered request too: Requests is the
+	// total of forwarded requests, unmeteredRequests is a subset of it (the
+	// doc fix T-4 reworded the comments to say exactly this).
+	if r.UnmeteredRequests != 1 || r.Requests != 1 || r.PromptTokens != 0 || r.CompletionTokens != 0 {
+		t.Fatalf("reading after AddUnmetered = %+v, want unmetered=1 requests=1 tokens=0", r)
 	}
 }
 

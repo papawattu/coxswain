@@ -452,7 +452,7 @@ else
   ok "netpol: a non-controller-manager pod in the operator namespace is BLOCKED ($NOLEBEL_DIAL) — the podSelector half is enforced"
 fi
 
-# 4f. The metering proxy's audit log (one JSON line per metered request) was
+# 4f. The metering proxy's audit log (one JSON line per forwarded request) was
 #     captured (tee'd to the proxy pod log).
 PROXY_LOG=$(K -n "$NS" logs "$LOOP-proxy" 2>/dev/null || true)
 echo "$PROXY_LOG" > "$LOG_DIR/proxy.log"

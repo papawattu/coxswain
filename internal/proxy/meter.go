@@ -127,7 +127,7 @@ func (m *Meter) Reading() Reading {
 // persistLocked writes the file atomically (temp + rename) so a concurrent
 // reader never observes a torn file. Callers must hold m.mu. The write error
 // is swallowed: the in-memory counters are the source of truth and the next
-// metered request re-persists; a persistent I/O failure surfaces at boot on
+// request re-persists; a persistent I/O failure surfaces at boot on
 // the next restart instead.
 func (m *Meter) persistLocked() error {
 	if m.path == "" {

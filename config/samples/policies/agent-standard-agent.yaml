@@ -18,16 +18,14 @@
 #   - the Go toolchain (SA2b; see above): the coding agent's self-verification;
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The
-#     enforced O3 run is what shows the list is enough.
-#
-# NO shell entry (D154 (b)): the standard-agent harness runs no shell (its learn run on
-# kind-ref shows no sh exec, SA2 findings), so the list fences the shell out of the whole
-# pod — but ONLY while the operator declares the harness shell-free:
-#   --agent-harness standard-agent=<image>,shell=none
-# Without that declaration D46 still rejects this exec list (ExecListMissingShell), and
-# under a Block policy the sandbox would wedge (an undeclared harness may exec a shell).
-# The operator's own init containers (phase-init, memory-copy-in) run the operator-image
-# binary coxswain-init, shell-free (D154 (a)), so the shell-free list does not break them.
+#     enforced O3 run is what shows the list is enough;
+#   - NO shell. The standard-agent harness runs no shell (its learn run on kind-ref
+#     shows no sh exec, SA2 findings), and the coding package's runCommand is argv-only
+#     with no shell (D160, 12-05; called D156 in the #566 thread) — so this sample
+#     fences the shell out of the whole sandbox pod. The operator must declare the
+#     harness shell-free at startup (`--agent-harness standard-agent=<image>,shell=none`)
+#     or D46 rejects the list (ExecListMissingShell). A harness declared without
+#     shell=none still needs /bin/sh in the list.
 #
 # No files list: an enforced files list is an allowlist too, and it would also have to
 # hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is

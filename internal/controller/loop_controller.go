@@ -963,11 +963,12 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	// baseCommit is immutable once set (ADR-0005 D10) and a stale cache read
 	// could miss a concurrent pin: sync it from the non-cached apiReader so
-	// this pass's status writes never carry a stale (empty) value that would
-	// clobber the pinned one on the trailing full status replace. (A read
-	// failure here is rare — the cached read above just succeeded — and is
-	// logged, not fatal: the trailing-write guard in finalizeLoopStatus still
-	// re-syncs before the write.)
+	// this pass's trailing full status replace does not carry a stale (empty)
+	// value that the CEL transition rule on status.baseCommit would reject
+	// with a 422. (A read failure here is rare — the cached read above just
+	// succeeded — and is logged at the default level, not fatal: the
+	// trailing-write guard in finalizeLoopStatus still re-syncs before the
+	// write.)
 	r.syncBaseCommitAtEntry(ctx, &loop)
 
 	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
@@ -1464,8 +1465,9 @@ func (r *LoopReconciler) d77BudgetHold(ctx context.Context, loop *coxv1alpha1.Lo
 func (r *LoopReconciler) finalizeLoopStatus(ctx context.Context, loop *coxv1alpha1.Loop, changed, conditionsChanged, resumeCleared, redeliverKeep bool, advancedFrom coxv1alpha1.LoopPhase) error {
 	if changed || conditionsChanged {
 		// A pin that landed mid-pass (after the Reconcile-entry sync) would
-		// otherwise be dropped by this full status replace: re-sync before
-		// writing.
+		// otherwise make this full status replace carry a stale (empty)
+		// baseCommit that the CEL transition rule on status.baseCommit rejects
+		// with a 422: re-sync before writing.
 		if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
 			return err
 		}
@@ -3513,7 +3515,7 @@ func (r *LoopReconciler) ensureLoopArtifacts(ctx context.Context, loop *coxv1alp
 // carry a stale (empty) baseCommit is refused by the apiserver.
 func (r *LoopReconciler) syncBaseCommitAtEntry(ctx context.Context, loop *coxv1alpha1.Loop) {
 	if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
-		logf.FromContext(ctx).V(1).Info("could not sync baseCommit at reconcile entry; continuing", "err", err)
+		logf.FromContext(ctx).Error(err, "Could not sync baseCommit at reconcile entry; continuing with the in-memory value")
 	}
 }
 

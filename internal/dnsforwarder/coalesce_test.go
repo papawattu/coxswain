@@ -1,6 +1,7 @@
 package dnsforwarder
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -158,5 +159,73 @@ func TestCoalesceFlushIdempotent(t *testing.T) {
 	}
 	if fl := c.Flush(); len(fl) != 0 {
 		t.Fatalf("Flush after emission is empty, got %d", len(fl))
+	}
+}
+
+// TestCoalesceSweepOnlyEmitsClosedWindows pins the P3-1 fix: the periodic
+// sweep must emit ONLY runs whose window has closed. An unconditional
+// Flush on the 1 s ticker made the effective coalesce window ~1 s, not the
+// documented 5 s — identical queries recorded at t=0 and t=0.9 s coalesced
+// into one line only because no ticker tick separated them; the sweep keeps
+// them pending until the window (1 s here) has genuinely closed.
+func TestCoalesceSweepOnlyEmitsClosedWindows(t *testing.T) {
+	c, set := testCoalescer(t)
+	a := tuple("a.example.com", "10.0.0.1")
+	set(time.Unix(0, 0))
+	c.Record(a)
+	// Inside the window: the sweep must NOT emit the run (it is still
+	// coalescing).
+	set(time.Unix(0, int64(0.9*float64(time.Second))))
+	if got := c.Sweep(); len(got) != 0 {
+		t.Fatalf("a sweep inside the window emits nothing, got %d lines", len(got))
+	}
+	// The window is closed: the sweep emits the run.
+	set(time.Unix(0, int64(1.1*float64(time.Second))))
+	if got := c.Sweep(); len(got) != 1 {
+		t.Fatalf("a sweep past the window emits the run, got %d lines", len(got))
+	}
+	// A new run stays pending until ITS window closes.
+	set(time.Unix(0, int64(1.2*float64(time.Second))))
+	c.Record(a)
+	set(time.Unix(0, int64(1.5*float64(time.Second))))
+	if got := c.Sweep(); len(got) != 0 {
+		t.Fatalf("the new run is still inside its window, got %d lines", len(got))
+	}
+}
+
+// TestCoalesceLineStampsQueryTime pins the P3-3 fix: the audit line's time is
+// the run's FIRST query (the query time the audit is about), not the emission
+// time. A run recorded at t=0 and flushed at t=30 s must carry t=0.
+func TestCoalesceLineStampsQueryTime(t *testing.T) {
+	c, set := testCoalescer(t)
+	set(time.Unix(0, 0))
+	c.Record(tuple("a.example.com", "10.0.0.1"))
+	set(time.Unix(30, 0))
+	fl := c.Flush()
+	if len(fl) != 1 {
+		t.Fatalf("the run flushes, got %d lines", len(fl))
+	}
+	if fl[0].Time != time.Unix(0, 0).UTC().Format(time.RFC3339) {
+		t.Fatalf("the line's time must be the query time (1970-01-01T00:00:00Z), not the emission time, got %q", fl[0].Time)
+	}
+}
+
+// TestCoalesceDistinctClientsStaySeparate pins the client-address identity:
+// the same name/qtype/rcode/answers from TWO different clients (the sandbox
+// pod and the verify pod) are different tuples — separate lines, each tagged
+// with its client, so the audit can tell them apart.
+func TestCoalesceDistinctClientsStaySeparate(t *testing.T) {
+	c, set := testCoalescer(t)
+	set(time.Unix(0, 0))
+	c.Record(QueryTuple{Name: "a.example.com", QType: "A", RCode: "NOERROR", Answers: "10.0.0.1", From: "10.244.0.5"})
+	c.Record(QueryTuple{Name: "a.example.com", QType: "A", RCode: "NOERROR", Answers: "10.0.0.1", From: "10.244.0.9"})
+	fl := c.Flush()
+	if len(fl) != 2 {
+		t.Fatalf("two clients' identical queries stay separate lines, got %d", len(fl))
+	}
+	for _, r := range fl {
+		if !strings.Contains(r.Detail, "from=10.244.0.") {
+			t.Fatalf("each line carries its client address, got %q", r.Detail)
+		}
 	}
 }

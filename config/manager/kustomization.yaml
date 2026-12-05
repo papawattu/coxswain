@@ -3,6 +3,9 @@ resources:
 # F19: point --memory-writer-image at the manager container's own image (after
 # the images transformer has rewritten it). Selected by the arg's value, not
 # its index, so inserting another arg cannot break it.
+# I284 part 2 / D146 (a): --dns-forwarder-image gets the SAME value — the DNS
+# forwarder is a subcommand of the operator image (no separate image), so the
+# replacement fills both placeholders from the manager container's image.
 replacements:
 - source:
     kind: Deployment
@@ -14,6 +17,7 @@ replacements:
       name: controller-manager
     fieldPaths:
     - spec.template.spec.containers.[name=manager].args.[=--memory-writer-image=IMG_PLACEHOLDER]
+    - spec.template.spec.containers.[name=manager].args.[=--dns-forwarder-image=IMG_PLACEHOLDER]
     options:
       delimiter: "="
       index: 1

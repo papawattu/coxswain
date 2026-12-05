@@ -2760,21 +2760,23 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 
 	// I284 part 2 / D146 (a) routing: the sandbox's dnsConfig names the
 	// forwarder Service's ClusterIP (dnsPolicy None — the forwarder is the
-	// only DNS route). The ClusterIP is assigned by the apiserver when the
-	// Service is created (by ensureDNSForwarder, which runs later in the same
-	// reconcile pass), so a fresh Loop's first pass holds the sandbox until
-	// the ClusterIP is known. The hold is a short requeue (the ClusterIP is
-	// populated within one reconcile of the Service create).
-	dnsClusterIP, dnsNotReady, dnsErr := r.dnsForwarderServiceClusterIP(ctx, loop)
+	// only DNS route). The hold is on the SAME readiness fact the
+	// DNSForwarderNotReady condition is written from (dnsForwarderReadiness:
+	// the Service's ClusterIP AND an owned, Ready forwarder pod) — waiting on
+	// the ClusterIP alone would route the sandbox's resolver through
+	// kube-proxy DNAT at query time, which is implementation-defined while
+	// the pod is absent/restarting. The condition itself is written ONLY by
+	// ensureDNSForwarder (which runs before this gate in the same pass); this
+	// gate never writes it (the I284B round-1 P1-2 flap: the gate cleared it
+	// here and the second ensureDNSForwarder call re-set it True with a
+	// second Warning Event). The hold is a short requeue (the forwarder is
+	// Ready within a few reconciles of the Service create).
+	dnsClusterIP, dnsNotReady, _, dnsErr := r.dnsForwarderReadiness(ctx, loop)
 	if dnsErr != nil {
 		return 0, dnsErr
 	}
 	if dnsNotReady && !isTerminalPhase(loop.Status.Phase) && !loopPaused(loop) {
-		r.surfaceDNSForwarderNotReady(loop, "the forwarder Service's ClusterIP is not yet assigned")
 		return time.Second, nil
-	}
-	if !dnsNotReady {
-		r.clearDNSForwarderNotReady(loop)
 	}
 
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, desired, func() error {
@@ -2839,17 +2841,28 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
 		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
 		// DNS route; the netpol fence blocks the direct kube-dns path). The
-		// forwarder records every query (the Q4 audit), forwards to the
-		// cluster DNS, and the KubeArmorPolicy's matchDNSQueries has a DNS
-		// route of its own. ndots:1 (the agent's resolver sends absolute
-		// names for the in-cluster Service URLs without search-suffix
-		// expansion — KubeArmor's matchDNSQueries is an allowlist of the bare
-		// Service FQDNs).
-		ndotsVal := "1"
-		desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
-		desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
-			Nameservers: []string{dnsClusterIP},
-			Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndotsVal}},
+		// forwarder records every query (the Q4 audit) and forwards to the
+		// cluster DNS. The searches are the ClusterFirst defaults — with
+		// dnsPolicy None the kubelet does not inject them, and without them
+		// a short in-cluster name (gitea.samples.svc) never gets the
+		// resolvable cluster.local expansion (the I284B kind finding: the
+		// shipped sample's repo URL came back NXDOMAIN). ndots:1 keeps the
+		// resolver's absolute-name query sequence stable (KubeArmor's
+		// matchDNSQueries matches query names, not the nameserver).
+		//
+		// The stamp is conditional on the ClusterIP being known: an empty
+		// nameserver under dnsPolicy None would leave the pod with no DNS at
+		// all. (The gate above holds non-terminal/non-paused Loops until the
+		// forwarder is Ready; a terminal/paused Loop skips the gate and its
+		// sandbox is Suspended anyway, so it runs with the default resolver
+		// config rather than a broken None one.)
+		if dnsClusterIP != "" {
+			desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
+			desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
+				Nameservers: []string{dnsClusterIP},
+				Searches:    dnsSearchesClusterFirst(loop.Namespace),
+				Options:     dnsNdotsOneOption(),
+			}
 		}
 		// I35: fsGroup so the /workspace + /scratch emptyDir volumes are owned by
 		// the agent's UID (writable). Set on the pod security context.
@@ -6098,6 +6111,25 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 	}
 }
 
+// dnsSearchesClusterFirst returns the search domains the kubelet would inject
+// for a ClusterFirst pod in ns. A pod with dnsPolicy None does NOT get them
+// injected, so the operator stamps them itself (the forwarder-routed
+// sandbox/verify pods): without the suffixed forms, a short in-cluster name
+// (gitea.samples.svc) has no resolvable expansion and is NXDOMAIN — the
+// shipped sample's repo URL is exactly such a short name (the I284B kind
+// finding).
+func dnsSearchesClusterFirst(ns string) []string {
+	return []string{ns + ".svc.cluster.local", "svc.cluster.local", "cluster.local"}
+}
+
+// dnsNdotsOneOption returns the ndots:1 dnsConfig option. ndots:1 keeps the
+// resolver's query sequence for absolute in-cluster Service names stable
+// (the KubeArmor matchDNSQueries allowlist is names, not nameservers).
+func dnsNdotsOneOption() []corev1.PodDNSConfigOption {
+	v := "1"
+	return []corev1.PodDNSConfigOption{{Name: "ndots", Value: &v}}
+}
+
 // egressCarveOutCIDRs is the except list for the egress proxy's external
 // egress ipBlock (0.0.0.0/0 minus these). It is DERIVED from
 // internal/egress.CarveOutCIDRsV4 (the egress binary's own resolved-IP
@@ -6275,7 +6307,9 @@ func workspaceRepoPort(repoURL string) int {
 
 // ensureNetworkPolicy creates the per-Loop NetworkPolicies (D34):
 //  1. Agent pod: ingress deny-all; egress only to THIS Loop's proxy on 8080
-//     and cluster DNS (kube-dns in kube-system, port 53 UDP/TCP).
+//     and the per-Loop DNS forwarder pod on 5353 (I284 part 2 / D146 (a) —
+//     the forwarder records and forwards every query to cluster DNS; the
+//     agent's direct kube-dns path is fenced off).
 //  2. Proxy pod: ingress only from THIS Loop's agent on 8080; egress only to
 //     the model endpoint peer (pod selector or ipBlock) and cluster DNS.
 //

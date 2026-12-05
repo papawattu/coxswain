@@ -558,6 +558,13 @@ egress runs its model proxy without an egress proxy, and vice versa.
      on port 3128 TCP.
   3. To **kube-dns** (`kube-system` namespace, `k8s-app=kube-dns`) on port
      53 UDP+TCP.
+
+  > Superseded by I284 part 2 / D146 (a): the agent's DNS egress now goes to
+  > the **per-Loop DNS forwarder pod** (same namespace, port 5353) — the
+  > forwarder records every query and forwards it to kube-dns, and the agent's
+  > direct kube-dns route is fenced off by the netpol. See the Q4 section
+  > ("every name resolution goes through a per-Loop DNS forwarder") and the
+  > Failure-modes rows for the forwarder gate.
 - No other egress. No port-only rules. No `ipBlock` rules for external
   hosts. The agent's raw egress to the internet is **not possible** — it must
   go through the egress proxy (enforced by the proxy) or be blocked (raw
@@ -783,7 +790,9 @@ not zero.
   egress proxy is a Phase 2 concern).
 - The **shared egress proxy** optimisation (Phase 2, above).
 - **DNS-over-HTTPS:** the agent has **no raw egress** (its NetworkPolicy
-  allows only the model proxy, the egress proxy, and kube-dns). So DoH
+  allows only the model proxy, the egress proxy, and — since I284 part 2 /
+  D146 (a) — the per-Loop DNS forwarder in place of the direct kube-dns
+  route). So DoH
   (HTTPS to e.g. `1.1.1.1:443` or `dns.google:443`) has to go through the
   egress proxy as a CONNECT, and it is **enforced like any other host**:
   blocked unless that DoH host is in the allowlist. It does **not** bypass

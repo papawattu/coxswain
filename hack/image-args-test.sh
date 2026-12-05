@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# F56: every PRODUCTION-shaped render must pass all five image args to the
+# F56: every PRODUCTION-shaped render must pass all six image args to the
 # manager, and the four component images must be derived from IMG port-safely.
 #
 # Before F56 the `make deploy` render (config/default) passed only
@@ -30,10 +30,12 @@ command -v helm >/dev/null 2>&1 || { echo "Error: helm not found"; exit 1; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# check_five <label> <file> <manager-image> <component-prefix>
-# Asserts exactly the five image args, each with the expected value, and that
-# the manager container's image is the manager image itself.
-check_five() {
+# check_six <label> <file> <manager-image> <component-prefix>
+# Asserts exactly the six image args, each with the expected value, and that
+# the manager container's image is the manager image itself. --dns-forwarder-
+# image takes the MANAGER image (the forwarder is a subcommand of the operator
+# image, like --memory-writer-image — no separate image exists).
+check_six() {
 	local label="$1" file="$2" manager="$3" prefix="$4" tag want n
 	tag="$(printf '%s' "$manager" | awk -F: '{print $NF}')"
 	for pair in \
@@ -53,6 +55,10 @@ check_five() {
 	done
 	n="$(grep -Fc -- "--memory-writer-image=$manager" "$file" || true)"
 	[ "$n" = "1" ] || { echo "FATAL[$label]: expected exactly one '--memory-writer-image=$manager' (found $n)"; exit 1; }
+	# I284 part 2 / D146 (a): the forwarder pod runs the operator's own image,
+	# so --dns-forwarder-image must equal the manager image in every render.
+	n="$(grep -Fc -- "--dns-forwarder-image=$manager" "$file" || true)"
+	[ "$n" = "1" ] || { echo "FATAL[$label]: expected exactly one '--dns-forwarder-image=$manager' (found $n)"; exit 1; }
 	# Compare the rendered image value EXACTLY (no regex built from the image
 	# string: dots, ports and '@' would all be regex metacharacters).
 	grep -E "^[[:space:]]+image: " "$file" \
@@ -64,7 +70,7 @@ check_five() {
 		grep -Fqc -- "- $base" "$file" >/dev/null \
 			|| { echo "FATAL[$label]: base arg '$base' missing (the patch must append, not replace)"; exit 1; }
 	done
-	echo "OK[$label]: five image args + base args"
+	echo "OK[$label]: six image args + base args"
 }
 
 # 1. The `make deploy` render (config/default) for the three IMG shapes.
@@ -72,17 +78,17 @@ render_deploy() { IMG="$1" KUSTOMIZE="$KUSTOMIZE" bash "$ROOT/hack/render-deploy
 
 IMG_REL="ghcr.io/papawattu/coxswain-controller:v9.9.9-f56"
 render_deploy "$IMG_REL" > "$TMP/default-rel.yaml"
-check_five "deploy (release IMG)" "$TMP/default-rel.yaml" "$IMG_REL" "ghcr.io/papawattu"
+check_six "deploy (release IMG)" "$TMP/default-rel.yaml" "$IMG_REL" "ghcr.io/papawattu"
 
 IMG_LOCAL="coxswain-controller:dev"
 render_deploy "$IMG_LOCAL" > "$TMP/default-local.yaml"
-check_five "deploy (bare local IMG)" "$TMP/default-local.yaml" "$IMG_LOCAL" ""
+check_six "deploy (bare local IMG)" "$TMP/default-local.yaml" "$IMG_LOCAL" ""
 
 # F56: the shape a kustomize `replacements` tag split gets wrong — the tag must
 # stay the tag, never "5000/coxswain-controller".
 IMG_PORTED="localhost:5000/coxswain-controller:v1"
 render_deploy "$IMG_PORTED" > "$TMP/default-ported.yaml"
-check_five "deploy (ported registry IMG)" "$TMP/default-ported.yaml" "$IMG_PORTED" "localhost:5000"
+check_six "deploy (ported registry IMG)" "$TMP/default-ported.yaml" "$IMG_PORTED" "localhost:5000"
 # The mangled form a `delimiter: ":" index: 1` source produces puts the
 # registry PATH where the tag belongs (…coxswain-runner:5000/coxswain-controller).
 # Check the component args' TAG itself (text after the last ':') contains no
@@ -126,15 +132,18 @@ mkdir -p "$TMP/inst/hack"
 cp -r "$ROOT/config" "$TMP/inst/config"
 cp "$ROOT/hack/build-installer.sh" "$ROOT/hack/image-args.sh" "$TMP/inst/hack/"
 KUSTOMIZE="$KUSTOMIZE" IMG="$IMG_REL" bash "$TMP/inst/hack/build-installer.sh" >/dev/null
-check_five "install.yaml" "$TMP/inst/dist/install.yaml" "$IMG_REL" "ghcr.io/papawattu"
+check_six "install.yaml" "$TMP/inst/dist/install.yaml" "$IMG_REL" "ghcr.io/papawattu"
 
-# 3. The chart: the four args must be present in its default render (the chart's
-#    values default them to :placeholder for the release workflow to override).
+# 3. The chart: the five image args must be present in its default render (the
+#    chart's values default them to :placeholder for the release workflow to
+#    override; --dns-forwarder-image is chart-derived from manager.image).
 helm template coxswain "$ROOT/dist/chart" --namespace coxswain-system > "$TMP/chart.yaml"
 for flag in --runner-image --proxy-image --tool-proxy-image --egress-proxy-image; do
 	n="$(grep -Fc -- "- $flag=" "$TMP/chart.yaml" || true)"
 	[ "$n" = "1" ] || { echo "FATAL[chart]: expected exactly one '$flag=' arg (found $n)"; grep -n -- "$flag" "$TMP/chart.yaml" || true; exit 1; }
 done
-echo "OK[chart]: the four component args are present"
+n="$(grep -Fc -- "- --dns-forwarder-image=" "$TMP/chart.yaml" || true)"
+[ "$n" = "1" ] || { echo "FATAL[chart]: expected exactly one '--dns-forwarder-image=' arg (found $n)"; exit 1; }
+echo "OK[chart]: the component args + --dns-forwarder-image are present"
 
-echo "OK: every production-shaped render passes all five image args, derived port-safely"
+echo "OK: every production-shaped render passes all six image args, derived port-safely"

@@ -59,14 +59,18 @@ const Deny = "deny"
 const (
 	// DNSAllow is the platform-minimum DNS allow for a sandbox container:
 	// udp+tcp DNS so the container can resolve the proxy Service FQDNs via
-	// kube-dns. (D33: the proxy is a separate pod, not a sidecar — the agent
-	// reaches it via <loop>-proxy.<ns>.svc, which requires DNS resolution.)
+	// the per-Loop DNS forwarder (I284 part 2 / D146 (a) — the forwarder
+	// records and forwards to kube-dns; the agent's direct kube-dns path is
+	// fenced off by the netpol). (D33: the proxy is a separate pod, not a
+	// sidecar — the agent reaches it via <loop>-proxy.<ns>.svc, which
+	// requires DNS resolution.)
 	// C6b's Translate adds it to the agent container, and I42f's proxy
 	// KubeArmorPolicy emitters add it to both proxy policies (the same
 	// constant, so the three cannot drift).
 	DNSAllow = "dns/udp+tcp"
 	// dnsAllow is the platform-minimum DNS allow for the agent: udp+tcp DNS
-	// so the agent can resolve the proxy Service FQDN via kube-dns.
+	// so the agent can resolve the proxy Service FQDN via the per-Loop DNS
+	// forwarder (I284 part 2 / D146 (a)).
 	// (D33: the proxy is a separate pod, not a sidecar — the agent reaches
 	// it via <loop>-proxy.<ns>.svc, which requires DNS resolution.)
 	dnsAllow = DNSAllow

@@ -36,10 +36,11 @@ import (
 	"github.com/papawattu/coxswain/internal/dnsforwarder"
 )
 
-// flushInterval is how often the forwarder flushes coalesced pending lines. A
-// run whose window has closed with no further identical query is still emitted
-// promptly (within flushInterval) rather than held until the next query or
-// shutdown.
+// flushInterval is how often the forwarder sweeps pending coalesced lines
+// (dnsforwarder.Coalescer.Sweep: it emits only runs whose window has CLOSED,
+// so the periodic sweep does not shorten the documented 5 s coalesce window —
+// an unconditional Flush on this ticker would make the effective window the
+// flush interval, not the window).
 const flushInterval = time.Second
 
 // forwarder serves one Loop's DNS queries: it records them (the Q4 line) and
@@ -66,7 +67,19 @@ func (f *forwarder) handle(ctx context.Context, w dns.ResponseWriter, req *dns.M
 	// Forward the query to the upstream by IP. A forward failure is answerable
 	// as SERVFAIL (the client retries / the resolver falls back); it is also
 	// recorded (rcode=SERVFAIL) so the failure is in the audit trail.
-	resp, fwdErr := forward(ctx, f.upstream, req)
+	//
+	// The upstream transport mirrors the client's (P2-3): a TCP client's
+	// query is sent upstream over TCP, so a large answer (or a truncated one)
+	// comes back in full. Forwarding a TCP client's query over UDP returns a
+	// truncated response, and the client's TCP retry hits THIS forwarder
+	// again — so the truncation would persist forever (kind: 60 A records
+	// gave answers=60 over direct TCP but answers=29 TC=true through the
+	// forwarder).
+	fwdNet := "udp"
+	if w.RemoteAddr().Network() == "tcp" {
+		fwdNet = "tcp"
+	}
+	resp, fwdErr := forward(ctx, fwdNet, f.upstream, req)
 	var msg *dns.Msg
 	if fwdErr != nil {
 		msg = serveFail(req)
@@ -80,6 +93,7 @@ func (f *forwarder) handle(ctx context.Context, w dns.ResponseWriter, req *dns.M
 		QType:   dns.Type(q.Qtype).String(),
 		RCode:   dns.RcodeToString[msg.Rcode],
 		Answers: summarizeAnswers(msg),
+		From:    w.RemoteAddr().String(),
 	}
 	f.mu.Lock()
 	recs := f.coalescer.Record(tup)
@@ -134,8 +148,9 @@ func main() {
 	}
 	f.emit = f.emitLines(os.Stdout)
 
-	// The flush ticker emits pending coalesced lines on a short interval so a
-	// run whose window closed with no further query is still emitted promptly.
+	// The flush ticker sweeps pending coalesced lines on a short interval; the
+	// sweep emits only runs whose window has closed, so a run is still emitted
+	// promptly without the ticker shortening the window.
 	flushDone := make(chan struct{})
 	go func() {
 		defer close(flushDone)
@@ -147,7 +162,7 @@ func main() {
 				return
 			case <-t.C:
 				f.mu.Lock()
-				recs := f.coalescer.Flush()
+				recs := f.coalescer.Sweep()
 				f.mu.Unlock()
 				f.emit(recs)
 			}
@@ -240,9 +255,10 @@ func upstreamAddrFrom(path string) (string, error) {
 	return "", fmt.Errorf("no nameserver line in %s", path)
 }
 
-// forward sends req to the upstream by IP and returns the response.
-func forward(ctx context.Context, upstream string, req *dns.Msg) (*dns.Msg, error) {
-	c := &dns.Client{Net: "udp"}
+// forward sends req to the upstream by IP and returns the response. net is
+// "udp" or "tcp" (the client's own transport — see handle).
+func forward(ctx context.Context, net string, upstream string, req *dns.Msg) (*dns.Msg, error) {
+	c := &dns.Client{Net: net}
 	resp, _, err := c.ExchangeContext(ctx, req, upstream)
 	return resp, err
 }

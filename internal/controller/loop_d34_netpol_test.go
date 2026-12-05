@@ -76,7 +76,7 @@ var _ = Describe("D34: per-Loop NetworkPolicy", func() {
 		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 	}
 
-	It("agent NetworkPolicy: per-Loop podSelector, ingress deny-all, egress to own proxy + kube-dns", func() {
+	It("agent NetworkPolicy: per-Loop podSelector, ingress deny-all, egress to own proxy + DNS forwarder", func() {
 		ns := "d34-agent-netpol"
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		makeSecret("netpol-creds", ns)

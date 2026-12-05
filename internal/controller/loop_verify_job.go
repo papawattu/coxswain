@@ -400,22 +400,21 @@ func (r *LoopReconciler) ensureVerifyJob(ctx context.Context, loop *coxv1alpha1.
 	}
 	// I284 part 2 / D146 (a) routing: the verify Job's pod also resolves
 	// through the per-Loop forwarder (dnsPolicy None — the forwarder is the
-	// only DNS route). The forwarder must be Ready before the verify Job is
-	// created (the verify pod's dnsConfig names the forwarder Service's
-	// ClusterIP). The forwarder is ensured by ensureDNSForwarder (which runs
-	// before ensureVerifyJob in the reconcile), so the Service + ClusterIP
-	// should exist by now. If not (a transient read failure or a fresh
-	// cluster where the Service was just created), hold the verify Job and
-	// requeue.
-	dnsClusterIP, dnsNotReady, dnsErr := r.dnsForwarderServiceClusterIP(ctx, loop)
+	// only DNS route). The hold is on the SAME readiness fact the
+	// DNSForwarderNotReady condition is written from (dnsForwarderReadiness:
+	// the Service's ClusterIP AND an owned, Ready forwarder pod) — waiting on
+	// the ClusterIP alone would let a verify pod resolve through kube-proxy
+	// DNAT at query time while the pod is absent/restarting. The forwarder is
+	// ensured by ensureDNSForwarder (which runs before ensureVerifyJob in the
+	// reconcile) and writes the condition there; this gate only holds (no
+	// per-pass Event — the condition + the single transition Event surfaced
+	// by ensureDNSForwarder are the hold's visibility; an Event per pass was
+	// the I284B round-1 P1-2 flap).
+	dnsClusterIP, dnsNotReady, _, dnsErr := r.dnsForwarderReadiness(ctx, loop)
 	if dnsErr != nil {
 		return dnsErr
 	}
 	if dnsNotReady {
-		if r.Recorder != nil {
-			r.Recorder.Eventf(loop, corev1.EventTypeWarning, "VerifyHeldForDNSForwarder",
-				"verify Job %s held: the dns forwarder Service's ClusterIP is not yet assigned", name)
-		}
 		return errVerifyProxyNotReady
 	}
 	// Create the fresh Job. If the name is still taken (a stale Job from a
@@ -1603,6 +1602,32 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	deadline := verifyJobActiveDeadlineSeconds
 	never := corev1.RestartPolicyNever
 	verifyJobFalse := false
+	// I284 part 2 / D146 (a) routing: the verify Job's pod resolves through
+	// the per-Loop forwarder (dnsPolicy None — the forwarder is the only DNS
+	// route; the netpol fence blocks the direct kube-dns path). The forwarder
+	// records every query (the Q4 audit) and forwards to the cluster DNS. The
+	// searches are the ClusterFirst defaults (the kubelet does not inject
+	// them under dnsPolicy None) — without them a short in-cluster repo host
+	// (gitea.samples.svc) has no resolvable cluster.local expansion and the
+	// verify's clone-base fails to resolve (the I284B kind finding).
+	// ndots:1 as the sandbox.
+	// The stamp is conditional on the ClusterIP being known (the sandbox's
+	// guard, mirrored here): an empty nameserver under dnsPolicy None would
+	// leave the pod with no DNS at all. The verify gate makes an empty
+	// ClusterIP unreachable (it holds when dnsNotReady, which
+	// dnsForwarderReadiness sets for an empty ClusterIP) — the guard is the
+	// defence in depth against that edge (the I284B round-2 P3: paused/
+	// terminal edge with Nameservers: [""]).
+	var verifyDNSPolicy corev1.DNSPolicy = corev1.DNSClusterFirst
+	var verifyDNSConfig *corev1.PodDNSConfig
+	if dnsClusterIP != "" {
+		verifyDNSPolicy = corev1.DNSNone
+		verifyDNSConfig = &corev1.PodDNSConfig{
+			Nameservers: []string{dnsClusterIP},
+			Searches:    dnsSearchesClusterFirst(loop.Namespace),
+			Options:     dnsNdotsOneOption(),
+		}
+	}
 	jobSpec := batchv1.JobSpec{
 		BackoffLimit:          &backoff,
 		ActiveDeadlineSeconds: &deadline,
@@ -1610,15 +1635,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 			ObjectMeta: metav1.ObjectMeta{Labels: verifyJobLabels(loop.Name)},
 			Spec: corev1.PodSpec{
 				RestartPolicy: never,
-				// I284 part 2 / D146 (a) routing: the verify Job's pod resolves
-				// through the per-Loop forwarder (dnsPolicy None — the forwarder
-				// is the only DNS route; the netpol fence blocks the direct
-				// kube-dns path). The forwarder records every query (the Q4 audit)
-				// and forwards to the cluster DNS.
-				DNSPolicy: corev1.DNSNone,
-				DNSConfig: &corev1.PodDNSConfig{
-					Nameservers: []string{dnsClusterIP},
-				},
+				DNSPolicy:     verifyDNSPolicy,
+				DNSConfig:     verifyDNSConfig,
 				// F66: the Job's containers run agent-chosen code (check-* runs
 				// the agent's tests, import-agent its repo). They make no API
 				// calls, so no token belongs in them. This is not a tidiness

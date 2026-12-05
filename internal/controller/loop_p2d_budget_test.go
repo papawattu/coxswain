@@ -1556,7 +1556,10 @@ func findCond(l *coxv1alpha1.Loop, condType string) *metav1.Condition {
 
 // drainEvents drains a FakeRecorder's event channel (the P2f fixture shape),
 // filtering out the DNSForwarderNotReady event (not related to the specific
-// event being tested; the forwarder is a separate concern).
+// event being tested; the forwarder is a separate concern). The filtered
+// event is reported to dnsNotReadyFlapGuard so a flapping condition (a
+// second transition event) fails the spec instead of being hidden (I284B
+// round-1 P1-2).
 func drainEvents(recorder *record.FakeRecorder) []string {
 	var out []string
 Loop:
@@ -1567,6 +1570,7 @@ Loop:
 				break Loop
 			}
 			if strings.Contains(e, "DNSForwarderNotReady") {
+				dnsNotReadyFlapGuard(recorder)
 				continue
 			}
 			out = append(out, e)

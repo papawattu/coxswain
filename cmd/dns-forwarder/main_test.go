@@ -269,6 +269,100 @@ func TestForwarderRealUDPServer(t *testing.T) {
 	}
 }
 
+// TestForwarderTCPClientGetsFullAnswer proves the P2-3 fix through the REAL
+// server wiring: a client that queries over TCP (a large answer, beyond one
+// 512-byte UDP datagram) must get the full answer from the upstream over TCP,
+// not a truncated one. Before the fix, forward() always queried the upstream
+// over UDP, so a TCP client's large answer came back truncated (kind: 60 A
+// records gave answers=60 TC=false direct, but answers=29 TC=true through the
+// forwarder), and the client's TCP retry hit the forwarder again — the
+// truncation persisted forever.
+func TestForwarderTCPClientGetsFullAnswer(t *testing.T) {
+	// A stub upstream that speaks TCP (and UDP) on the SAME ip:port (the
+	// forwarder dials one "host:port" upstream for both transports) and answers
+	// A queries with 60 distinct A records — well beyond one 512-byte UDP
+	// datagram.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen stub tcp upstream: %v", err)
+	}
+	shared := ln.Addr().String()
+	pc, err := net.ListenPacket("udp", shared)
+	if err != nil {
+		t.Fatalf("listen stub udp upstream on the shared port: %v", err)
+	}
+	answer60 := func(w dns.ResponseWriter, req *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(req)
+		if len(req.Question) > 0 && req.Question[0].Qtype == dns.TypeA {
+			for i := 1; i <= 60; i++ {
+				m.Answer = append(m.Answer, &dns.A{
+					Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30},
+					A:   net.IPv4(10, 99, byte(i/256), byte(i%256)),
+				})
+			}
+		}
+		_ = w.WriteMsg(m)
+	}
+	mux := dns.NewServeMux()
+	mux.HandleFunc(".", answer60)
+	tcpSrv := &dns.Server{Listener: ln, Handler: mux}
+	udpSrv := &dns.Server{PacketConn: pc, Handler: mux}
+	go func() { _ = tcpSrv.ActivateAndServe() }()
+	go func() { _ = udpSrv.ActivateAndServe() }()
+	defer func() {
+		_ = tcpSrv.Shutdown()
+		_ = udpSrv.Shutdown()
+	}()
+
+	f, buf := newTestForwarder(t, shared)
+	udp, tcp, err := newServers(context.Background(), f, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("newServers: %v", err)
+	}
+	defer func() { _ = udp.Shutdown(); _ = tcp.Shutdown() }()
+	go func() { _ = udp.ActivateAndServe() }()
+	go func() { _ = tcp.ActivateAndServe() }()
+
+	addr := tcp.Listener.Addr().String()
+	// Control: a TCP client against the STUB UPSTREAM DIRECTLY (not through
+	// the forwarder) gets all 60 answers — proof the stub really answers 60
+	// distinct records (an answer set that does not fit one 512-byte UDP
+	// datagram).
+	stubResp, _, err := (&dns.Client{Net: "tcp"}).Exchange(query("big-answers.samples.svc.cluster.local"), shared)
+	if err != nil {
+		t.Fatalf("the direct stub control query failed: %v", err)
+	}
+	if len(stubResp.Answer) != 60 {
+		t.Fatalf("the stub must answer 60 records directly, got %d", len(stubResp.Answer))
+	}
+
+	// The fixed path: a TCP client through the real server wiring gets all 60
+	// answers, untruncated, because the forwarder now queries the upstream
+	// over TCP for TCP clients.
+	tcpResp, _, err := (&dns.Client{Net: "tcp"}).Exchange(query("big-answers.samples.svc.cluster.local"), addr)
+	if err != nil {
+		t.Fatalf("the tcp client's query failed: %v", err)
+	}
+	if tcpResp.MsgHdr.Truncated {
+		t.Fatalf("a tcp client's answer must not be truncated (TC=%v), got answers=%d", tcpResp.MsgHdr.Truncated, len(tcpResp.Answer))
+	}
+	if len(tcpResp.Answer) != 60 {
+		t.Fatalf("the tcp client must get all 60 answers, got %d", len(tcpResp.Answer))
+	}
+
+	// The audit line records the FULL answer set (the truncation no longer
+	// poisons the trail either).
+	f.mu.Lock()
+	recs := f.coalescer.Flush()
+	f.mu.Unlock()
+	f.emit(recs)
+	r := mustParseRecord(t, lastLine(buf))
+	if n := strings.Count(r.Detail, "10.99."); n != 60 {
+		t.Fatalf("the audit detail must carry all 60 answers, got %d (detail=%q)", n, r.Detail)
+	}
+}
+
 // TestUpstreamAddrFrom reads the upstream from a temp resolv.conf (the testable
 // form of upstreamAddr).
 func TestUpstreamAddrFrom(t *testing.T) {

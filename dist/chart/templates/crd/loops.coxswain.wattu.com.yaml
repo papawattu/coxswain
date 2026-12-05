@@ -190,6 +190,12 @@ spec:
                   rule: has(self.endpointSecretRef) == has(self.modelEndpoint)
                 - message: set at most one of harness and image
                   rule: '!(has(self.harness) && has(self.image))'
+                - message: harness is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.harness) || (has(self.harness) && self.harness
+                    == oldSelf.harness)'
+                - message: tmpSizeLimit is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) &&
+                    self.tmpSizeLimit == oldSelf.tmpSizeLimit)'
               approval:
                 description: |-
                   approval is the user's plan-approval settings (PLAN-BETA B3; PLAN.md
@@ -528,7 +534,10 @@ spec:
                           endpointSecretRef names the Secret with the Judge endpoint's API key,
                           mounted only into the Judge's proxy. Set together with modelEndpoint.
                           Immutable for the same reason as the Loop's spec.agent.endpointSecretRef
-                          (the proxy pod's spec.volumes is immutable).
+                          (the proxy pod's spec.volumes is immutable). No key-removal parent rule
+                          for this pair: both field rules allow the empty value (self == ''), so
+                          removing the key is the designed "no judge endpoint of its own" state,
+                          not an immutability bypass.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
@@ -792,6 +801,18 @@ spec:
             - goal
             - workspace
             type: object
+            x-kubernetes-validations:
+            - message: agent.harness is immutable (removing spec.agent is rejected)
+              rule: '!has(oldSelf.agent) || !has(oldSelf.agent.harness) || (has(self.agent)
+                && has(self.agent.harness) && self.agent.harness == oldSelf.agent.harness)'
+            - message: agent.tmpSizeLimit is immutable (removing spec.agent is rejected)
+              rule: '!has(oldSelf.agent) || !has(oldSelf.agent.tmpSizeLimit) || (has(self.agent)
+                && has(self.agent.tmpSizeLimit) && self.agent.tmpSizeLimit == oldSelf.agent.tmpSizeLimit)'
+            - message: restoreFrom is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom
+                == oldSelf.restoreFrom)'
+            - message: forkOf is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)'
           status:
             description: status defines the observed state of Loop
             properties:

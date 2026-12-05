@@ -4,8 +4,8 @@
 // with a command, the way the kind gocli acceptance does.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, readFileSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,11 @@ import { packFixture } from './helpers.ts';
 import { fakeModel, newThreadDir, reply, type FakeModel } from './run-helpers.ts';
 
 const bundle = await packFixture('coding');
+
+// Where the go build/test spec (below) can run: the pinned node image has no
+// go; devbox and the agent image do. (A skip here names itself — it is not a
+// silent pass.)
+const hasGo = (() => { try { execFileSync('go', ['version'], { stdio: 'pipe' }); return true; } catch { return false; } })();
 
 // Load-level: the package loads, validates, and every registry resolves.
 {
@@ -159,7 +164,7 @@ test('coding inWorkspace: a symlink the agent creates itself cannot be used to e
   const outside = join(mkdtempSync(join(tmpdir(), 'sa2b-out-')), 'secret.txt');
   writeFileSync(outside, 'top secret');
   fm.script = [
-    reply(null, [['runCommand', { command: `ln -s ${outside} esc` }]]),
+    reply(null, [['runCommand', { argv: ['ln', '-s', outside, 'esc'] }]]),
     reply(null, [['editFile', { path: 'esc', oldText: 'top secret', newText: 'EDITED' }]]),
     reply('refused'),
   ];
@@ -283,14 +288,20 @@ test('coding runCommand: runs in the workspace and reports exit code and output'
   const ws = workspace();
   writeFileSync(join(ws, 'hello.txt'), 'hi\n');
   fm.script = [
-    reply(null, [['runCommand', { command: 'cat hello.txt && echo done' }]]),
+    reply(null, [['runCommand', { argv: ['cat', 'hello.txt'] }]]),
     (body) => {
-      // The model's second turn must see the command's output and exit 0.
+      // One command per call (no shell): the old `cat hello.txt && echo
+      // done` is now two calls, and the model must see each result.
       const m = JSON.stringify(lastMessage(body));
       assert.match(m, /exit 0/);
       assert.match(m, /hi/);
+      return reply(null, [['runCommand', { argv: ['echo', 'done'] }]]);
+    },
+    (body) => {
+      const m = JSON.stringify(lastMessage(body));
+      assert.match(m, /exit 0/);
       assert.match(m, /done/);
-      return reply('ran it');
+      return reply('ran them');
     },
   ];
   const r = await cli('Run a command.', ws);
@@ -302,23 +313,108 @@ test('coding runCommand: runs in the workspace and reports exit code and output'
 test('coding runCommand: a non-zero exit is reported, not a failure of the run', async () => {
   const ws = workspace();
   fm.script = [
-    reply(null, [['runCommand', { command: 'exit 3' }]]),
+    reply(null, [['runCommand', { argv: ['false'] }]]),
     (body) => {
-      // The model's second turn must see exit 3 in the tool result message.
-      assert.match(JSON.stringify(lastMessage(body)), /exit 3/);
-      return reply('it exited 3');
+      // The model's second turn must see exit 1 in the tool result message.
+      assert.match(JSON.stringify(lastMessage(body)), /exit 1/);
+      return reply('it exited 1');
     },
   ];
   const r = await cli('Run a failing command.', ws);
   assert.equal(r.code, EXIT.ok, r.stderr);
-  assert.equal(r.stdout.trim(), 'it exited 3');
+  assert.equal(r.stdout.trim(), 'it exited 1');
+});
+
+// D156 (the owner's decision, 12-05): runCommand takes an argv array and
+// spawns with no shell. These specs fail on the old `spawn('/bin/sh',
+// ['-c', command])` path: a shell WOULD interpret metacharacters and WOULD
+// parse a string that looks like a command line.
+
+test('coding runCommand: shell metacharacters in an argv element are passed literally (no shell to interpret them)', async () => {
+  const ws = workspace();
+  let cbErr: unknown;
+  fm.script = [
+    reply(null, [['runCommand', { argv: ['echo', 'a $HOME `id` $(cat /etc/passwd) * && b'] }]]),
+    (body) => {
+      try {
+        // A shell would have expanded $HOME, executed `id`, substituted
+        // $(cat /etc/passwd), globbed *, and run the second command — the
+        // literal string is what the model must see instead.
+        const m = JSON.stringify(lastMessage(body));
+        assert.match(m, /a \$HOME `id` \$\(cat \/etc\/passwd\) \* && b/);
+        assert.match(m, /exit 0/);
+      } catch (e) { cbErr = e; }
+      return reply('literal');
+    },
+  ];
+  const r = await cli('Echo a literal.', ws);
+  if (cbErr !== undefined) throw cbErr;
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev[0].status, 'success');
+});
+
+test('coding runCommand: a string the model meant as a command line is not parsed (there is no shell to run it)', async () => {
+  const ws = workspace();
+  let cbErr: unknown;
+  fm.script = [
+    reply(null, [['runCommand', { argv: ['echo hi && echo there'] }]]),
+    (body) => {
+      try {
+        // A shell would have run both echos and reported exit 0. Spawned
+        // directly, no program named "echo hi && echo there" exists: spawn
+        // ENOENT is the tool result the model sees, and neither echo ran.
+        const m = JSON.stringify(lastMessage(body));
+        assert.match(m, /ENOENT/);
+        assert.ok(!m.includes('exit 0'), 'a shell would have reported exit 0');
+      } catch (e) { cbErr = e; }
+      return reply('not run');
+    },
+  ];
+  const r = await cli('Run it.', ws);
+  if (cbErr !== undefined) throw cbErr;
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 1);
+  // A spawn failure is the model's result to react to, not a broken tool.
+  assert.equal(ev[0].status, 'success');
+});
+
+test('coding runCommand: argv runs go build and go test directly (no shell between tool and binary)',
+  { skip: hasGo ? false : 'no go toolchain on PATH (the pinned node image ships none; the spec runs where go exists — devbox, the agent image)' },
+  async () => {
+  const ws = workspace();
+  // go 1.19: the lowest directive both available toolchains accept (the
+  // devbox PATH has go1.19.8; the agent image ships go1.26).
+  writeFileSync(join(ws, 'go.mod'), 'module ws\n\ngo 1.19\n');
+  fm.script = [
+    reply(null, [['runCommand', { argv: ['go', 'build', '.'] }]]),
+    (body) => {
+      assert.match(JSON.stringify(lastMessage(body)), /exit 0/);
+      return reply(null, [['runCommand', { argv: ['go', 'test', '.'] }]]);
+    },
+    (body) => {
+      assert.match(JSON.stringify(lastMessage(body)), /exit 0/);
+      return reply('built and tested');
+    },
+  ];
+  const r = await within(cli('Build and test.', ws, { HOME: process.env.HOME ?? '/tmp' }), 30_000,
+    'the go build/test run never returned (a callback assertion threw and the CLI hung, or the tool hung)');
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  // go build produced the binary in the cwd, named after the module's root
+  // package ("ws", the module name) — proof the build really ran, not just a
+  // reported exit code.
+  assert.ok(existsSync(join(ws, 'ws')), 'go build must have produced the binary');
+  const ev = toolResults(r.stderr);
+  assert.equal(ev.length, 2);
+  assert.ok(ev.every((e) => e.status === 'success'));
 });
 
 test('coding runCommand: a command past timeoutMs is terminated and reported as timed out', async () => {
   const ws = workspace();
   const t0 = Date.now();
   fm.script = [
-    reply(null, [['runCommand', { command: 'sleep 30', timeoutMs: 400 }]]),
+    reply(null, [['runCommand', { argv: ['sleep', '30'], timeoutMs: 400 }]]),
     (body) => {
       assert.match(JSON.stringify(lastMessage(body)), /timed out/);
       return reply('timed out');
@@ -342,7 +438,7 @@ test('coding runCommand: output past the cap is bounded while the stream is read
   // fail-fast hang message — is what the spec reports (N2).
   let cbErr: unknown;
   fm.script = [
-    reply(null, [['runCommand', { command: 'seq 1 3000' }]]),
+    reply(null, [['runCommand', { argv: ['seq', '1', '3000'] }]]),
     (body) => {
       try {
         const m = JSON.stringify(lastMessage(body));
@@ -372,18 +468,20 @@ test('coding runCommand: output past the cap is bounded while the stream is read
 
 test('coding runCommand: a 700 MB output stays bounded in memory (a whole-stream buffer cannot survive it)', async () => {
   const ws = workspace();
-  // `yes | head -c 700000000` is exactly 700,000,000 characters ("y\n" x
-  // 350,000,000). Any implementation that keeps the whole stream in one
-  // string dies: a JS string is capped at 2^28-1 chars (~268 MB), so the
-  // first concat past the limit throws RangeError: Invalid string length
-  // and the CLI exits 1 — mutation R3b (head keeps the whole stream, text()
-  // unchanged) passes every other spec here and fails exactly this way
-  // (the reviewer's scratch run: exit 1 through Readable.push in 2.5 s).
+  // `head -c 700000000 /dev/zero` is exactly 700,000,000 characters (NUL x
+  // 700,000,000) — the shell-free equivalent of the old `yes | head -c
+  // 700000000` pipeline (D156: no shell, so no pipes). Any implementation
+  // that keeps the whole stream in one string dies: a JS string is capped at
+  // 2^28-1 chars (~268 MB), so the first concat past the limit throws
+  // RangeError: Invalid string length and the CLI exits 1 — mutation R3b
+  // (head keeps the whole stream, text() unchanged) passes every other spec
+  // here and fails exactly this way (the reviewer's scratch run: exit 1
+  // through Readable.push in 2.5 s).
   // The streaming implementation keeps only the 4000+4000 head/tail, so
   // the tool result stays 8036 chars no matter how big the stream is.
   let cbErr: unknown;
   fm.script = [
-    reply(null, [['runCommand', { command: 'yes | head -c 700000000' }]]),
+    reply(null, [['runCommand', { argv: ['head', '-c', '700000000', '/dev/zero'] }]]),
     (body) => {
       try {
         const m = JSON.stringify(lastMessage(body));
@@ -406,8 +504,12 @@ test('coding runCommand: a 700 MB output stays bounded in memory (a whole-stream
 test('coding runCommand: a backgrounded child does not outlive the command', async () => {
   const ws = workspace();
   const marker = join(ws, 'bg.pid');
+  // The model runs sh ITSELF (a legitimate argv[0] — D156 forbids the tool
+  // from wrapping the model's string, not from the model invoking sh):
+  // sh forks a background sleep, prints its PID, and exits — the group
+  // sweep must kill the straggler.
   fm.script = [
-    reply(null, [['runCommand', { command: `sh -c 'sleep 300 & echo $! > ${marker}'` }]]),
+    reply(null, [['runCommand', { argv: ['sh', '-c', `sleep 300 & echo $! > ${marker}`] }]]),
     reply('backgrounded'),
   ];
   const r = await within(cli('Background a sleep.', ws), 10_000,
@@ -435,7 +537,7 @@ test('coding runCommand: timeoutMs past the cap is an argument error, not a brok
   const ws = workspace();
   const t0 = Date.now();
   fm.script = [
-    reply(null, [['runCommand', { command: 'sleep 30', timeoutMs: 3_000_000_000 }]]),
+    reply(null, [['runCommand', { argv: ['sleep', '30'], timeoutMs: 3_000_000_000 }]]),
     reply('refused'),
   ];
   const r = await cli('Run a slow command.', ws);
@@ -454,7 +556,7 @@ test('coding end-to-end: read, edit, verify with runCommand, one-line answer', a
   fm.script = [
     reply(null, [['readFile', { path: 'main.go' }]]),
     reply(null, [['editFile', { path: 'main.go', oldText: 'func Round(v float64) int { return 0 }', newText: 'func Round(v float64) int { return 42 }' }]]),
-    reply(null, [['runCommand', { command: 'grep -n "return 42" main.go' }]]),
+    reply(null, [['runCommand', { argv: ['grep', '-n', 'return 42', 'main.go'] }]]),
     (body) => {
       assert.match(JSON.stringify(lastMessage(body)), /return 42/);
       return reply('Fixed Round to return 42.');

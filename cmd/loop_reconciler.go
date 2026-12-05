@@ -66,6 +66,9 @@ type newLoopReconcilerOptions struct {
 	// AgentHarnessLimits overrides the agent container's limits per harness
 	// (--agent-harness …,memory=Q,cpu=Q).
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// AgentHarnessShellFree is the operator's per-harness attestation that
+	// the adapter runs no shell (--agent-harness …,shell=none; D154 (b)).
+	AgentHarnessShellFree map[string]bool
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
@@ -114,19 +117,20 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		// D76/D102: the Secret opt-in gate (--secret-opt-in, fail-closed by
 		// default). The cmd test asserts the default-flag mapping so a
 		// missed wiring fails a test, not a production install.
-		SecretOptInRequired: o.SecretOptInRequired,
-		MemoryWriterImage:   o.MemoryWriterImage,
-		CNIProber:           cniProber,
-		CNIRegateSource:     cniRegateSource,
-		Audit:               audit,
-		ClusterDomain:       o.ClusterDomain,
-		WorkspaceGitImage:   o.WorkspaceGitImage,
-		RunnerImage:         o.RunnerImage,
-		AgentHarnesses:      o.AgentHarnesses,
-		AgentHarnessLimits:  o.AgentHarnessLimits,
-		VerifyImage:         o.VerifyImage,
-		ToolProxyImage:      o.ToolProxyImage,
-		EgressProxyImage:    o.EgressProxyImage,
+		SecretOptInRequired:   o.SecretOptInRequired,
+		MemoryWriterImage:     o.MemoryWriterImage,
+		CNIProber:             cniProber,
+		CNIRegateSource:       cniRegateSource,
+		Audit:                 audit,
+		ClusterDomain:         o.ClusterDomain,
+		WorkspaceGitImage:     o.WorkspaceGitImage,
+		RunnerImage:           o.RunnerImage,
+		AgentHarnesses:        o.AgentHarnesses,
+		AgentHarnessLimits:    o.AgentHarnessLimits,
+		AgentHarnessShellFree: o.AgentHarnessShellFree,
+		VerifyImage:           o.VerifyImage,
+		ToolProxyImage:        o.ToolProxyImage,
+		EgressProxyImage:      o.EgressProxyImage,
 		// P2b (ADR-0009): the metering model proxy image (default empty ->
 		// the reconciler's coxswain-proxy:metering) and the operator's
 		// namespace (the proxy pod's usage-port ingress source).

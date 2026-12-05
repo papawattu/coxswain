@@ -569,6 +569,15 @@ type LoopReconciler struct {
 	// for a harness (--agent-harness name=image,memory=Q,cpu=Q). A harness
 	// not in it keeps the reference runner's limits.
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// AgentHarnessShellFree is the operator's attestation, per harness name,
+	// that the adapter runs no shell at all (--agent-harness name=image,
+	// shell=none; D154 (b)). A Loop whose spec.agent.harness is attested
+	// shell-free is exempted from D46's /bin/sh-in-exec-list requirement:
+	// its AgentPolicy exec list can fence the shell out of the whole sandbox
+	// pod, init containers included. The operator's own init containers are
+	// shell-free too (D154 (a), the coxswain-init binary), so the exemption
+	// does not wedge the sandbox under a Block policy.
+	AgentHarnessShellFree map[string]bool
 
 	// VerifyImage is the DEFAULT image the verify Job's check-* containers
 	// run when a Loop declares acceptance checks WITHOUT spec.verify.image
@@ -7598,7 +7607,16 @@ func (r *LoopReconciler) validateAgentPolicies(ctx context.Context, loop *coxv1a
 	// D46: the runner executes every tool call via "/bin/sh -c" (the non-runner
 	// stand-in command is "sh -c sleep infinity"), so any referenced exec list
 	// must include the runner's shell or the agent cannot run at all.
-	if missingShellInExecList(unionExec) {
+	// D154 (b): an adapter the operator declared shell-free
+	// (--agent-harness name=image,shell=none) execs no shell at all, so its
+	// exec list may fence the shell out of the whole sandbox pod — the
+	// exemption is keyed on the Loop's harness, which the operator attested
+	// shell-free. The operator's own init containers are shell-free too
+	// (D154 (a), the coxswain-init binary), so the exemption does not wedge
+	// the sandbox under a Block policy. An undeclared harness (including the
+	// reference runner, harness empty) still passes through the check.
+	harnessDeclaredShellFree := loop.Spec.Agent.Harness != "" && r.AgentHarnessShellFree[loop.Spec.Agent.Harness]
+	if !harnessDeclaredShellFree && missingShellInExecList(unionExec) {
 		return policyValidationResult{valid: false, reason: "ExecListMissingShell",
 			message: fmt.Sprintf("D46: an agent exec list (%q) does not include the runner's shell %q (the runner runs every tool call via %q -c); exec fencing does not apply to the agent in the MVP — drop the agent exec list or add the shell. Exec fencing stays for the operator-owned proxies; per-tool agent proxies (no general shell) are the D41 follow-on", unionExec, runnerShellPath, runnerShellBase)}
 	}

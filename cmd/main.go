@@ -548,6 +548,7 @@ func main() {
 		RunnerImage:            runnerImage,
 		AgentHarnesses:         agentHarnesses.images,
 		AgentHarnessLimits:     agentHarnesses.limits,
+		AgentHarnessShellFree:  agentHarnesses.shellFree,
 		VerifyImage:            verifyImage,
 		ToolProxyImage:         toolProxyImage,
 		EgressProxyImage:       egressProxyImage,

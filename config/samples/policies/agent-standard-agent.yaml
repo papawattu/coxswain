@@ -10,11 +10,13 @@
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The
 #     enforced O3 run is what shows the list is enough;
-#   - the shell. The plan says "no shell", and the standard-agent harness runs none (no
-#     sh exec in its learn run on kind-ref, 11-29), but the controller rejects an agent
-#     exec list without /bin/sh (D46, ExecListMissingShell), so the shell is listed.
-#     Dropping it needs D46's check to know which harnesses run no shell (a question for
-#     the owner, not this sample).
+#   - the shell. The standard-agent harness itself runs no shell (its learn run on
+#     kind-ref shows no sh exec, SA2 findings), and D154 (b) can exempt a harness the
+#     operator declares shell-free (`--agent-harness standard-agent=<image>,shell=none`).
+#     But the standard-agent image also bakes the coding package (#566 / SA2b), whose
+#     runCommand tool runs `sh -c`; fencing the shell out would Block that. So the shell
+#     is listed until the owner decides how runCommand's shell use reconciles with a
+#     shell=none declaration (options in /tmp/review-queue-status.md).
 #
 # No files list: an enforced files list is an allowlist too, and it would also have to
 # hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is

@@ -876,7 +876,28 @@ spec:
                   pinned for the Loop's life (ADR-0005 D10). It is one of the two operator-
                   pinned SHAs the TamperedVerify glob diff compares; the agent has no write
                   path to it. Immutable once set.
+
+                  The XValidation transition rule below is the API-level guarantee (I284
+                  round 3 / D146 (a)): the apiserver rejects ANY clear of a pinned baseCommit
+                  — from every status write site and from a human `kubectl edit` — not just
+                  the operator's. A full status replace that carries a stale (empty)
+                  baseCommit with a current resourceVersion (the "Frankenstein" object the
+                  rv-refresh-without-status-refresh sites build) is refused with a 422
+                  Invalid instead of silently dropping the pinned SHA. oldSelf is the
+                  stored value, so `self == oldSelf` (no change) and `oldSelf == ''` (the
+                  first pin, empty -> set) are allowed; a set value -> a different value
+                  (including empty) is rejected. The operator's in-process guard
+                  (restorePinnedBaseCommit) is defence in depth on top of this rule.
+                  baseCommit must NOT be omitempty: the field has to be present in every
+                  status-update payload (even when empty) so the apiserver evaluates the
+                  field-level XValidation transition rule above. With omitempty the clear
+                  would omit the field, the rule would not be evaluated, and the full status
+                  replace would silently drop the pinned SHA (the rv 5027 incident).
                 type: string
+                x-kubernetes-validations:
+                - message: baseCommit is immutable once set (a clear would drop the
+                    pinned SHA, ADR-0005 D10)
+                  rule: self == oldSelf || oldSelf == ''
               budget:
                 description: |-
                   budget is the operator's record of the Loop's accumulated budget

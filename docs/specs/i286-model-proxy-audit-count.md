@@ -1,6 +1,8 @@
 # Spec: I286 — the model proxy's per-request audit, counted and proven on kind
 
-**Status:** proposed (product-owner, 2026-12-05)
+**Status:** proposed (product-owner, 2026-12-05; erratum 2026-12-05: AC4/AC5 identity corrected —
+`requests` is the total of forwarded requests, `unmeteredRequests` a subset; Scope 2 run
+cluster changed to devbox local kind `coxswain`, human-approved)
 **Origin:** R63 I286 (`docs/REVIEW-PHASE1-R63.md:105-116`).
 **The claim it backs:** `CONTEXT.md:129` ("the model proxy itself audits every
 model request") and ADR-0007 Q4's trusted-source list, as amended by #565
@@ -62,10 +64,15 @@ gap.
      from the kind host, an exec, or an ephemeral pod). Per the test norms the
    changed block gets an execution test: the real changed block run with a
    stubbed `kubectl`/`curl`.
-2. **One kind run.** One Loop on the team's lab cluster (kind-ref, b1),
+2. **One kind run.** One Loop on devbox's local kind cluster `coxswain`,
    standard-agent harness, the `samples/gocli` repo, the lab model
    (qwen3.8-27b at `192.168.1.20:8000` as in the sa2b run), run to terminal
-   `Succeeded`.
+   `Succeeded`. (Erratum, 2026-12-05, human-approved: kind-ref (b1) is
+   unusable — its host disk is degraded (O_DIRECT 64k writes ~200ms, etcd
+   ops up to 2.5s, agent-sandbox-controller keeps losing its leader lease),
+   b2 runs on the same disk, and the fix is owner work on pve2. The local
+   cluster must reach the lab model from inside the cluster; if it cannot,
+   the builder reports blocked, per the note below.)
 3. **Reconciliation + evidence.** The run's PR reconciles the audit-line
    count against the proxy's own reading and against `status.budget`, per the
    acceptance criteria below.
@@ -103,12 +110,16 @@ gap.
    `status`, `usagePresent`. The PR shows a jq assertion over the saved file
    and a positive control (R25 I84, R28 I92).
 4. **The audit-line count equals the proxy's own reading:**
-   `requests + unmeteredRequests` from the saved `/coxswain/usage` reading.
-   Both numbers are pasted. The Loop makes at least one metered request
+   `requests` from the saved `/coxswain/usage` reading — the total of
+   forwarded requests. `unmeteredRequests` is a subset of `requests`, not an
+   addition to it (meter.go:96,107-108: both `Add` and `AddUnmetered` bump
+   `requests`), so the criterion is `audit lines == requests`. Both numbers
+   are pasted. The Loop makes at least one metered request
    (`requests ≥ 1` in the reading) — a zero count proves nothing (R28 I92).
-5. `status.budget.requests + status.budget.unmeteredRequests` from the Loop's
-   final YAML equals the AC4 count, or the PR explains the delta with named
-   evidence (file + line) — for example the operator's last read
+5. `status.budget.requests` from the Loop's final YAML equals the AC4
+   count (the operator folds the same `requests` total into `status.budget`,
+   loop_p2d_budget.go:645), or the PR explains the delta with named evidence
+   (file + line) — for example the operator's last read
    (`lastUsageReadAt`) lagging the final request by a reconcile. An
    unexplained delta is not a pass.
 6. If the proxy pod was recreated during the run (boot-ID change between
@@ -123,9 +134,15 @@ gap.
 
 ## Notes for the team
 
-- The AC4 comparison is the heart of the item: one audit line per forwarded
-  request (metered or not — the meter counts `requests` and
-  `unmeteredRequests` separately, `internal/proxy/proxy.go:254-289`).
+- The AC4 comparison is the heart of the item: one audit line per
+  forwarded request, metered or not — `RoundTrip` meters every forward
+  (`internal/proxy/proxy.go:254-289`) and both meter paths bump
+  `requests`, so `requests` is the total and `unmeteredRequests` a subset of
+  it (meter.go:96,107-108). The committed testdata backs the identity:
+  `hack/testdata/agent-matrix/c-hermes.proxy.log` holds 21
+  `source:"model-proxy"` lines (12 with `usagePresent:false`), the reading is
+  `requests=21, unmeteredRequests=12`, and `c-hermes.loop-end.json` shows
+  `status.budget.requests=21` — not 33.
 - The 65-vs-64 observation above is the working hypothesis to beat: if the
   new run reconciles cleanly, the spec is done with the harness change and the
   evidence; if it cannot, AC7/AC8 apply and a bug goes against the release.

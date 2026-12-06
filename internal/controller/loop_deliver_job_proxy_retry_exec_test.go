@@ -259,7 +259,7 @@ func TestDeliverPushProxyRetryExecutes(t *testing.T) {
 		return remoteGit, scratch, verifySHA
 	}
 
-	runPush := func(t *testing.T, remoteGit, scratch, verifySHA string, failTimes int) (out, count, termFile string, loop *coxv1alpha1.Loop, branch string) {
+	runPush := func(t *testing.T, scratch, verifySHA string, failTimes int) (out, count, termFile string, loop *coxv1alpha1.Loop, branch string) {
 		t.Helper()
 		loop = proxyRetryLoopFixture("retrytask1", verifySHA)
 		branch = deliverBranchName(deliverBranchPrefix(loop), loop.Name, string(loop.UID))
@@ -299,7 +299,7 @@ func TestDeliverPushProxyRetryExecutes(t *testing.T) {
 	// the remote's delivery branch carries the pinned commit with a
 	// termination log the operator's strict parser accepts.
 	remoteGit, scratch, verifySHA := newFixture(t)
-	out, count, termFile, loop, branch := runPush(t, remoteGit, scratch, verifySHA, 1)
+	out, count, termFile, loop, branch := runPush(t, scratch, verifySHA, 1)
 	if count != "2" {
 		t.Fatalf("the push was attempted %s times; want 2 (one failure + the success); output: %s", count, out)
 	}
@@ -326,7 +326,7 @@ func TestDeliverPushProxyRetryExecutes(t *testing.T) {
 	// FAILS: no termination log (nothing is reported delivered) and the
 	// remote branch does not exist.
 	remoteGit, scratch, verifySHA = newFixture(t)
-	out, count, termFile, _, branch = runPush(t, remoteGit, scratch, verifySHA, 999)
+	out, count, termFile, _, branch = runPush(t, scratch, verifySHA, 999)
 	if count != fmt.Sprint(deliverProxyRetryAttempts) {
 		t.Fatalf("the retry budget ran %s attempts; want exactly %d (bounded, never a churn loop); output: %s", count, deliverProxyRetryAttempts, out)
 	}

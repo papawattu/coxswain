@@ -1191,12 +1191,6 @@ func (r *LoopReconciler) deliverCloneBaseContainer(loop *coxv1alpha1.Loop) corev
 	base := deliverBaseBranch(loop)
 	repo := loop.Spec.Workspace.Repo
 	creds := loop.Spec.Workspace.GitCredentialSecret != ""
-	mounts := []corev1.VolumeMount{
-		{Name: deliverScratchVol, MountPath: deliverScratchPath},
-	}
-	if creds {
-		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: "/workspace-creds", ReadOnly: true})
-	}
 	authLine, fetchCred := deliverCredLines(creds)
 	safe := deliverSafeDir()
 	hooks := " -c core.hooksPath=/dev/null"
@@ -1235,7 +1229,7 @@ dpr_run clone_step || {
 }
 echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + safe + hooks + ` rev-parse HEAD)"
 `
-		return r.deliverCloneBaseContainerRendered(script, loop, creds, env)
+		return r.deliverCloneBaseContainerRendered(script, creds, env)
 	}
 	// The in-cluster (or no-proxy) path: the script is byte-identical to the
 	// pre-T-21 text (no retry helper — there is no proxy to churn).
@@ -1254,17 +1248,17 @@ git -C "${DEST}" ` + safe + hooks + ` remote add origin "${REPO}"
 git -C "${DEST}" ` + safe + hooks + ` checkout --detach FETCH_HEAD
 echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + safe + hooks + ` rev-parse HEAD)"
 `
-	return r.deliverCloneBaseContainerRendered(script, loop, creds, env)
+	return r.deliverCloneBaseContainerRendered(script, creds, env)
 }
 
 // deliverCloneBaseContainerRendered assembles the clone-base container from
 // the rendered script (the two render paths above share it).
-func (r *LoopReconciler) deliverCloneBaseContainerRendered(script string, loop *coxv1alpha1.Loop, creds bool, env []corev1.EnvVar) corev1.Container {
+func (r *LoopReconciler) deliverCloneBaseContainerRendered(script string, creds bool, env []corev1.EnvVar) corev1.Container {
 	mounts := []corev1.VolumeMount{
 		{Name: deliverScratchVol, MountPath: deliverScratchPath},
 	}
 	if creds {
-		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: "/workspace-creds", ReadOnly: true})
+		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: workspaceCredsMount, ReadOnly: true})
 	}
 	return corev1.Container{
 		Name:         deliverCloneBase,
@@ -1458,13 +1452,13 @@ func (r *LoopReconciler) deliverPushContainer(loop *coxv1alpha1.Loop, verified, 
 	// bounded proxy retry (deliverProxyRetryShell), and the push is
 	// additionally followed by the remote-ref check. An in-cluster repo has
 	// no proxy hop: every step keeps its direct, un-retried form.
-	retry := r.deliverNeedsProxyHosts(loop) != ""
+	needsProxy := r.deliverNeedsProxyHosts(loop) != ""
 	retryShell := ""
-	if retry {
+	if needsProxy {
 		retryShell = deliverProxyRetryShell()
 	}
 	defaultBranchUnit := `DEFAULT_BRANCH=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
-	if retry {
+	if needsProxy {
 		defaultBranchUnit = `repo_get() {
   curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}"
 }
@@ -1472,7 +1466,7 @@ REPO_JSON=$(dpr_run repo_get) || { echo "deliver push: cannot determine the defa
 DEFAULT_BRANCH=$(printf '%s' "${REPO_JSON}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
 	}
 	pushUnit := "git -C \"${SRC}\" " + deliverSafeDir() + " -c core.hooksPath=/dev/null" + gitCredFlag + " push origin \"${PINNED}:refs/heads/${BRANCH}\""
-	if retry {
+	if needsProxy {
 		pushUnit = `push_ref() {
   git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` push origin "${PINNED}:refs/heads/${BRANCH}"
 }
@@ -1491,14 +1485,14 @@ if [ "${REMOTE_SHA}" != "${PINNED}" ]; then
 fi`
 	}
 	existingUnit := `EXISTING=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""`
-	if retry {
+	if needsProxy {
 		existingUnit = `pulls_lookup() {
   curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}"
 }
 EXISTING=$(dpr_run pulls_lookup) || EXISTING=""`
 	}
 	createdUnit := `  CREATED=$(curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
-	if retry {
+	if needsProxy {
 		createdUnit = `pulls_create() {
   curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls"
 }

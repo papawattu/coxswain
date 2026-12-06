@@ -88,7 +88,7 @@ This is the first kind run of #513, #515 and #521. kind-ref runs Calico.
 
 pi3 reported P1=1, P2=3, P3=3. I re-checked each one. Two of its P2s say "verified, no defect" in their own bodies, and I drop them. Its P1 is a wrong diagnostic message on a path that fails closed, so I file it as P3 (I278). Its P3-2 and P3-3 record checks that passed.
 
-- [ ] **I278: the probe says "still reachable" for every fence-wait timeout**
+- [x] **I278: the probe says "still reachable" for every fence-wait timeout** (d8b779a)
 
   **Where:** `internal/cni/pod_prober.go:346-353`.
 

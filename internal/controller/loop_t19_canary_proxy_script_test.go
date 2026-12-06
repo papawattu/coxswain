@@ -73,7 +73,7 @@ func TestCanaryCheckScriptProxy(t *testing.T) {
 		if log == "" {
 			t.Fatal("the stub recorded no go invocations — the canary never ran go test")
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(log, "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSuffix(log, "\n"), "\n") {
 			if !strings.HasPrefix(line, "GOPROXY=off") {
 				t.Errorf("the script did not export GOPROXY=off with no proxy env (ADR-0012):\n%s", line)
 			}
@@ -93,7 +93,7 @@ func TestCanaryCheckScriptProxy(t *testing.T) {
 		if log == "" {
 			t.Fatal("the stub recorded no go invocations — the canary never ran go test")
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(log, "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSuffix(log, "\n"), "\n") {
 			if strings.Contains(line, "GOPROXY=off") {
 				t.Errorf("the script must NOT export GOPROXY=off when the egress proxy is set (it would disable the fetch the proxy exists for):\n%s", line)
 			}

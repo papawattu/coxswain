@@ -541,7 +541,7 @@ usage_reading() {
   fi
   # The one-shot reader pod: the admitted usage-port peer (operator namespace
   # + control-plane=controller-manager). The app label is for cleanup only.
-  printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels:\n    control-plane: controller-manager\n    app: agent-matrix-usage-reader\nspec:\n  restartPolicy: Never\n  containers:\n  - name: reader\n    image: local/coxswain/usage-reader:%s\n    command: ["wget", "-qO-", "http://%s:9090/coxswain/usage"]\n' \
+  printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels:\n    control-plane: controller-manager\n    app: agent-matrix-usage-reader\nspec:\n  automountServiceAccountToken: false\n  restartPolicy: Never\n  containers:\n  - name: reader\n    image: local/coxswain/usage-reader:%s\n    command: ["wget", "-qO-", "http://%s:9090/coxswain/usage"]\n' \
     "$reader" "$TAG" "$ip" | $K -n $D apply -f - >/dev/null 2>&1 || {
     echo "usage $pod NOT PROVEN: could not create the reader pod $reader in $D ($K -n $D apply -f -) — the reading is not captured"
     rm -f "$out"; return 1

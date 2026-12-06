@@ -279,6 +279,7 @@ want "$T/usage.json" '"requests": 21' "the saved file is the reading"
 # the created pod is the admitted peer: operator namespace + the label, the
 # reader image, and the wget of the usage port.
 want "$KSTUB_APPLY_FILE" "control-plane: controller-manager" "the reader pod carries the admitted peer label"
+want "$KSTUB_APPLY_FILE" "automountServiceAccountToken: false" "the reader pod mounts no service account token"
 want "$KSTUB_APPLY_FILE" "local/coxswain/usage-reader:tag1" "the reader pod runs the busybox reader image"
 want "$KSTUB_APPLY_FILE" 'command: ["wget", "-qO-", "http://10.10.10.10:9090/coxswain/usage"]' "the reader pod wgets the usage port"
 # positive control: the exact kubectl calls.

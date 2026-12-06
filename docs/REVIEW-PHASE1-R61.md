@@ -105,7 +105,7 @@ pi3 reported P1=1, P2=3, P3=3. I re-checked each one. Two of its P2s say "verifi
 
   **Acceptance:** a probe spec for the EPERM case asserts the detail does not say "reachable", and it FAILS on today's code.
 
-- [ ] **I279: `SandboxFenceNotReady` is not refreshed while a Loop is Paused, Succeeded or Failed**
+- [x] **I279: `SandboxFenceNotReady` is not refreshed while a Loop is Paused, Succeeded or Failed** (eefde37)
 
   **Where:** `internal/controller/loop_s4_phase.go:1169`. That is its only call site, and it is reached only after the early returns at `:700-705`.
 

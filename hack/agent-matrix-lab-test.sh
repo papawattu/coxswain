@@ -12,6 +12,9 @@
 #   - the REAL lab script's image-load block (kind_load_images) with docker and
 #     kind stubbed: the harness must not use `docker save --platform` (devbox's
 #     docker 20.10.24 rejects it — T-1 b61200e8db, qa 1669d2bc5e);
+#   - the REAL lab script's run-worktree block (wt_run_start/wt_run_end) with
+#     git stubbed: the run executes from its own worktree and never detaches
+#     the shared checkout (I282, R43 D91(a); T-16);
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="$ROOT/hack/testdata/agent-matrix"
@@ -386,6 +389,70 @@ want "$DSTUB_LOG" "local/coxswain/usage-reader:tag1" "the reader image is saved"
 wantnot "$DSTUB_LOG" "--platform" "devbox's docker 20.10.24 has no --platform for save"
 want "$DSTUB_LOG" "agent-matrix-usage-reader." "the reader's tar is kind-loaded"
 want "$DSTUB_LOG" "--name kind-test" "the lab cluster is targeted"
+
+# I282/T-16: the REAL wt_run_start/wt_run_end with a stubbed git (R43 D91(a):
+# the shared checkout must stay on main). The stub logs every call (positive
+# control) and emulates worktree add/remove; any `checkout` call is a stub
+# failure — the old mechanism (git checkout --detach in the shared tree) is
+# red here by construction.
+GS="$T/gitstub"; mkdir -p "$GS"
+cat > "$GS/git" <<'EOS'
+#!/usr/bin/env bash
+echo "git $*" >> "${GLOG:-/dev/null}"
+case "$*" in
+  *"checkout"*) echo "git stub: a checkout call is the I282 violation: $*" >&2; exit 1 ;;
+  *"rev-parse HEAD"*) echo 0123456789abcdef0123456789abcdef01234567; exit 0 ;;
+  *"cat-file -e"*) exit 0 ;;
+  *"worktree prune"*) exit 0 ;;
+  *"worktree add --detach"*|*"worktree remove --force"*)
+    dir=
+    args=("$@")
+    for ((i=0; i<${#args[@]}; i++)); do
+      case "${args[$i]}" in --detach|--force) dir="${args[$((i+1))]}" ;; esac
+    done
+    if [ "${1:-}" = "-C" ] && [ "${3:-}" = "worktree" ] && [ "${4:-}" = "add" ] && [ -n "${GFAIL_ADD:-}" ]; then
+      echo "git stub: worktree add fails (planted)" >&2; exit 1
+    fi
+    if [ "${4:-}" = "remove" ]; then rm -rf "$dir"; else mkdir -p "$dir" && echo marker > "$dir/.wt"; fi
+    exit 0 ;;
+  *"log --oneline -1"*) echo 9999999 stub-head-line; exit 0 ;;
+esac
+exit 0
+EOS
+chmod +x "$GS/git"
+GLOG="$T/git.log"; export GLOG
+: > "$GLOG"
+GSHARED="$T/shared"; mkdir -p "$GSHARED"
+echo shared-marker > "$GSHARED/AGENTS.md"
+PATH="$GS:$PATH"
+# shellcheck disable=SC2034 # CHECKOUT is read by the sourced wt_run_start/wt_run_end
+CHECKOUT="$GSHARED"; SHA=abcdefabcdefabcdefabcdefabcdefabcdefabcd
+WT=
+wt_run_start || fail "wt_run_start (the real block) must succeed with the stub"
+want "$GLOG" "worktree add --detach" "the run's worktree is created (positive control)"
+want "$GLOG" "$SHA" "the worktree is of the run SHA"
+[ -d "$WT" ] || fail "the worktree dir exists and WT names it"
+wantnot "$GLOG" "checkout" "the shared checkout is never detached (R43 D91(a))"
+[ "$(pwd)" = "$WT" ] || fail "the run cwd is the worktree"
+[ -f "$GSHARED/AGENTS.md" ] || fail "the shared checkout's files are untouched"
+wt_run_end
+[ ! -d "$WT" ] || fail "wt_run_end removes the run worktree"
+want "$GLOG" "worktree remove --force" "the worktree is removed on exit (positive control)"
+wantnot "$GLOG" "checkout" "removal never detaches either"
+[ "$(pwd)" = "$GSHARED" ] || fail "the cwd is back in the shared checkout"
+# a failed worktree add: no worktree, no WT (cleanup is a no-op), the shared
+# checkout is still untouched.
+: > "$GLOG"; export GFAIL_ADD=1
+WT=
+if wt_run_start; then fail "a planted worktree-add failure must fail wt_run_start"; fi
+[ -z "$WT" ] || fail "a failed add leaves WT empty"
+wt_run_end
+unset GFAIL_ADD
+wantnot "$GLOG" "checkout" "the failure path never detaches either"
+[ -f "$GSHARED/AGENTS.md" ] || fail "the failure path leaves the shared checkout untouched"
+# wt_run_start/end cd the caller (the run's cwd is the worktree); the later
+# sections assume the repo root, so go back.
+cd "$ROOT" || fail "back in the repo root for the later sections"
 
 # X on R6's real runner log.
 x_verdict mx-runner "$TD/r6x-runner.agent.log" > "$T/o"

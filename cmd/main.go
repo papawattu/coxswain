@@ -30,6 +30,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -263,6 +264,18 @@ func main() {
 		"The image the verify Job's check-* acceptance-check containers run when a Loop does not set spec.verify.image. "+
 			"Must carry a POSIX shell. Default: "+pinnedVerifyImage+" (the acceptance checks may be Go commands, "+
 			"and the trusted git image has no Go toolchain; F65 pins it by digest because it runs agent-authored code).")
+	// T-20: the SizeLimit of each verify check's check-tmp emptyDir. The
+	// check's toolchain scratch (GOCACHE, GOPATH, TMPDIR) lives in that /tmp,
+	// so a cold build of a heavy toolchain can exceed the 1Gi default and the
+	// kubelet evicts the verify pod; the operator can raise the scratch for
+	// such toolchains. An eviction is reported as VerifyInfraFailed (bounded
+	// retry), not as a failed check that blames the agent.
+	var checkScratchLimit string
+	flag.StringVar(&checkScratchLimit, "check-scratch-limit", "1Gi",
+		"The SizeLimit of each verify check's check-tmp emptyDir (the check's /tmp scratch: GOCACHE, GOPATH, TMPDIR). "+
+			"A cold build of a heavy toolchain (e.g. this repo's Go dependency set) exceeds 1Gi and the kubelet evicts the "+
+			"verify pod; raise this for such toolchains (e.g. --check-scratch-limit 4Gi). An eviction is reported as "+
+			"VerifyInfraFailed (bounded retry), not as a failed check that sends the agent back to implement. Default: 1Gi.")
 	// D41c (ADR-0008): the image the per-tool tool proxy pods run. The
 	// reconciler default is a Go dev stand-in; an e2e or operator that wants
 	// the real cmd/tool-proxy binary (the rule engine, credential injection,
@@ -535,6 +548,18 @@ func main() {
 	// function (newLoopReconciler, loop_reconciler.go) so main's wiring of the
 	// parsed flags into the reconciler is covered by a cmd test — a missed
 	// SecretOptInRequired wiring fails the test, not a production install.
+	// T-20: the check scratch limit is a quantity; a malformed value is a
+	// startup error (fail closed, not a silent 1Gi fallback).
+	checkScratchQty, err = resource.ParseQuantity(checkScratchLimit)
+	if err != nil {
+		setupLog.Error(err, "Invalid --check-scratch-limit")
+		os.Exit(1)
+	}
+	if checkScratchQty.Sign() <= 0 {
+		setupLog.Error(fmt.Errorf("--check-scratch-limit %q must be a positive quantity", checkScratchLimit), "Invalid --check-scratch-limit")
+		os.Exit(1)
+	}
+
 	config := newLoopReconcilerOptions{
 		SecretOptInRequired:    *optIn,
 		AllowUnenforced:        allowUnenforced,
@@ -549,6 +574,7 @@ func main() {
 		AgentHarnesses:         agentHarnesses.images,
 		AgentHarnessLimits:     agentHarnesses.limits,
 		VerifyImage:            verifyImage,
+		CheckScratchLimit:      checkScratchQty,
 		ToolProxyImage:         toolProxyImage,
 		EgressProxyImage:       egressProxyImage,
 		ProxyImage:             proxyImage,

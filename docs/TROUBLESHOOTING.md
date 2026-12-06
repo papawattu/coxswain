@@ -1045,15 +1045,20 @@ also works (`go test -p 1`, a smaller build target).
 
 Two related facts:
 
-- The per-check `/tmp` scratch is capped at `1Gi` (`SizeLimit`) and that is
-  NOT part of `spec.verify.resources`. A check that writes more than `1Gi`
-  into `/tmp` — a cold `go build` cache is the usual culprit — hits the disk
-  bound, not the memory limit: the kubelet evicts the pod, the Job goes
-  `Failed`, and it lands in `VerifyInfraFailed`. The operator's message for
-  that case is the generic "the verify Job failed before the acceptance checks
-  ran" (the pod is gone, so there is no container status to quote); the
-  eviction reason itself is on the pod/Event in the namespace, not in the
-  Loop's condition.
+- The per-check `/tmp` scratch is capped at `1Gi` by default (the `SizeLimit`
+  of the check's `check-tmp-<i>` emptyDir, set by the operator flag
+  `--check-scratch-limit`, T-20) and that is NOT part of
+  `spec.verify.resources`. A check that writes more than the bound into
+  `/tmp` — a cold `go build` cache is the usual culprit — hits the disk bound,
+  not the memory limit: the kubelet evicts the verify pod (`Status.Reason:
+  Evicted`), the check container shows a bare exit `137` with NO termination
+  reason, and the operator reports it as `VerifyInfraFailed` (bounded retry),
+  not as a failed check that burns an iteration blaming the agent. The
+  operator's message names the eviction and the kubelet's own message
+  (e.g. `Usage of EmptyDir volume "check-tmp-0" exceeds the limit "1Gi"`).
+  **What to do:** raise the operator flag
+  (`--check-scratch-limit 4Gi`), or shrink the check's footprint (warm the
+  build cache, a smaller build target).
 - Exit `137` with any other reason (a check that `kill -9`s itself) is still a
   failing check: the Loop iterates and the iteration is burned, exactly as
   before F58.

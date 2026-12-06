@@ -57,6 +57,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -482,21 +483,28 @@ func verifyCheckEnv() []corev1.EnvVar {
 	)
 }
 
-// verifyCheckTmpSizeLimit is the SizeLimit of each per-check /tmp emptyDir
-// (F58). The scratch is where a check's toolchain writes (GOCACHE, GOPATH,
+// checkTmpSizeLimit is the SizeLimit of each per-check /tmp emptyDir (F58,
+// T-20). The scratch is where a check's toolchain writes (GOCACHE, GOPATH,
 // TMPDIR — verifyCheckEnv), so an unbounded runaway build fills the node's
 // ephemeral storage and evicts everything on it, including other Loops'
-// PVC-backed workspaces. 1Gi sits in the neighbourhood of the check memory
-// limit (2Gi) and is enough for a cold Go build of the shipped samples.
+// PVC-backed workspaces. The default 1Gi sits in the neighbourhood of the
+// check memory limit (2Gi) and is enough for a cold Go build of the shipped
+// samples; the operator flag --check-scratch-limit raises it for heavier
+// toolchains (a cold Go build of this repo's dependency set exceeds 1Gi).
 //
-// It is a CONSTANT, not part of spec.verify.resources: the emptyDir bound is
-// what actually caps the disk (an ephemeral-storage LIMIT only makes the
-// kubelet evict sooner), so raising it is a follow-up spec field rather than a
-// value in a ResourceRequirements (whose keys are cpu/memory/storage names). A
-// check whose legitimate build needs more than 1Gi fails as an ephemeral
-// storage eviction → Job Failed → VerifyInfraFailed (bounded retry), not as a
-// blamed failing check.
-const verifyCheckTmpSizeLimit = "1Gi"
+// It is NOT part of spec.verify.resources: the emptyDir bound is what actually
+// caps the disk (an ephemeral-storage LIMIT only makes the kubelet evict
+// sooner), so raising it is an operator-level knob rather than a value in a
+// ResourceRequirements (whose keys are cpu/memory/storage names). A check
+// whose legitimate build needs more than the bound fails as an ephemeral
+// storage eviction (pod Status.Reason Evicted) → VerifyInfraFailed (bounded
+// retry), not as a blamed failing check (T-20).
+func (r *LoopReconciler) checkTmpSizeLimit() string {
+	if !r.CheckScratchLimit.IsZero() {
+		return r.CheckScratchLimit.String()
+	}
+	return "1Gi"
+}
 
 // verifyTrustedResources returns the resources of the verify Job's TRUSTED
 // containers (clone-base, import-agent, tamper, artifact — F58). They run the
@@ -544,19 +552,26 @@ func verifyNoopResources() corev1.ResourceRequirements {
 // get more room than the trusted inits (a `go build` / `go test` with a cold
 // cache) but stay Burstable and bounded (250m/256Mi requests, 2 CPU / 2Gi
 // limits). The ephemeral-storage pair tracks the per-check scratch
-// (verifyCheckTmpSizeLimit, 1Gi): the request makes the scheduler account for
-// it and the limit makes the kubelet evict THIS pod, not the node's neighbours.
-func verifyCheckDefaultResources() corev1.ResourceRequirements {
+// (checkTmpSizeLimit, --check-scratch-limit, default 1Gi): the request makes
+// the scheduler account for it and the limit makes the kubelet evict THIS pod,
+// not the node's neighbours.
+func (r *LoopReconciler) verifyCheckDefaultResources() corev1.ResourceRequirements {
+	scratch := r.CheckScratchLimit
+	if scratch.IsZero() {
+		scratch = *resource.NewQuantity("1Gi", resource.BinarySI)
+	}
+	double := *scratch.DeepCopy()
+	double.Mul(2)
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:              *newLimit("250m"),
 			corev1.ResourceMemory:           *newLimit("256Mi"),
-			corev1.ResourceEphemeralStorage: *newLimit("1Gi"),
+			corev1.ResourceEphemeralStorage: scratch,
 		},
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU:              *newLimit("2"),
 			corev1.ResourceMemory:           *newLimit("2Gi"),
-			corev1.ResourceEphemeralStorage: *newLimit("2Gi"),
+			corev1.ResourceEphemeralStorage: *double,
 		},
 	}
 }
@@ -580,8 +595,8 @@ func verifyCheckDefaultResources() corev1.ResourceRequirements {
 // limits.memory: 128Mi would pair with the default 256Mi request, and
 // limits.ephemeral-storage: 512Mi with the default 1Gi request. The clamp only
 // ever lowers (never raises a request, never moves a limit).
-func verifyCheckResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirements {
-	res := verifyCheckDefaultResources()
+func (r *LoopReconciler) verifyCheckResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirements {
+	res := r.verifyCheckDefaultResources()
 	if want := loop.Spec.Verify.Resources; want != nil {
 		maps.Copy(res.Requests, want.Requests)
 		maps.Copy(res.Limits, want.Limits)
@@ -1418,7 +1433,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 			// containers' teed termination logs (P2e). It lives on the
 			// canary's own /tmp scratch (check-tmp-canary, agentTmpMount).
 			TerminationMessagePath: verifyTerminationLogPath,
-			Resources:              verifyCheckResources(loop),
+			Resources:              r.verifyCheckResources(loop),
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: verifyVol, MountPath: verifyScratchPath, ReadOnly: true},
 				{Name: verifyCanaryTmpVolName, MountPath: agentTmpMount},
@@ -1427,7 +1442,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 		canaryTmpVol = corev1.Volume{
 			Name: verifyCanaryTmpVolName,
 			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
-				SizeLimit: newLimit(verifyCheckTmpSizeLimit),
+				SizeLimit: newLimit(r.checkTmpSizeLimit()),
 			}},
 		}
 	}
@@ -1458,7 +1473,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 			// code, so they carry requests AND limits (the pod would be
 			// BestEffort without them) with the Loop's overrides merged over
 			// the operator defaults (verifyCheckResources).
-			Resources: verifyCheckResources(loop),
+			Resources: r.verifyCheckResources(loop),
 			// P2e: the check carries a terminationMessagePath so the operator
 			// can read the failing check's raw output from the
 			// terminationMessage (NO pod-log read — the stall detector's
@@ -1538,12 +1553,12 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 		{Name: verifyVol, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		// D79(b): the tamper init's own writable /tmp scratch (its
 		// termination-message file lands there; its checkout is read-only).
-		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyCheckTmpSizeLimit)}}},
+		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(r.checkTmpSizeLimit())}}},
 		{Name: verifyAgentVol, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: workspacePVCName(loop.Name), ReadOnly: true,
 		}}},
 		// S1: the scan's bounded volumes (the copied sources; scan's /tmp).
-		{Name: verifyScanVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyCheckTmpSizeLimit)}}},
+		{Name: verifyScanVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(r.checkTmpSizeLimit())}}},
 		{Name: verifyScanTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit("16Mi")}}},
 	}
 	// F60 (D17.1): the canary's own writable /tmp scratch (post-F53 /verify
@@ -1562,9 +1577,9 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 				// (GOCACHE/GOPATH/TMPDIR) of agent-authored check code, so an
 				// unbounded build would fill the node's ephemeral storage and
 				// evict every other pod on it. A check that legitimately needs
-				// more than verifyCheckTmpSizeLimit is a follow-up (a spec
-				// field), not a spec.verify.resources value.
-				SizeLimit: newLimit(verifyCheckTmpSizeLimit),
+				// than checkTmpSizeLimit (--check-scratch-limit, default 1Gi)
+				// is an operator change, not a spec.verify.resources value.
+				SizeLimit: newLimit(r.checkTmpSizeLimit()),
 			}},
 		})
 	}
@@ -2624,6 +2639,16 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 			}
 			return fmt.Sprintf("verify init %s was OOM-killed at its %s memory limit (exit %d) — the verify infrastructure failed, not the agent's work", failedCheck, limit, checkExitCode)
 		}
+	}
+	// T-20: an Evicted check pod (the kubelet evicting it for its check-tmp
+	// emptyDir SizeLimit overrun) leaves the check's container with NO
+	// terminated reason — the evidence is on the POD, not the container — so
+	// the two container-reason arms above fall through. Name the eviction and
+	// the operator knob that raises the scratch, so TROUBLESHOOTING has a
+	// target.
+	if strings.HasPrefix(failedCheck, "check-") &&
+		pod != nil && pod.Status.Phase == corev1.PodFailed && pod.Status.Reason == "Evicted" {
+		return fmt.Sprintf("acceptance check %s's pod was evicted (exit %d, %s) — its scratch (check-tmp emptyDir) exceeded its SizeLimit; raise --check-scratch-limit if the check legitimately needs more; the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode, pod.Status.Message)
 	}
 	// F83d: keep the kubelet's own reason in the message. F83c maps OOMKilled (and
 	// an Evicted pod) to VerifyInfraFailed, and without the reason the operator

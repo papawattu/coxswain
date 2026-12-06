@@ -294,6 +294,17 @@ kubectl cox logs <loop> --component deliver  # the deliver Job log
   it). Refused: `--allow-unenforced-network` (always), any `--*-image` flag (the
   images are pinned by IMG's tag), and any flag already in the rendered args.
   On Helm use `manager.args`.
+- `--check-scratch-limit` (optional; default `1Gi`): the `SizeLimit` of each
+  verify check's `check-tmp-<i>` `/tmp` emptyDir — the check's toolchain scratch
+  (`GOCACHE`, `GOPATH`, `TMPDIR`), and of the tamper/scan scratch emptyDirs and the
+  check containers' `ephemeral-storage` request/limit (limit = 2× the value,
+  as today). A cold `go build` of a heavy dependency set exceeds the `1Gi` default
+  and the kubelet evicts the verify pod; raise it for such toolchains
+  (e.g. `--check-scratch-limit 4Gi`). It is operator-level, NOT a
+  `spec.verify.resources` field: the emptyDir bound is what actually caps the
+  disk. A check evicted for the scratch bound is reported as
+  `VerifyInfraFailed` (bounded retry), not as a failed check that sends the agent
+  back to implement (T-20).
 
 ### RWX storage for the memory PVC (`hack/rwx-storage.sh`)
 

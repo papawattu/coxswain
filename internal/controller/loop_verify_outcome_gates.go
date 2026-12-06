@@ -269,6 +269,19 @@ func checkGateDecision(pod *corev1.Pod, checkCount int) *verifyDecision {
 			return &verifyDecision{outcome: verifyNoDecision, requeue: true}
 		}
 		code, oom := check.code, check.oom
+		// T-20: a check whose pod the KUBELET evicted for its check-tmp emptyDir
+		// SizeLimit overrun is an INFRA failure, never an iterate. The kubelet
+		// kills the check (exit 137, SIGKILL) with NO container termination
+		// reason — the evidence lives on the POD (Status.Phase Failed +
+		// Status.Reason Evicted, not on any container — key on that) — so
+		// without this branch the bare 137 fell into code!=0 and the Loop
+		// burned an iteration blaming the agent for a resource limit (T-18's
+		// [0, 0, 137] iterate). It sits before the OOM arm, which keys on the
+		// CONTAINER's reason and is untouched (an OOMKilled check is infra too,
+		// by its own arm).
+		if pod.Status.Phase == corev1.PodFailed && pod.Status.Reason == "Evicted" {
+			return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: name, exitCode: code}
+		}
 		// F58: an OOM-killed check is the kubelet killing the container at
 		// its memory limit, not the agent's work failing — the same
 		// fail-closed-but-not-blamed rule F83c applies to the tamper init.

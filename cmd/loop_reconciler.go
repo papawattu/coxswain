@@ -17,6 +17,7 @@ import (
 	"github.com/papawattu/coxswain/internal/controller"
 	"github.com/papawattu/coxswain/internal/engine"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,6 +69,10 @@ type newLoopReconcilerOptions struct {
 	AgentHarnessLimits map[string]corev1.ResourceList
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
+	// CheckScratchLimit is the SizeLimit of each verify check's check-tmp
+	// emptyDir (--check-scratch-limit, T-20; zero-valued = the operator
+	// default 1Gi).
+	CheckScratchLimit resource.Quantity
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
 	// empty = the reconciler's dev stand-in).
 	ToolProxyImage string
@@ -125,6 +130,7 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		AgentHarnesses:      o.AgentHarnesses,
 		AgentHarnessLimits:  o.AgentHarnessLimits,
 		VerifyImage:         o.VerifyImage,
+		CheckScratchLimit:   o.CheckScratchLimit,
 		ToolProxyImage:      o.ToolProxyImage,
 		EgressProxyImage:    o.EgressProxyImage,
 		// P2b (ADR-0009): the metering model proxy image (default empty ->

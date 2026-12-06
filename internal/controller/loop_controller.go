@@ -579,6 +579,17 @@ type LoopReconciler struct {
 	// different default. spec.verify.image always wins over this flag.
 	VerifyImage string
 
+	// CheckScratchLimit is the SizeLimit of each verify check's check-tmp
+	// emptyDir (--check-scratch-limit, T-20). The check's toolchain scratch
+	// (GOCACHE, GOPATH, TMPDIR) lives in that /tmp, so a cold build of a heavy
+	// toolchain (this repo's k8s.io/* + controller-runtime set exceeds 1Gi)
+	// evicts the verify pod and, without this knob, burned an iteration
+	// blaming the agent. Zero-valued = the operator default (1Gi); a
+	// non-zero quantity raises it for heavier toolchains. It is operator-level
+	// (not spec.verify.resources) because the emptyDir bound is what actually
+	// caps the disk.
+	CheckScratchLimit resource.Quantity
+
 	// PodCIDR / ServiceCIDR are the cluster's pod and service CIDRs (I42e +
 	// I42c NetworkPolicy carve-outs). Read from the operator's environment
 	// (POD_CIDR / SERVICE_CIDR) at startup unless overridden here (tests).

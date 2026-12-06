@@ -2,7 +2,9 @@
 
 **Status:** proposed (product-owner, 2026-12-05; erratum 2026-12-05: AC4/AC5 identity corrected —
 `requests` is the total of forwarded requests, `unmeteredRequests` a subset; Scope 2 run
-cluster changed to devbox local kind `coxswain`, human-approved)
+cluster changed to devbox local kind `coxswain`, human-approved; erratum 2026-12-06: AC2
+relaxed to a terminal phase with at least 1 metered request — reaching `Succeeded` is
+I289's acceptance (owner PR #566, SA2b), not I286's)
 **Origin:** R63 I286 (`docs/REVIEW-PHASE1-R63.md:105-116`).
 **The claim it backs:** `CONTEXT.md:129` ("the model proxy itself audits every
 model request") and ADR-0007 Q4's trusted-source list, as amended by #565
@@ -101,9 +103,22 @@ gap.
    `/coxswain/usage` reading to named files under `.samples/<run-id>/` before
    cleanup. The PR names the file paths and shows they exist and are
    non-empty.
-2. One kind Loop reaches terminal `Succeeded`. The PR pastes the final phase
-   and the conditions it relies on (meaningful fields, not just that the YAML
-   parses — R25 I84).
+2. One kind Loop on `main` reaches a **terminal phase** (Succeeded or
+   Failed — which terminal phase the standard-agent Loop lands in is the
+   agent's property, not I286's), with **at least 1 metered model request**:
+   the saved proxy log (AC1) contains at least one `source:"model-proxy"`
+   line with `usagePresent:true`, and the saved `/coxswain/usage` reading
+   (AC1) is non-empty. The PR pastes the final phase and the conditions it
+   relies on (meaningful fields, not just that the YAML parses — R25 I84).
+   **Erratum 2026-12-06 (T-2 attempt 1; product-owner mail 1671c34684, orchestrator ca1a839d5d):** the original AC2 required
+   `Succeeded`, which is unprovable on `main` — `agents/Dockerfile:91` packs
+   the `hello` test fixture (a calculator with no file tools) as the
+   production standard-agent image, so a gocli Loop ends `Failed`/`Stalled`
+   (R64 I289, being fixed by the owner's in-flight PR #566, slice SA2b —
+   agreed not to touch). The property "a standard-agent Loop reaches
+   `Succeeded`" is I289's own acceptance and belongs to #566's evidence, not
+   I286's. The count (AC4/AC5) is phase-independent: it needs a usage
+   reading, not a successful Loop.
 3. Every `source:"model-proxy"` line in the saved proxy log carries the full
    record: `time`, `loop` (equal to the Loop's name), `namespace`, `source`,
    `action:"usage"`, `model`, `promptTokens`, `completionTokens`, `path`,

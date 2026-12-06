@@ -1228,8 +1228,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	// D61 (I42): for an EXTERNAL repo host (repoPeer nil — e.g. github.com),
 	// the clone-base fetch traverses the egress proxy. The verify NetworkPolicy
 	// allows egress to the egress-proxy pod (ensureVerifyNetworkPolicy) and the
-	// proxy's SNI allowlist carries the repo host (deliverEgressProxyHosts in
-	// ensureEgressProxy). The proxy env vars route git's fetch through the
+	// proxy's SNI allowlist carries the repo host (verifyProxyHost +
+	// deliverAllowlistHosts in egressProxyAllows). The proxy env vars route git's fetch through the
 	// egress proxy Service; NO_PROXY keeps in-cluster egress (the workspace
 	// PVC, the model proxy) direct. Mirrors the deliver Job's clone-base (I42d)
 	// and the workspace clone container's S6 proxy env. An in-cluster repo
@@ -1697,10 +1697,11 @@ echo "clone-base ok"
 // FQDN such as github.com, or an unmapped bare name). An in-cluster repo
 // (repoPeer non-nil) uses the direct repo-peer rule and never the proxy. The
 // verify Job always fetches baseCommit from origin (the pin is set), so the
-// proxy is needed for any external repo. The egress proxy's SNI allowlist is
-// already wired by deliverEgressProxyHosts (the verify repo is the same repo
-// delivery pushes, so the host is on the allowlist whenever verify needs the
-// proxy — see ensureEgressProxy).
+// proxy is needed for any external repo. The egress proxy's SNI allowlist
+// carries the verify repo host and the deliver hosts (repo + provider API)
+// for a PullRequest delivery: the host is on the allowlist whenever verify
+// needs the proxy (D61) and whenever deliver runs — and is stable across the
+// verify -> Succeeded flip (ADR-0014, part 1); see egressProxyAllows.
 func (r *LoopReconciler) verifyNeedsProxy(loop *coxv1alpha1.Loop) bool {
 	return loop.Spec.Workspace.Repo != "" &&
 		repoPeer(loop.Spec.Workspace.Repo, r.serviceNamespaceFromHost) == nil
@@ -1720,8 +1721,8 @@ func (r *LoopReconciler) verifyNeedsProxy(loop *coxv1alpha1.Loop) bool {
 // namespaces, not DNS names). As the deliver Job does (I42), the clone-base
 // fetch traverses the Loop's egress proxy: the egress adds a rule to the
 // egress-proxy POD (egressProxyLabels) on egressProxyPort, and the proxy's
-// SNI allowlist carries the repo host (deliverEgressProxyHosts, wired in
-// ensureEgressProxy). No IPBlock: an operator-resolved IP is unsafe (an
+// SNI allowlist carries the repo host (verifyProxyHost +
+// deliverAllowlistHosts, wired in egressProxyAllows). No IPBlock: an operator-resolved IP is unsafe (an
 // IPv6 "/32" is a 2^96 hole), flaky (github.com rotates IPs — the operator's
 // resolution need not match the pod's seconds later), and outside the
 // egress proxy's SNI allowlist + logging.

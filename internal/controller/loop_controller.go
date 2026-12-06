@@ -4532,13 +4532,17 @@ func (r *LoopReconciler) egressProxyAllows(ctx context.Context, loop *coxv1alpha
 		networkAllows = append(networkAllows, host)
 		hasAllows = true
 	}
-	// S6: the deliver Job's git push + provider API traverse the proxy for an
-	// external repo host (github.com, ...). The SNI allowlist must carry the
-	// repo host AND api.github.com for a GitHub delivery (deliverEgressProxy
-	// Hosts); an in-cluster repo adds no host (the direct repo-peer rule). A
-	// deliver host implies the proxy is needed even when the AgentPolicy
-	// declares no network allows (hasAllows).
-	for _, host := range r.deliverEgressProxyHosts(loop) {
+	// S6 (deliver hosts): the deliver Job's git push + provider API traverse the
+	// proxy for an external repo host (github.com, ...). The SNI allowlist must
+	// carry the repo host AND api.github.com for a GitHub delivery
+	// (deliverAllowlistHosts); an in-cluster repo adds no host (the direct
+	// repo-peer rule). A deliver host implies the proxy is needed even when the
+	// AgentPolicy declares no network allows (hasAllows). ADR-0014 part 1:
+	// these hosts are PHASE-INDEPENDENT (delivered-by-configuration, not
+	// deliveryExpected) so the allowlist — and the proxy pod's spec-hash — is
+	// stable across the Verifying -> Succeeded flip (no pod recreation churn
+	// under the deliver Job; the T-21 finding).
+	for _, host := range r.deliverAllowlistHosts(loop) {
 		if host != "" {
 			networkAllows = append(networkAllows, host)
 			hasAllows = true
@@ -4546,7 +4550,7 @@ func (r *LoopReconciler) egressProxyAllows(ctx context.Context, loop *coxv1alpha
 	}
 	// Dedupe the allowlist (order-preserving): the verify + deliver + workspace
 	// init hosts can overlap for the same repo (verifyProxyHost and
-	// deliverEgressProxyHosts both carry github.com:443 for a github.com
+	// deliverAllowlistHosts both carry github.com:443 for a github.com
 	// PullRequest delivery). A duplicate host would change the proxy pod's
 	// EGRESS_POLICY_JSON env and spec-hash, churning the pod (spec drift ->
 	// delete + recreate) and breaking the S6 "allowlist is exactly {...}" spec

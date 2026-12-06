@@ -94,6 +94,29 @@ func s6Reconcile(r *LoopReconciler, ns, name string) *coxv1alpha1.Loop {
 	return loop
 }
 
+// s6EgressProxyAllows returns the egress proxy pod's EGRESS_POLICY_JSON
+// allowlist (the host:port allow form), FAILing when the pod, the container
+// env, or the JSON is absent. (T-21 / ADR-0014 part 1: the phase-invariance
+// specs read the LIVE pod's allowlist, not the computed value.)
+func s6EgressProxyAllows(ns, name string) []string {
+	ctx := context.Background()
+	pod := &corev1.Pod{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, pod)).To(Succeed(),
+		"the egress proxy pod %s/%s must exist", ns, egressProxyPodName(name))
+	var policyJSONEnv string
+	for _, c := range pod.Spec.Containers {
+		for _, e := range c.Env {
+			if e.Name == "EGRESS_POLICY_JSON" {
+				policyJSONEnv = e.Value
+			}
+		}
+	}
+	var allows []string
+	Expect(json.Unmarshal([]byte(policyJSONEnv), &allows)).To(Succeed(),
+		"the egress proxy pod must carry a parseable EGRESS_POLICY_JSON")
+	return allows
+}
+
 // s6Succeeded drives a fresh Loop with delivery mode PullRequest from
 // Planning to Succeeded (the S5a claim path + the verify Job's passing
 // evidence), with the loop name's delivery branch derived from the
@@ -1055,12 +1078,13 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 
 		name := "netpol1"
 		r := s6Succeeded(name, ns, githubRepoURL)
-		// D61: the egress proxy's SNI allowlist gains api.github.com:443 once the
-		// Loop reaches Succeeded (deliveryExpected -> deliverEgressProxyHosts),
-		// which churns the proxy pod's spec-hash (delete + recreate). Reconcile
-		// until the pod is stable (no spec drift) and owned by the Loop, so the
-		// allowlist assertion below reads the FINAL pod (not a transient absent
-		// state between the delete and recreate).
+		// ADR-0014 part 1: the egress proxy's SNI allowlist carries the deliver
+		// hosts (github.com + api.github.com) FROM CREATION (phase-invariant),
+		// so the Verifying -> Succeeded flip no longer churning the proxy pod's
+		// spec-hash (the pre-ADR-0014 churn raced the deliver Job — T-21).
+		// Reconcile until the pod is stable (no spec drift) and owned by the
+		// Loop, so the allowlist assertion below reads the FINAL pod (not a
+		// transient absent state between the delete and recreate).
 		s6ReadyEgressProxy(r, ns, name)
 
 		By("allowlisting exactly {github.com, api.github.com} on the egress proxy")
@@ -1100,6 +1124,118 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 			}
 		}
 		Expect(foundProxy).To(BeTrue(), "the deliver netpol must egress to the egress proxy on 3128")
+	})
+
+	// T-21 / ADR-0014 part 1: the deliver allowlist hosts are PHASE-INDEPENDENT.
+	// A Loop still in Implementing (the first clone done — baseCommit pinned)
+	// with a CONFIGURED PullRequest delivery on an external (github.com) repo
+	// already carries the deliver hosts on the egress proxy allowlist. Pre
+	// ADR-0014 the hosts joined only when delivery was phase-active
+	// (deliveryExpected -> Succeeded), so the Verifying -> Succeeded flip
+	// changed EGRESS_POLICY_JSON, churned the proxy pod (spec drift -> delete
+	// + recreate) under the running deliver Job, and raced its git push (T-21).
+	It("carries the deliver allowlist hosts during Implement (ADR-0014 part 1: phase-invariant)", func() {
+		ns := freshNS("s6-t21-impl")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t21impl"
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		Expect(k8sClient.Create(ctx, s6Loop(name, ns, githubRepoURL))).To(Succeed())
+		// envtest has no Job controller to pin status.baseCommit via the clone
+		// Job read-back: pin it + set the phase directly (the s6ForceSucceededFromHold idiom).
+		loop := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+		loop.Status.BaseCommit = s5aBaseCommit
+		loop.Status.Phase = coxv1alpha1.LoopPhaseImplementing
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		s6Reconcile(r, ns, name)
+
+		Expect(s6EgressProxyAllows(ns, name)).To(ConsistOf("github.com:443", "api.github.com:443"),
+			"the deliver hosts must be allowlisted during Implement (phase-invariant), not only at Succeeded")
+	})
+
+	// T-21 / ADR-0014 part 1: the transitions around delivery must NOT churn
+	// the egress proxy pod. The allowlist is a function of (spec.delivery,
+	// spec.workspace.repo, policyRefs) only, so NONE of the delivery
+	// transitions change what the proxy pod spec carries: same UID,
+	// same EGRESS_POLICY_JSON across all three states. The real-machine
+	// transitions (applyVerifySucceeded / settleDeliveryHold):
+	//
+	//  A: fresh Loop (Pending — no pin, no hold)
+	//  B: verify passed -> P5f hold (Verifying, VerifiedCommit pinned,
+	//     Delivering condition) — the transition where the deliver Job is
+	//     created and started
+	//  C: delivery terminal -> settleDeliveryHold -> Succeeded
+	//
+	// Pre ADR-0014 the deliver hosts joined the allowlist only when
+	// delivery was phase-active (deliveryExpected), i.e. at B — changing
+	// EGRESS_POLICY_JSON exactly when the deliver Job started, churning the
+	// pod (spec drift -> delete + recreate) and racing the clone-base fetch
+	// (the T-21 finding). Mutation: the pre-ADR-0014 phase-dependent hosts
+	// change the allowlist at B -> spec-hash drift -> new UID -> fails.
+	It("does not delete the egress proxy pod across the delivery transitions (ADR-0014 part 1)", func() {
+		ns := freshNS("s6-t21-stable")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t21stable"
+		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
+		Expect(k8sClient.Create(ctx, s6Loop(name, ns, githubRepoURL))).To(Succeed())
+		// envtest has no Job controller to pin status.baseCommit via the clone
+		// Job read-back: pin it (the first clone is done).
+		loop := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+		loop.Status.BaseCommit = s5aBaseCommit
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+
+		// State A: fresh (Pending).
+		for range 2 {
+			s6Reconcile(r, ns, name)
+		}
+		pod1 := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, pod1)).To(Succeed(),
+			"an external-repo delivery Loop must have the egress proxy from creation")
+		uid1 := pod1.UID
+		Expect(s6EgressProxyAllows(ns, name)).To(ConsistOf("github.com:443", "api.github.com:443"),
+			"state A (Pending): the deliver hosts are already allowlisted (phase-invariant)")
+		s6ReadyEgressProxy(r, ns, name) // stabilize + mark the proxy pod Ready (the I72 fence)
+
+		// State B: verify passed -> the P5f delivery hold (pin + Delivering
+		// condition, phase Verifying — a held Loop holds its Verifying phase)
+		// — the transition where the deliver Job is created.
+		loop = s6Reconcile(r, ns, name)
+		loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
+		loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: s6HeadCommit}
+		setCondition(loop, string(coxv1alpha1.LoopPhaseVerifying), metav1.ConditionTrue,
+			coxv1alpha1.ReasonVerifyingDelivering,
+			"verify passed; holding Succeeded until delivery (Delivered condition) is terminal")
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		for range 4 {
+			s6Reconcile(r, ns, name)
+		}
+		pod2 := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, pod2)).To(Succeed())
+		Expect(string(pod2.UID)).To(Equal(string(uid1)),
+			"state B (hold + deliver Job start): the transition must not churn the egress proxy pod")
+		Expect(s6EgressProxyAllows(ns, name)).To(ConsistOf("github.com:443", "api.github.com:443"),
+			"state B (hold): the allowlist is unchanged")
+
+		// State C: delivery terminal (Delivered=True — the deliver Job's
+		// outcome, set by the operator when the Job settles) ->
+		// settleDeliveryHold -> Succeeded.
+		loop = s6Reconcile(r, ns, name)
+		setCondition(loop, string(coxv1alpha1.DeliveredCondition), metav1.ConditionTrue,
+			coxv1alpha1.ReasonDelivered, "delivered (branch/PR recorded)")
+		Expect(settleDeliveryHold(loop)).To(BeTrue(), "the hold must settle (it is set and delivery is terminal)")
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		for range 4 {
+			s6Reconcile(r, ns, name)
+		}
+		pod3 := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: egressProxyPodName(name), Namespace: ns}, pod3)).To(Succeed())
+		Expect(string(pod3.UID)).To(Equal(string(uid1)),
+			"state C (Succeeded): the transition must not churn the egress proxy pod")
+		Expect(s6EgressProxyAllows(ns, name)).To(ConsistOf("github.com:443", "api.github.com:443"),
+			"state C (Succeeded): the allowlist is unchanged")
 	})
 
 	It("gives an in-cluster deliver Loop's deliver netpol the direct repo-peer rule (no proxy hop)", func() {
@@ -1773,28 +1909,48 @@ var _ = Describe("I52: coxswain.io/redeliver annotation (envtest)", func() {
 	})
 })
 
-var _ = Describe("S6: egress proxy hosts (unit)", func() {
-	It("returns the deliver hosts for an external github.com delivery and none otherwise", func() {
+var _ = Describe("S6: egress proxy deliver allowlist hosts (unit)", func() {
+	It("returns the deliver allowlist hosts for a configured external delivery, phase-invariantly (ADR-0014 part 1)", func() {
 		r := &LoopReconciler{CNIProber: testCNIProber()}
-		By("an in-cluster Succeeded delivery adds no proxy hosts")
+		By("an in-cluster configured delivery adds no proxy hosts (the direct repo-peer rule covers the push)")
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: s6SampleLoopObjMeta(),
-			Spec:       coxv1alpha1.LoopSpec{Workspace: coxv1alpha1.Workspace{Repo: inClusterRepoURL}},
+			Spec: coxv1alpha1.LoopSpec{
+				Workspace: coxv1alpha1.Workspace{Repo: inClusterRepoURL},
+				Delivery:  &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModePullRequest},
+			},
 			Status: coxv1alpha1.LoopStatus{
 				Phase:         coxv1alpha1.LoopPhaseSucceeded,
 				CurrentVerify: &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: s6HeadCommit},
 			},
 		}
-		loop.Spec.Delivery = &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModePullRequest}
-		Expect(r.deliverEgressProxyHosts(loop)).To(BeEmpty(), "an in-cluster repo uses the direct repo-peer rule (no proxy hop)")
+		Expect(r.deliverAllowlistHosts(loop)).To(BeEmpty(), "an in-cluster repo uses the direct repo-peer rule (no proxy hop)")
 
-		By("an external github.com delivery adds github.com + api.github.com")
+		By("a configured external github.com delivery adds github.com + api.github.com")
 		loop.Spec.Workspace.Repo = githubRepoURL
-		Expect(r.deliverEgressProxyHosts(loop)).To(ConsistOf("github.com:443", "api.github.com:443"))
+		Expect(r.deliverAllowlistHosts(loop)).To(ConsistOf("github.com:443", "api.github.com:443"))
 
-		By("a non-Succeeded Loop adds no hosts (delivery not expected)")
-		loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
-		Expect(r.deliverEgressProxyHosts(loop)).To(BeEmpty())
+		By("the hosts are PHASE-INDEPENDENT (ADR-0014): the same set in every phase, pinned or not")
+		for _, phase := range []coxv1alpha1.LoopPhase{
+			coxv1alpha1.LoopPhasePending,
+			coxv1alpha1.LoopPhasePlanning,
+			coxv1alpha1.LoopPhaseImplementing,
+			coxv1alpha1.LoopPhaseVerifying,
+			coxv1alpha1.LoopPhaseSucceeded,
+		} {
+			loop.Status.Phase = phase
+			loop.Status.CurrentVerify = nil // the allowlist reads ONLY spec.delivery + spec.workspace.repo
+			Expect(r.deliverAllowlistHosts(loop)).To(ConsistOf("github.com:443", "api.github.com:443"),
+				"phase %s: the deliver allowlist must not depend on status.phase or status.currentVerify", phase)
+		}
+
+		By("a non-PullRequest delivery adds no hosts")
+		loop.Spec.Delivery = &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModeNone}
+		Expect(r.deliverAllowlistHosts(loop)).To(BeEmpty())
+
+		By("no delivery configured adds no hosts")
+		loop.Spec.Delivery = nil
+		Expect(r.deliverAllowlistHosts(loop)).To(BeEmpty())
 
 		By("the workspace init host: an external repo adds the repo host; an in-cluster repo adds none")
 		initLoop := &coxv1alpha1.Loop{

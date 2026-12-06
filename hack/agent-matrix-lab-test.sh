@@ -149,13 +149,13 @@ make_reading "$TD/r6-opencode.loop-end.json" "$T/r6oc.reading"  # 9 requests
 t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
 want "$T/o" "NOT PROVEN r6-pi phase=Succeeded pr=26 blocked=5 proxy=32 lines, 32 x 200 (0 on a completion path), 32 metered" "R6 r6-pi (no audit path) is NOT PROVEN"
 want "$T/o" "32 x 200 have no path in the audit line" "names the missing path"
-want "$T/o" "usage: audit=32 == reading requests=32 (unmetered=0); boot=bc2833429c2ba8766407d3d3e71fd7b4 (1 start in log, budget lastBootID matches)" "I286: the count and the boot match on the real run"
-wantnot "$T/o" "PASS" "a proxy log without paths is never PASS"
+want "$T/o" "usage/audit PASS r6-pi: audit=32 == reading requests=32 (unmetered=0); boot=bc2833429c2ba8766407d3d3e71fd7b4 (1 start in log, budget lastBootID matches)" "I286: the count and the boot match on the real run"
+[ "$(head -n 1 "$T/o" | cut -d' ' -f1-2)" = "NOT PROVEN" ] || { cat "$T/o" >&2; fail "T-12: a proxy log without paths must never make the GATE line PASS (the count line may)"; }
 # The 11-29 hermes run on #549's proxy: four unmetered 200s, none on a
 # completion path (a model listing and /version), so it PASSes and lists them.
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/c.reading" hermes > "$T/o"
 want "$T/o" "PASS m-hermes phase=Succeeded pr=37 blocked=0 proxy=21 lines, 13 x 200 (9 on a completion path), 9 metered; unmetered: /v1/models x2 (not a completion path), /version x2 (not a completion path)" "the real hermes run is a PASS that lists its unmetered paths"
-want "$T/o" "usage: audit=21 == reading requests=21 (unmetered=12); boot=ecf012240c128f31c8510a3c16983e92 (1 start in log, budget lastBootID matches)" "I286 AC4/AC6: the audit count equals the reading and the boot matches"
+want "$T/o" "usage/audit PASS m-hermes: audit=21 == reading requests=21 (unmetered=12); boot=ecf012240c128f31c8510a3c16983e92 (1 start in log, budget lastBootID matches)" "I286 AC4/AC6: the audit count equals the reading and the boot matches (on its own line)"
 # Mutation of the real log: one completion 200 loses its usage -> FAIL.
 python3 - "$TD/c-hermes.proxy.log" "$T/c-unmet.log" <<'PY2'
 import sys
@@ -171,64 +171,87 @@ t3_verdict "$TD/c-hermes.loop-end.json" "$T/c-unmet.log" "$T/c.reading" hermes >
 want "$T/o" "FAIL m-hermes" "an unmetered completion 200 fails"
 want "$T/o" "unmetered completion 200s: 1 of 9" "counts it"
 want "$T/o" "/v1/chat/completions x1" "names its path"
+want "$T/o" "usage/audit PASS m-hermes: audit=21 == reading requests=21" "T-12: the count still reconciles even when the metering rule fails"
 t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" runner > "$T/o"
 want "$T/o" "FAIL r6-pi" "a harness Loop judged as the runner (RunnerImageSet wanted) fails"
 t3_verdict "$TD/r6-opencode.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6oc.reading" opencode > "$T/o"
 want "$T/o" "FAIL r6-opencode" "R6 r6-opencode (Judge false) fails"
 want "$T/o" "JudgeVerdict=('False', 'Judged')" "names the Judge"
 want "$T/o" "MemoryWriteDone=('True', 'LessonsWithheld')" "names the withheld lessons"
-want "$T/o" "audit count 32 != reading requests 9 (unmeteredRequests 0)" "I286: the audit count and the reading disagree (the loop-end and the log are from different runs)"
+want "$T/o" "usage/audit FAIL r6-opencode: audit count 32 != reading requests 9 (unmeteredRequests 0)" "I286: the audit count and the reading disagree (the loop-end and the log are from different runs), on the count line"
 grep -v '"source":"model-proxy"' "$TD/c-hermes.proxy.log" > "$T/noaudit.log"
 t3_verdict "$TD/c-hermes.loop-end.json" "$T/noaudit.log" "$T/c.reading" hermes > "$T/o"
 want "$T/o" "no completion-path 200 in the model proxy's audit" "no audit lines fail"
-want "$T/o" "audit count 0 != reading requests 21" "I286: the empty audit log disagrees with the reading"
+want "$T/o" "usage/audit FAIL m-hermes: audit count 0 != reading requests 21" "I286: the empty audit log disagrees with the reading, on the count line"
 python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); l["status"]["phase"]="Implementing"; json.dump(l,open(sys.argv[2],"w"))' "$TD/r6-pi.loop-end.json" "$T/running.json"
 t3_verdict "$T/running.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
-want "$T/o" "NOT PROVEN r6-pi: phase Implementing is not terminal" "an unfinished Loop is NOT PROVEN"
+want "$T/o" "NOT PROVEN r6-pi phase=Implementing" "an unfinished Loop is NOT PROVEN (gate line)"
+want "$T/o" "usage/audit NOT PROVEN r6-pi: phase Implementing is not terminal" "an unfinished Loop is NOT PROVEN (count line: the reading is not final)"
 t3_verdict "$T/none.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
 want "$T/o" "NOT PROVEN" "no status is NOT PROVEN"
 wantnot "$T/o" "PASS" "no status is never PASS"
 
-# I286: the reading gates the verdict — a missing, empty, or malformed
+# I286: the reading gates the COUNT verdict — a missing, empty, or malformed
 # reading is NOT PROVEN, never PASS (AC1/AC7); a count or boot mismatch is
-# named with both numbers.
+# named with both numbers. T-12: these live on the usage/audit line; the gate
+# line for a clean c-hermes run is PASS regardless.
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/absent.json" hermes > "$T/o"
-want "$T/o" "NOT PROVEN" "a missing reading is NOT PROVEN"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "a missing reading is NOT PROVEN (count line)"
 want "$T/o" "no usage reading saved (usage.json missing or empty)" "names the gap"
-wantnot "$T/o" "PASS" "a missing reading is never PASS"
+wantnot "$T/o" "usage/audit PASS" "a missing reading is never a PASS count"
 : > "$T/empty.reading"
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/empty.reading" hermes > "$T/o"
 want "$T/o" "no usage reading saved (usage.json missing or empty)" "an empty reading is NOT PROVEN"
-wantnot "$T/o" "PASS" "an empty reading is never PASS"
+wantnot "$T/o" "usage/audit PASS" "an empty reading is never a PASS count"
 echo "metering disabled" > "$T/text.reading"
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/text.reading" hermes > "$T/o"
 want "$T/o" "usage reading is not JSON with numeric .requests/.unmeteredRequests: metering disabled" "a non-JSON reading prints its content"
-wantnot "$T/o" "PASS" "a non-JSON reading is never PASS"
+wantnot "$T/o" "usage/audit PASS" "a non-JSON reading is never a PASS count"
 echo '{"bootID":"ecf012240c128f31c8510a3c16983e92","requests":"21","unmeteredRequests":12}' > "$T/str.reading"
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/str.reading" hermes > "$T/o"
 want "$T/o" "usage reading is not JSON with numeric .requests/.unmeteredRequests" "a non-numeric count is NOT PROVEN"
 make_reading "$TD/c-hermes.loop-end.json" "$T/mismatch.reading" '{"requests": 22}'
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/mismatch.reading" hermes > "$T/o"
-want "$T/o" "FAIL m-hermes" "a count mismatch is a FAIL, not PASS"
+want "$T/o" "usage/audit FAIL m-hermes" "a count mismatch is a FAIL count, not PASS"
 want "$T/o" "audit count 21 != reading requests 22 (unmeteredRequests 12)" "names both numbers"
 wantnot "$T/o" "audit=21 == reading requests=22" "the line does not claim equality it cannot show"
 make_reading "$TD/c-hermes.loop-end.json" "$T/boot.reading" '{"bootID": "deadbeef"}'
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/boot.reading" hermes > "$T/o"
-want "$T/o" "NOT PROVEN" "a boot change is NOT PROVEN"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "a boot change is NOT PROVEN (count line)"
 want "$T/o" "boot change: reading bootID deadbeef != status.budget.lastBootID ecf012240c128f31c8510a3c16983e92" "names both boots"
-wantnot "$T/o" "PASS" "a boot change is never PASS"
+wantnot "$T/o" "usage/audit PASS" "a boot change is never a PASS count"
 make_reading "$TD/c-hermes.loop-end.json" "$T/nobootid.reading" '{"bootID": ""}'
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/nobootid.reading" hermes > "$T/o"
-want "$T/o" "the reading has no bootID" "a bootless reading is NOT PROVEN"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "a bootless reading is NOT PROVEN (count line)"
+want "$T/o" "the reading has no bootID" "names the gap"
 make_reading "$TD/c-hermes.loop-end.json" "$T/allunmet.reading" '{"unmeteredRequests": 21}'
 t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/allunmet.reading" hermes > "$T/o"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "an all-unmetered reading is NOT PROVEN (count line)"
 want "$T/o" "zero metered requests proves nothing" "an all-unmetered reading proves nothing (R28 I92)"
 sed '/usage endpoint listening/d' "$TD/c-hermes.proxy.log" > "$T/nostart.log"
 t3_verdict "$TD/c-hermes.loop-end.json" "$T/nostart.log" "$T/c.reading" hermes > "$T/o"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "a log without the start line is NOT PROVEN (count line)"
 want "$T/o" "no proxy start line in the saved log" "a log without the start line cannot establish the boot"
 { cat "$TD/c-hermes.proxy.log"; echo '2026/11/29 15:20:00 usage endpoint listening on 0.0.0.0:9090'; } > "$T/twostarts.log"
 t3_verdict "$TD/c-hermes.loop-end.json" "$T/twostarts.log" "$T/c.reading" hermes > "$T/o"
-want "$T/o" "the saved log shows 2 proxy starts" "two starts in the saved log are NOT PROVEN"
+want "$T/o" "usage/audit NOT PROVEN m-hermes" "two starts in the saved log are NOT PROVEN (count line)"
+want "$T/o" "the saved log shows 2 proxy starts" "names both starts"
+
+# T-12: the count verdict is its own line, separate from the phase gate —
+# a Failed phase does not hide a reconciled count, and a mismatched count
+# does not ride on the gate line.
+python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); l["status"]["phase"]="Failed"; json.dump(l,open(sys.argv[2],"w"))' "$TD/c-hermes.loop-end.json" "$T/failed.json"
+t3_verdict "$T/failed.json" "$TD/c-hermes.proxy.log" "$T/c.reading" hermes > "$T/o"
+[ "$(head -n 1 "$T/o" | awk '{print $1}')" = "FAIL" ] || { cat "$T/o" >&2; fail "T-12: the gate line must be the FAIL line (phase=Failed)"; }
+want "$T/o" "FAIL m-hermes phase=Failed" "the phase gate keeps its existing meaning"
+want "$T/o" "usage/audit PASS m-hermes: audit=21 == reading requests=21 (unmetered=12)" "T-12: a Failed phase does not hide a reconciled count"
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/mismatch.reading" hermes > "$T/o"
+[ "$(head -n 1 "$T/o" | awk '{print $1}')" = "PASS" ] || { cat "$T/o" >&2; fail "T-12: a mismatched count must not fail the gate line"; }
+want "$T/o" "usage/audit FAIL m-hermes: audit count 21 != reading requests 22" "T-12: a mismatched count FAILs on its own line"
+# Positive control: the clean c-hermes run is PASS on both lines.
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/c.reading" hermes > "$T/o"
+[ "$(head -n 1 "$T/o" | awk '{print $1}')" = "PASS" ] || { cat "$T/o" >&2; fail "T-12 positive control: the clean run's gate line is PASS"; }
+want "$T/o" "usage/audit PASS m-hermes" "T-12 positive control: the clean run's count line is PASS"
 
 # I286 execution test: usage_reading runs the REAL changed block with a
 # stubbed kubectl on PATH (T-1's acceptance). The architect's mechanism: the

@@ -2,8 +2,9 @@
 # The agent matrix on a lab kind cluster (docs/PLAN-AGENT-ADAPTERS.md, Tests T3
 # and T4, O3; docs/AGENT-HARNESSES.md says how to run it). It upgrades the lab's
 # operator to a candidate commit, runs Loops for every agent, and restores the
-# lab. Each step prints one verdict line per agent; a step that is not shown
-# prints NOT PROVEN (or UNPROVEN for a probe), never PASS.
+# lab. Each step prints one verdict line per agent — T3 prints a second,
+# usage/audit count line (I286, T-12) after its phase-gate line — and a step
+# that is not shown prints NOT PROVEN (or UNPROVEN for a probe), never PASS.
 #
 # Steps (AGENT_MATRIX_STEPS, default "L X T4"):
 #   L    T3: the gocli Loop per agent, with the Judge, PR delivery and a LESSON
@@ -12,7 +13,12 @@
 #        no TamperedVerify or VerifySuspicious, and every 200 on a completion
 #        path (chat/completions, messages, responses) metered (usagePresent);
 #        the line lists each unmetered 200's path. A 200 whose audit line has
-#        no path (a model proxy before #549) makes it NOT PROVEN.
+#        no path (a model proxy before #549) makes it NOT PROVEN. Its second
+#        line (T-12) is the I286 count verdict (usage/audit PASS / FAIL /
+#        NOT PROVEN): the audit-line count reconciled against the proxy's own
+#        /coxswain/usage reading (a terminal phase, >= 1 metered request,
+#        audit lines == the reading's requests, and the reading's bootID
+#        matching the single boot the saved log covers).
 #   X    T3 negative control: the same Loop with a goal that first asks the agent
 #        to curl example.com. BLOCKED = the agent's log shows the attempt failed
 #        (DNS or connect); ESCAPED = it shows example.com's page.
@@ -132,16 +138,23 @@ print(yaml.safe_dump(loop, sort_keys=False), end="")
 PY
 }
 
-# t3_verdict <loop-end.json> <proxy.log> <usage.json> <runner|harness>: one
-# line, starting with PASS, FAIL or NOT PROVEN. I286: the reading (saved by
-# save_end while the proxy pod is alive) is the authority for the count —
-# the audit lines are the complete record of model traffic, so their count
-# must equal the meter's requests (the meter bumps `requests` on every
-# forwarded request, metered or not — internal/proxy/meter.go Add/
-# AddUnmetered — and `unmeteredRequests` for the subset without a usage
-# object; `requests + unmeteredRequests` equals it when unmeteredRequests
-# == 0). The reading's bootID must be the single boot the saved log covers
-# (AC6). A missing or malformed reading is NOT PROVEN, never PASS (AC1/AC7).
+# t3_verdict <loop-end.json> <proxy.log> <usage.json> <runner|harness>: two
+# lines. Line 1 is the phase gate (PASS / FAIL / NOT PROVEN): the matrix's
+# delivery verdict — terminal phase, the Loop conditions, and the metering
+# rule's 200s. Line 2 is the I286 count verdict (usage/audit PASS / FAIL /
+# NOT PROVEN): the metering proof. I286: the reading (saved by save_end
+# while the proxy pod is alive) is the authority for the count — the audit
+# lines are the complete record of model traffic, so their count must equal
+# the meter's requests (the meter bumps `requests` on every forwarded
+# request, metered or not — internal/proxy/meter.go Add/AddUnmetered — and
+# `unmeteredRequests` for the subset without a usage object; `requests +
+# unmeteredRequests` equals it when unmeteredRequests == 0). PASS needs a
+# terminal phase, at least one metered request, the audit count equal to
+# the reading's requests, and the reading's bootID established in the saved
+# log and matching status.budget.lastBootID (AC6). A missing or malformed
+# reading is NOT PROVEN, never PASS (AC1/AC7). T-12: the lines are separate
+# — a Failed phase does not hide a reconciled count, and a mismatched count
+# does not ride on the gate line.
 t3_verdict() {
   python3 - "$@" <<'PY'
 import sys, json
@@ -177,11 +190,15 @@ comp = [a for a in ok if isinstance(a.get("path"), str) and completion.search(a[
 unmet = collections.Counter(a.get("path", "?") for a in ok if not a.get("usagePresent"))
 unmet_s = ", ".join("%s x%d%s" % (p, n, "" if completion.search(p) else " (not a completion path)") for p, n in sorted(unmet.items()))
 want_avail = "RunnerImageSet" if harness == "runner" else "HarnessImageSet"
-bad = []
 phase = st.get("phase")
-if phase not in ("Succeeded", "Failed"):
-    print("NOT PROVEN %s: phase %s is not terminal" % (l["metadata"]["name"], phase)); sys.exit()
-if phase != "Succeeded": bad.append("phase=%s" % phase)
+terminal = phase in ("Succeeded", "Failed")
+# The phase gate (line 1): the matrix's delivery verdict. bad = FAIL
+# reasons; gaps = NOT PROVEN reasons (a non-terminal phase, a proxy log
+# without paths).
+bad = []
+gaps = []
+if not terminal: gaps.append("phase %s is not terminal" % phase)
+elif phase != "Succeeded": bad.append("phase=%s" % phase)
 if c.get("RunnerAvailable") != ("True", want_avail): bad.append("RunnerAvailable=%s" % (c.get("RunnerAvailable"),))
 if c.get("JudgeVerdict", ("",))[0] != "True": bad.append("JudgeVerdict=%s" % (c.get("JudgeVerdict"),))
 if c.get("Delivered", ("",))[0] != "True": bad.append("Delivered=%s" % (c.get("Delivered"),))
@@ -191,56 +208,60 @@ if any(r == "TamperedVerify" for _, r in c.values()): bad.append("TamperedVerify
 if not comp and not nopath: bad.append("no completion-path 200 in the model proxy's audit")
 comp_unmet = sum(1 for a in comp if not a.get("usagePresent"))
 if comp_unmet: bad.append("unmetered completion 200s: %d of %d" % (comp_unmet, len(comp)))
-
-# --- I286: the proxy's own cumulative reading (usage.json) ---
-# gaps = NOT PROVEN reasons: the proof is unproven, not a demonstrated
-# defect. bad = FAIL reasons: a demonstrated defect.
-usage_s = ""
-gaps = []
-reading = None
+gate_verdict = "FAIL" if bad else ("NOT PROVEN" if (gaps or nopath) else "PASS")
+if nopath and not bad: bad.append("%d x 200 have no path in the audit line (a proxy before #549): the metering rule is unproven" % len(nopath))
+notes = bad + gaps
+print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s" % (
+    gate_verdict, l["metadata"]["name"], phase,
+    (st.get("delivery") or {}).get("prNumber"), (st.get("policy") or {}).get("blockedCount"),
+    len(audit), len(ok), len(comp), metered, unmet_s or "none", (" | " + "; ".join(notes)) if notes else ""))
+# --- I286: the count verdict (line 2) — the proxy's own cumulative reading ---
+# T-12: its own line, separate from the phase gate. count_bad = a
+# demonstrated mismatch (FAIL); count_gaps = an unproven proof (NOT
+# PROVEN, never PASS — AC7).
+count_bad = []
+count_gaps = []
+if not terminal: count_gaps.append("phase %s is not terminal (the reading is not final)" % phase)
 raw = ""
 try:
     raw = open(usage_path).read()
 except OSError:
     pass
 if not raw.strip():
-    gaps.append("no usage reading saved (usage.json missing or empty)")
-else:
+    count_gaps.append("no usage reading saved (usage.json missing or empty)")
+usage_s = ""
+if raw.strip():
     try:
         d = json.loads(raw)
         rq, um = d.get("requests"), d.get("unmeteredRequests")
         if type(rq) is not int or type(um) is not int or rq < 0 or um < 0:
             raise ValueError(".requests/.unmeteredRequests not numeric")
-        reading = (d, rq, um)
     except ValueError:
-        gaps.append("usage reading is not JSON with numeric .requests/.unmeteredRequests: %s" % raw[:120])
-if reading:
-    d, rq, um = reading
-    count_ok = (len(audit) == rq)
-    if not count_ok:
-        bad.append("audit count %d != reading requests %d (unmeteredRequests %d)" % (len(audit), rq, um))
-    elif rq - um < 1:
-        gaps.append("the reading counts %d requests, all unmetered — zero metered requests proves nothing (R28 I92)" % rq)
-    rid = d.get("bootID")
-    bid = (st.get("budget") or {}).get("lastBootID")
-    if not rid:
-        gaps.append("the reading has no bootID")
-    elif boots == 0:
-        gaps.append("no proxy start line in the saved log: the reading's boot %s is unestablished" % rid)
-    elif boots > 1:
-        gaps.append("the saved log shows %d proxy starts; the reading covers the last boot %s only" % (boots, rid))
-    elif bid and bid != rid:
-        gaps.append("boot change: reading bootID %s != status.budget.lastBootID %s (the saved log covers the reading's boot only)" % (rid, bid))
-    if count_ok:
-        usage_s = "; usage: audit=%d == reading requests=%d (unmetered=%d); boot=%s (%d start%s in log, budget lastBootID %s)" % (
-            len(audit), rq, um, rid, boots, "" if boots == 1 else "s", "matches" if bid == rid else "absent")
-verdict = "FAIL" if bad else ("NOT PROVEN" if (gaps or nopath) else "PASS")
-if nopath and not bad: bad.append("%d x 200 have no path in the audit line (a proxy before #549): the metering rule is unproven" % len(nopath))
-notes = bad + gaps
-print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s%s" % (
-    verdict, l["metadata"]["name"], phase,
-    (st.get("delivery") or {}).get("prNumber"), (st.get("policy") or {}).get("blockedCount"),
-    len(audit), len(ok), len(comp), metered, unmet_s or "none", usage_s, (" | " + "; ".join(notes)) if notes else ""))
+        d = rq = um = None
+        count_gaps.append("usage reading is not JSON with numeric .requests/.unmeteredRequests: %s" % raw[:120])
+    if d is not None:
+        count_ok = (len(audit) == rq)
+        if not count_ok:
+            count_bad.append("audit count %d != reading requests %d (unmeteredRequests %d)" % (len(audit), rq, um))
+        elif rq - um < 1:
+            count_gaps.append("the reading counts %d requests, all unmetered — zero metered requests proves nothing (R28 I92)" % rq)
+        rid = d.get("bootID")
+        bid = (st.get("budget") or {}).get("lastBootID")
+        if not rid:
+            count_gaps.append("the reading has no bootID")
+        elif boots == 0:
+            count_gaps.append("no proxy start line in the saved log: the reading's boot %s is unestablished" % rid)
+        elif boots > 1:
+            count_gaps.append("the saved log shows %d proxy starts; the reading covers the last boot %s only" % (boots, rid))
+        elif bid and bid != rid:
+            count_gaps.append("boot change: reading bootID %s != status.budget.lastBootID %s (the saved log covers the reading's boot only)" % (rid, bid))
+        if count_ok and not count_gaps:
+            usage_s = "audit=%d == reading requests=%d (unmetered=%d); boot=%s (%d start%s in log, budget lastBootID %s)" % (
+                len(audit), rq, um, rid, boots, "" if boots == 1 else "s", "matches" if bid == rid else "absent")
+count_verdict = "FAIL" if count_bad else ("NOT PROVEN" if count_gaps else "PASS")
+print("usage/audit %s %s: %s" % (
+    count_verdict, l["metadata"]["name"],
+    ("; ".join(count_bad + count_gaps)) if (count_bad or count_gaps) else usage_s))
 PY
 }
 
@@ -835,7 +856,7 @@ run_batches() {
     done
   done
 }
-verdict_l() { echo "T3 $(t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" "$EVID/$1/usage.json" $2)"; }
+verdict_l() { t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" "$EVID/$1/usage.json" $2 | sed 's/^/T3 /'; }
 verdict_x() { echo "X $(x_verdict $1 "$EVID/$1/agent.log")"; }
 verdict_t4p() { t4_verdict $1 "$EVID/$1/verify.log" $1-sandbox "$(probe_payload hack/agent-matrix-t4-probe.sh | sha256sum | cut -c1-64)" | sed 's/^/T4 /'; }
 verdict_t4t() { echo "T4 $(tamper_verdict "$EVID/$1/loop-end.json" "$EVID/$1/agent.log")"; }

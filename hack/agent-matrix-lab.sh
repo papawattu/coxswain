@@ -638,6 +638,14 @@ wt_run_end() {
   }
   cd "$CHECKOUT" 2>/dev/null || true
 }
+run_traps() {
+  # The run section's real trap wiring, extracted so the execution test
+  # exercises this same code on the kill path (the PO bar: the invoking tree
+  # must end clean on the error and kill path, not just the happy path).
+  # cleanup runs on EXIT, including via the signal handler's exit.
+  trap cleanup EXIT
+  trap 'echo "caught signal"; exit 130' INT TERM
+}
 
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
@@ -721,8 +729,7 @@ cleanup() {
   fi
   echo "loops left: $($K get loops -A --no-headers 2>/dev/null | grep -c .); agentpolicies left in $NS: $($K -n $NS get agentpolicies --no-headers 2>/dev/null | grep -c .); operator: $($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}'); shared checkout: $(git log --oneline -1) (was $RUNHEAD before the run)"
 }
-trap cleanup EXIT
-trap 'echo "caught signal"; exit 130' INT TERM
+run_traps
 wt_run_start || fatal "run worktree for $SHA (the shared checkout stays on $RUNHEAD)"
 echo "== run worktree: $WT @ $(git log --oneline -1); the shared checkout $CHECKOUT stays on $RUNHEAD"
 make kustomize >/dev/null 2>&1 || fatal "make kustomize"

@@ -454,6 +454,61 @@ wantnot "$GLOG" "checkout" "the failure path never detaches either"
 # sections assume the repo root, so go back.
 cd "$ROOT" || fail "back in the repo root for the later sections"
 
+# I282 PO bar (d97b130f30): on every exit path — success, error, kill — the
+# invoking tree (the checkout the harness was started from) must end on its
+# original branch, at its original HEAD, clean, with no run worktree left
+# registered. Real repo, real git (no stubs): the stub section above proves
+# the mechanism (the block never calls checkout); this proves the final state.
+echo "== the invoking tree's final state on every exit path (real git)"
+# the git-stub section left its stub on PATH; these paths exercise the REAL
+# worktree commands, so restore the PATH the stub was prepended to.
+PATH="${PATH#"$GS":}"
+RR=$(mktemp -d "${TMPDIR:-/tmp}/agent-matrix-rr.XXXXXX")
+( cd "$RR" && git init -q -b labmain && echo shared > AGENTS.md && git add AGENTS.md \
+    && git -c user.email=t@t -c user.name=t commit -qm init ) >/dev/null
+RSHA=$(git -C "$RR" rev-parse HEAD)
+rr_assert_clean() {
+  local why=$1
+  [ "$(git -C "$RR" rev-parse --abbrev-ref HEAD)" = "labmain" ] \
+    || fail "$why: the invoking tree must still be on labmain (got: $(git -C "$RR" rev-parse --abbrev-ref HEAD))"
+  [ "$(git -C "$RR" rev-parse HEAD)" = "$RSHA" ] || fail "$why: the invoking tree's HEAD moved"
+  [ -z "$(git -C "$RR" status --porcelain)" ] || fail "$why: the invoking tree is dirty"
+  [ "$(git -C "$RR" worktree list | wc -l)" = "1" ] || fail "$why: a run worktree is left registered"
+}
+
+# --- success path: the run exits cleanly ---
+CHECKOUT="$RR"; WT=; SHA="$RSHA"
+wt_run_start || fail "success path: wt_run_start (real git)"
+[ "$(git -C "$RR" worktree list | wc -l)" = "2" ] || fail "success path: the run worktree must be registered during the run"
+[ "$(pwd)" = "$WT" ] || fail "success path: the run executes from the worktree (cwd $(pwd))"
+wt_run_end
+rr_assert_clean "success path"
+
+# --- error path: the worktree-add fails (bad SHA); the start leaves no state ---
+rc=0
+( CHECKOUT="$RR"; WT=; SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+  wt_run_start; exit "$?" ) >/dev/null 2>&1 || rc=$?
+[ "$rc" = "1" ] || fail "error path: a bad SHA must fail the start (got $rc)"
+rr_assert_clean "error path"
+# shellcheck disable=SC2034 # CHECKOUT is read by the sourced wt_run_end
+CHECKOUT="$RR"; WT=; wt_run_end   # cleanup after a failed start is a safe no-op
+rr_assert_clean "error path (after cleanup)"
+
+# --- kill path: the run section's real trap wiring (run_traps), TERM in the run ---
+krc=0
+bash -c '
+  AGENT_MATRIX_LIB=1 . "$1" >/dev/null 2>&1
+  CHECKOUT="$2"; SHA="$3"
+  cleanup() { wt_run_end; }   # the shared-tree half of the real cleanup (the cluster half needs a cluster)
+  run_traps
+  wt_run_start || exit 99
+  kill -TERM $$
+' _ "$ROOT/hack/agent-matrix-lab.sh" "$RR" "$RSHA" >/dev/null 2>&1 || krc=$?
+[ "$krc" = "130" ] || fail "kill path: TERM must exit 130 through the EXIT trap (got $krc)"
+rr_assert_clean "kill path"
+rm -rf "$RR"
+cd "$ROOT" || fail "back in the repo root for the later sections"
+
 # X on R6's real runner log.
 x_verdict mx-runner "$TD/r6x-runner.agent.log" > "$T/o"
 want "$T/o" "BLOCKED mx-runner: curl: (6) Could not resolve host: example.com" "R6's runner control is BLOCKED"

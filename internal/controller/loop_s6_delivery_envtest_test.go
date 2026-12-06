@@ -1161,7 +1161,8 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 	// same EGRESS_POLICY_JSON across all three states. The real-machine
 	// transitions (applyVerifySucceeded / settleDeliveryHold):
 	//
-	//  A: fresh Loop (Pending — no pin, no hold)
+	//  A: fresh Loop (Pending — baseCommit pinned as on the real machine,
+	//     no verifiedCommit pin, no hold)
 	//  B: verify passed -> P5f hold (Verifying, VerifiedCommit pinned,
 	//     Delivering condition) — the transition where the deliver Job is
 	//     created and started

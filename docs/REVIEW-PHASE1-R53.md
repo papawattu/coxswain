@@ -29,7 +29,7 @@ R52's addendum covers #439-#445.
 
 ## P3
 
-- [ ] **I257: a stall test fixture names a Job that can no longer exist**
+- [x] **I257: a stall test fixture names a Job that can no longer exist** (a498251)
 
   **Where:** `internal/controller/loop_p2e_stall_test.go:47`, `p2eStallSeededJob0 = "lp-verify-0"`.
 

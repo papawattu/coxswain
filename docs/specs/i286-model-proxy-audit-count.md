@@ -104,6 +104,15 @@ gap.
 2. One kind Loop reaches terminal `Succeeded`. The PR pastes the final phase
    and the conditions it relies on (meaningful fields, not just that the YAML
    parses — R25 I84).
+   (Amendment, 2026-12-06, product-owner mail 1671c34684, relayed by
+   orchestrator ca1a839d5d: AC2 becomes "one kind Loop on main reaches a
+   terminal phase (`Succeeded` or `Failed`) with at least 1 metered request —
+   at least one `source:"model-proxy"` audit line with `usagePresent:true`,
+   plus a non-empty usage reading from AC1." Consequence of T-9 (the
+   standard-agent image ships the `hello` calculator fixture; closed as a
+   duplicate of #566/I289), which makes a terminal `Succeeded` on
+   `samples/gocli` unattainable in this release. AC3-AC6 — the audit and
+   count evidence — are unchanged.)
 3. Every `source:"model-proxy"` line in the saved proxy log carries the full
    record: `time`, `loop` (equal to the Loop's name), `namespace`, `source`,
    `action:"usage"`, `model`, `promptTokens`, `completionTokens`, `path`,

@@ -749,14 +749,19 @@ pod's own NetworkPolicy refuses the node's kubelet (`NODE_IP:10250`), so that
 neither the workspace clone nor the agent starts before the CNI has fenced the
 pod. Some CNIs program a new pod's policy asynchronously: k3s's kube-router
 takes 0.05–1.2s, and Calico takes a similar time unless `policy_setup_timeout_seconds` is set. If
-the kubelet is still reachable when `--cni-fence-wait-budget` (default 30s) runs
-out, fence-wait exits 2. The kubelet retries it, and the agent is held. This is
+the budget (`--cni-fence-wait-budget`, default 30s) runs out before two
+consecutive fence-shaped failures, fence-wait exits 2, reporting
+`FENCE_TIMEOUT … succeeded=<n> last=<outcome>`: `last=connect` means the
+kubelet was reachable when the budget ran out; any other value (`refused`,
+`timeout`, `hostunreach`, or an ignored error's name such as `eperm`) means
+the last attempt was not a connect — check that error first. The kubelet
+retries it, and the agent is held. This is
 fail-closed: the sandbox never runs unfenced.
 
 **What to check:**
 
 ```sh
-kubectl logs <loop>-sandbox -c fence-wait --previous   # FENCE_TIMEOUT elapsed=… attempts=…
+kubectl logs <loop>-sandbox -c fence-wait --previous   # FENCE_TIMEOUT elapsed=… attempts=… succeeded=… last=…
 kubectl get loop <loop> -o jsonpath='{.status.conditions[?(@.type=="NetworkEnforced")]}'
 ```
 

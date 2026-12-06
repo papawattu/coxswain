@@ -148,8 +148,11 @@ func fenceWaitTimedOut(pod *corev1.Pod) (bool, string) {
 // applySandboxFenceNotReady surfaces a sandbox whose fence-wait ran out of
 // budget: condition SandboxFenceNotReady (True, reason FenceNotReady) plus ONE
 // Warning Event on the transition; cleared (False, FenceUp) once fence-wait
-// passes or the pod is gone. It decides nothing about the Loop: the agent
-// cannot start while fence-wait fails, so the sandbox already fails closed.
+// passes or the pod is gone, and (False, SandboxStopped) when the Loop is
+// Paused or terminal (I279: the sandbox is stopped then, so the condition no
+// longer applies — the phase-driven clear at the advancePhaseFromClaim early
+// returns). It decides nothing about the Loop: the agent cannot start while
+// fence-wait fails, so the sandbox already fails closed.
 // SandboxNotStarting cannot report this case, because fence-wait itself has
 // started. Returns whether the Loop's status changed.
 func (r *LoopReconciler) applySandboxFenceNotReady(ctx context.Context, loop *coxv1alpha1.Loop) bool {
@@ -190,8 +193,10 @@ func (r *LoopReconciler) applySandboxFenceNotReady(ctx context.Context, loop *co
 }
 
 // clearSandboxFenceNotReady clears a True SandboxFenceNotReady when ok (the
-// pod is gone, or its fence-wait no longer reports a timeout). A failed read
-// (ok false) is no decision (I49).
+// pod is gone, or its fence-wait no longer reports a timeout) — the
+// pod-observation clear. A failed read (ok false) is no decision (I49). The
+// phase-driven clear (False, SandboxStopped, when the Loop is Paused or
+// terminal) is a separate path (I279, advancePhaseFromClaim).
 func (r *LoopReconciler) clearSandboxFenceNotReady(loop *coxv1alpha1.Loop, ok bool) bool {
 	if !ok || !conditionTruePresent(loop, sandboxFenceNotReadyCondition) {
 		return false

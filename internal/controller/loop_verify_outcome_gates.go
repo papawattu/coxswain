@@ -574,8 +574,9 @@ func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alph
 // for its own concern ONLY; verifyOutcome / applyVerifyOutcome call them in
 // the same order as before and return what they return.
 
-// trustedInitDecision walks the trusted inits (clone-base, import-agent) —
-// the inits that run BEFORE the evidence inits — and returns their decision.
+// trustedInitDecision walks the trusted inits (fence-wait, clone-base,
+// import-agent) — the inits that run BEFORE the evidence inits — and returns
+// their decision.
 // A terminated non-zero trusted init is an infra failure naming the failed
 // container (I65: the checks never ran, so the failure says nothing about
 // the agent's work). The import-agent's verifyNotDescendantExit (F43) is

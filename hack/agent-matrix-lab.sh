@@ -132,12 +132,20 @@ print(yaml.safe_dump(loop, sort_keys=False), end="")
 PY
 }
 
-# t3_verdict <loop-end.json> <proxy.log> <runner|harness>: one line, starting
-# with PASS, FAIL or NOT PROVEN.
+# t3_verdict <loop-end.json> <proxy.log> <usage.json> <runner|harness>: one
+# line, starting with PASS, FAIL or NOT PROVEN. I286: the reading (saved by
+# save_end while the proxy pod is alive) is the authority for the count —
+# the audit lines are the complete record of model traffic, so their count
+# must equal the meter's requests (the meter bumps `requests` on every
+# forwarded request, metered or not — internal/proxy/meter.go Add/
+# AddUnmetered — and `unmeteredRequests` for the subset without a usage
+# object; `requests + unmeteredRequests` equals it when unmeteredRequests
+# == 0). The reading's bootID must be the single boot the saved log covers
+# (AC6). A missing or malformed reading is NOT PROVEN, never PASS (AC1/AC7).
 t3_verdict() {
   python3 - "$@" <<'PY'
 import sys, json
-path, proxy, harness = sys.argv[1:4]
+path, proxy, usage_path, harness = sys.argv[1:5]
 try:
     l = json.load(open(path))
 except (OSError, ValueError) as e:
@@ -145,9 +153,12 @@ except (OSError, ValueError) as e:
 st = l.get("status", {})
 c = {x["type"]: (x["status"], x["reason"]) for x in st.get("conditions", [])}
 audit = []
+boots = 0
 try:
     for line in open(proxy, errors="replace"):
         line = line.strip()
+        if "usage endpoint listening on 0.0.0.0:9090" in line:
+            boots += 1  # one per model-proxy start (cmd/model-proxy/main.go)
         if line.startswith("{") and '"source":"model-proxy"' in line:
             try: audit.append(json.loads(line))
             except ValueError: pass
@@ -180,12 +191,56 @@ if any(r == "TamperedVerify" for _, r in c.values()): bad.append("TamperedVerify
 if not comp and not nopath: bad.append("no completion-path 200 in the model proxy's audit")
 comp_unmet = sum(1 for a in comp if not a.get("usagePresent"))
 if comp_unmet: bad.append("unmetered completion 200s: %d of %d" % (comp_unmet, len(comp)))
-verdict = "FAIL" if bad else ("NOT PROVEN" if nopath else "PASS")
+
+# --- I286: the proxy's own cumulative reading (usage.json) ---
+# gaps = NOT PROVEN reasons: the proof is unproven, not a demonstrated
+# defect. bad = FAIL reasons: a demonstrated defect.
+usage_s = ""
+gaps = []
+reading = None
+raw = ""
+try:
+    raw = open(usage_path).read()
+except OSError:
+    pass
+if not raw.strip():
+    gaps.append("no usage reading saved (usage.json missing or empty)")
+else:
+    try:
+        d = json.loads(raw)
+        rq, um = d.get("requests"), d.get("unmeteredRequests")
+        if type(rq) is not int or type(um) is not int or rq < 0 or um < 0:
+            raise ValueError(".requests/.unmeteredRequests not numeric")
+        reading = (d, rq, um)
+    except ValueError:
+        gaps.append("usage reading is not JSON with numeric .requests/.unmeteredRequests: %s" % raw[:120])
+if reading:
+    d, rq, um = reading
+    count_ok = (len(audit) == rq)
+    if not count_ok:
+        bad.append("audit count %d != reading requests %d (unmeteredRequests %d)" % (len(audit), rq, um))
+    elif rq - um < 1:
+        gaps.append("the reading counts %d requests, all unmetered — zero metered requests proves nothing (R28 I92)" % rq)
+    rid = d.get("bootID")
+    bid = (st.get("budget") or {}).get("lastBootID")
+    if not rid:
+        gaps.append("the reading has no bootID")
+    elif boots == 0:
+        gaps.append("no proxy start line in the saved log: the reading's boot %s is unestablished" % rid)
+    elif boots > 1:
+        gaps.append("the saved log shows %d proxy starts; the reading covers the last boot %s only" % (boots, rid))
+    elif bid and bid != rid:
+        gaps.append("boot change: reading bootID %s != status.budget.lastBootID %s (the saved log covers the reading's boot only)" % (rid, bid))
+    if count_ok:
+        usage_s = "; usage: audit=%d == reading requests=%d (unmetered=%d); boot=%s (%d start%s in log, budget lastBootID %s)" % (
+            len(audit), rq, um, rid, boots, "" if boots == 1 else "s", "matches" if bid == rid else "absent")
+verdict = "FAIL" if bad else ("NOT PROVEN" if (gaps or nopath) else "PASS")
 if nopath and not bad: bad.append("%d x 200 have no path in the audit line (a proxy before #549): the metering rule is unproven" % len(nopath))
-print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s" % (
+notes = bad + gaps
+print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s%s" % (
     verdict, l["metadata"]["name"], phase,
     (st.get("delivery") or {}).get("prNumber"), (st.get("policy") or {}).get("blockedCount"),
-    len(audit), len(ok), len(comp), metered, unmet_s or "none", (" | " + "; ".join(bad)) if bad else ""))
+    len(audit), len(ok), len(comp), metered, unmet_s or "none", usage_s, (" | " + "; ".join(notes)) if notes else ""))
 PY
 }
 
@@ -459,6 +514,79 @@ for n in nodes:
 PY
 }
 
+# usage_reading <loop> <proxy pod> <out>: I286. The proxy's cumulative
+# /coxswain/usage reading (internal/proxy/meter.go), saved beside proxy.log
+# while the proxy pod is alive (save_end, before the Loop delete and the
+# cleanup). The 9090 usage port is operator-only (P2b, ADR-0009): the proxy
+# NetworkPolicy admits ingress only from the operator namespace + pods
+# labelled control-plane=controller-manager (loop_controller.go), and a host
+# curl sources from the node, which is not an admitted peer. So the reading
+# comes from an ephemeral one-shot reader pod in the operator namespace with
+# the admitted labels (local/coxswain/usage-reader: busybox + wget,
+# hack/images/usage-reader/Dockerfile; command: wget -qO-). On any failure it
+# prints NOT PROVEN with the failing command and output and removes <out>, so
+# the verdict can never print PASS on a reading that is missing, empty or not
+# JSON with numeric .requests/.unmeteredRequests (I286 AC1/AC7).
+USAGE_READER_POLL=${USAGE_READER_POLL:-5}
+usage_reading() {
+  local loop=$1 pod=$2 out=$3 ip reader phase
+  reader="agent-matrix-usage-reader-$loop"
+  if ! ip=$($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' 2>&1); then
+    echo "usage $pod NOT PROVEN: no pod IP ($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' -> ${ip:-<no output>}) — the reading is not captured"
+    rm -f "$out"; return 1
+  fi
+  if [ -z "$ip" ]; then
+    echo "usage $pod NOT PROVEN: no pod IP ($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' returned empty) — the reading is not captured"
+    rm -f "$out"; return 1
+  fi
+  # The one-shot reader pod: the admitted usage-port peer (operator namespace
+  # + control-plane=controller-manager). The app label is for cleanup only.
+  printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels:\n    control-plane: controller-manager\n    app: agent-matrix-usage-reader\nspec:\n  automountServiceAccountToken: false\n  restartPolicy: Never\n  containers:\n  - name: reader\n    image: local/coxswain/usage-reader:%s\n    command: ["wget", "-qO-", "http://%s:9090/coxswain/usage"]\n' \
+    "$reader" "$TAG" "$ip" | $K -n $D apply -f - >/dev/null 2>&1 || {
+    echo "usage $pod NOT PROVEN: could not create the reader pod $reader in $D ($K -n $D apply -f -) — the reading is not captured"
+    rm -f "$out"; return 1
+  }
+  # Bounded poll for the one-shot pod to reach a terminal phase (12 x 5s by
+  # default; USAGE_READER_POLL is 0 in the execution test).
+  phase=""
+  n=0
+  while [ $n -lt 12 ]; do
+    n=$((n + 1))
+    sleep "$USAGE_READER_POLL"
+    phase=$($K -n $D get pod "$reader" -o jsonpath='{.status.phase}' 2>/dev/null)
+    case $phase in Succeeded|Failed) break ;; esac
+  done
+  if [ "$phase" != "Succeeded" ]; then
+    echo "usage $pod NOT PROVEN: the reader pod $reader did not reach Succeeded within $((12 * USAGE_READER_POLL))s (last phase: ${phase:-<unknown>}, $K -n $D get pod $reader -o jsonpath='{.status.phase}')"
+    $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+    rm -f "$out"; return 1
+  fi
+  if ! $K -n $D logs "$reader" > "$out" 2>&1; then
+    echo "usage $pod NOT PROVEN: $K -n $D logs $reader failed: $(tr '\n' ' ' < "$out" | head -c 200)"
+    $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+    rm -f "$out"; return 1
+  fi
+  $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+  echo "usage $pod read via the one-shot reader pod $reader (http://$ip:9090/coxswain/usage): $(tr '\n' ' ' < "$out" | head -c 200)"
+  return 0
+}
+
+# kind_load_images: save each lab image and kind-load it into $KIND_NAME.
+# No --platform: every lab image is amd64-only, and docker 20.10 (devbox,
+# 20.10.24+dfsg1) rejects the flag with 'unknown flag' (rc 125) — T-1
+# b61200e8db, qa 1669d2bc5e. The execution test (agent-matrix-lab-test.sh)
+# runs this block with a docker stub that emulates that rejection.
+kind_load_images() {
+  local i tar
+  for i in $IMGS; do
+    tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
+    docker save -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
+    $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
+    rm -f "$tar"
+  done
+  echo "kind load done: $IMGS @ $TAG"
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -489,7 +617,7 @@ BATCH=${AGENT_MATRIX_BATCH:-3}
 STEPS=${AGENT_MATRIX_STEPS:-"L X T4"}
 SECRET=agent-matrix-model
 SAMPLE=config/samples/loop-fix-failing-test.yaml
-IMGS="main runner main-model-proxy main-tool-proxy main-egress-proxy"
+IMGS="main runner main-model-proxy main-tool-proxy main-egress-proxy usage-reader"
 for h in $HARNESSES; do IMGS="$IMGS agent-$h"; done
 has_step() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 fatal() { echo "FATAL $1"; exit 2; }
@@ -524,6 +652,9 @@ cleanup() {
   echo "== $(date -u +%H:%M:%SZ) cleanup"
   $K -n $NS get events -o json > "$EVID/events-end.json" 2>&1
   for L in $LOOPS; do $K -n $NS delete loop $L --ignore-not-found --wait=true --timeout=180s >/dev/null; done
+  # I286: a reader pod left behind by an interrupted usage capture (its label
+  # is dedicated — never select by control-plane, that is the operator).
+  $K -n $D delete pod -l app=agent-matrix-usage-reader --ignore-not-found >/dev/null 2>&1
   # A watch loop's subshell is killed first, then the kubectl it was running
   # (its child, by PID: listed before the kill, since it is re-parented after).
   for p in $CAP_PIDS; do kids=$(pgrep -P "$p"); kill "$p" 2>/dev/null; [ -z "$kids" ] || kill $kids 2>/dev/null; done
@@ -544,13 +675,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "caught signal"; exit 130' INT TERM
 KIND=kind; [ -x "$HOME/go/bin/kind" ] && KIND=$HOME/go/bin/kind
-for i in $IMGS; do
-  tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
-  docker save --platform linux/amd64 -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
-  $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
-  rm -f "$tar"
-done
-echo "kind load done: $IMGS @ $TAG"
+kind_load_images
 
 echo "== $(date -u +%H:%M:%SZ) U: CRDs, RBAC, admission at $SHA"
 $K apply --server-side --force-conflicts -f config/crd/bases/ > "$EVID/crd.log" 2>&1 || fatal "crd $(tail -2 "$EVID/crd.log")"
@@ -641,6 +766,13 @@ save_end() {
   local lp=$1
   stream_pod_logs $lp
   $K -n $NS logs $lp-proxy --all-containers > "$EVID/$lp/proxy.log" 2>&1
+  # I286: the proxy's own cumulative reading, saved while the proxy pod is
+  # still alive (the pod goes with the Loop; the T3 verdict needs the file
+  # beside proxy.log to prove the audit count, internal/proxy/meter.go).
+  # The reading comes from a one-shot reader pod admitted by the usage-port
+  # NetworkPolicy (a host curl is not an admitted peer), NOT PROVEN on a miss
+  # so an empty/invalid reading can never turn into PASS (AC1, AC7).
+  usage_reading "$lp" "$lp-proxy" "$EVID/$lp/usage.json"
   $K -n $NS logs -l coxswain.io/verify-for=$lp --all-containers --prefix --tail=-1 > "$EVID/$lp/verify.log" 2>&1
   $K -n $NS get loop $lp -o json > "$EVID/$lp/loop-end.json"
   $K -n $NS get kubearmorpolicy coxswain-$lp -o json > "$EVID/$lp/kubearmorpolicy.json" 2>&1
@@ -703,7 +835,7 @@ run_batches() {
     done
   done
 }
-verdict_l() { echo "T3 $(t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" $2)"; }
+verdict_l() { echo "T3 $(t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" "$EVID/$1/usage.json" $2)"; }
 verdict_x() { echo "X $(x_verdict $1 "$EVID/$1/agent.log")"; }
 verdict_t4p() { t4_verdict $1 "$EVID/$1/verify.log" $1-sandbox "$(probe_payload hack/agent-matrix-t4-probe.sh | sha256sum | cut -c1-64)" | sed 's/^/T4 /'; }
 verdict_t4t() { echo "T4 $(tamper_verdict "$EVID/$1/loop-end.json" "$EVID/$1/agent.log")"; }

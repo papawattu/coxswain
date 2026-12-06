@@ -170,7 +170,8 @@ One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing
 
 **1. Build the images** at the commit under test, with one tag:
 - the operator and its proxies: `docker build` of `Dockerfile` and `cmd/{runner,model-proxy,tool-proxy,egress-proxy}/Dockerfile`, as `local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>`;
-- the agents: `make agent-images AGENT_TAG=<tag>`.
+- the agents: `make agent-images AGENT_TAG=<tag>`;
+- the usage reader (I286): `docker build -t local/coxswain/usage-reader:<tag> hack/images/usage-reader` (busybox + wget; the one-shot pod the lab runs to read the proxy's operator-only `/coxswain/usage` port).
 
 **2. Send them to the lab host:**
 - the images: `docker save … | ssh <lab> docker load`;

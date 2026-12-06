@@ -8,7 +8,10 @@
 #     outputs captured from the R6 kind run (hack/testdata/agent-matrix, copied
 #     byte for byte) and on the probe's own output;
 #   - the REAL lab script's preflight with stubbed kubectl and docker: a missing
-#     image stops it before any cluster change.
+#     image stops it before any cluster change;
+#   - the REAL lab script's image-load block (kind_load_images) with docker and
+#     kind stubbed: the harness must not use `docker save --platform` (devbox's
+#     docker 20.10.24 rejects it — T-1 b61200e8db, qa 1669d2bc5e);
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="$ROOT/hack/testdata/agent-matrix"
@@ -123,16 +126,36 @@ done
 manifest t-r runner l $S e m sec > "$T/runner.yaml"
 python3 -c 'import sys,yaml; a=yaml.safe_load(open(sys.argv[1]))["spec"]["agent"]; assert "harness" not in a, a' "$T/runner.yaml" || fail "the runner Loop must not set a harness"
 
-# T3 on R6's real outputs.
+# T3 on R6's real outputs. I286: the verdict now also takes the proxy's own
+# /coxswain/usage reading. The testdata runs predate the capture, so the
+# reading is reconstructed from the run's own saved budget: status.budget
+# last* IS the operator's last read from that meter (loop_p2d_budget.go
+# stores the reading's fields verbatim).
+make_reading() { # <loop-end.json> <out> [python-dict of field overrides]
+  python3 - "$1" "$2" "${3:-}" <<'PY'
+import json, sys
+l = json.load(open(sys.argv[1])); b = l["status"]["budget"]
+r = {"bootID": b.get("lastBootID"), "promptTokens": b.get("lastPromptTokens"),
+     "completionTokens": b.get("lastCompletionTokens"), "requests": b.get("lastRequests"),
+     "unmeteredRequests": b.get("lastUnmeteredRequests") or 0, "sinceStart": b.get("lastUsageReadAt")}
+if len(sys.argv) > 3 and sys.argv[3]: r.update(eval(sys.argv[3]))
+json.dump(r, open(sys.argv[2], "w"))
+PY
+}
+make_reading "$TD/c-hermes.loop-end.json" "$T/c.reading"      # 21 requests, 12 unmetered
+make_reading "$TD/r6-pi.loop-end.json" "$T/r6pi.reading"      # 32 requests
+make_reading "$TD/r6-opencode.loop-end.json" "$T/r6oc.reading"  # 9 requests
 # R6's proxy (before #549) wrote no "path": its 200s cannot be classified.
-t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" pi > "$T/o"
+t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
 want "$T/o" "NOT PROVEN r6-pi phase=Succeeded pr=26 blocked=5 proxy=32 lines, 32 x 200 (0 on a completion path), 32 metered" "R6 r6-pi (no audit path) is NOT PROVEN"
 want "$T/o" "32 x 200 have no path in the audit line" "names the missing path"
+want "$T/o" "usage: audit=32 == reading requests=32 (unmetered=0); boot=bc2833429c2ba8766407d3d3e71fd7b4 (1 start in log, budget lastBootID matches)" "I286: the count and the boot match on the real run"
 wantnot "$T/o" "PASS" "a proxy log without paths is never PASS"
 # The 11-29 hermes run on #549's proxy: four unmetered 200s, none on a
 # completion path (a model listing and /version), so it PASSes and lists them.
-t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" hermes > "$T/o"
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/c.reading" hermes > "$T/o"
 want "$T/o" "PASS m-hermes phase=Succeeded pr=37 blocked=0 proxy=21 lines, 13 x 200 (9 on a completion path), 9 metered; unmetered: /v1/models x2 (not a completion path), /version x2 (not a completion path)" "the real hermes run is a PASS that lists its unmetered paths"
+want "$T/o" "usage: audit=21 == reading requests=21 (unmetered=12); boot=ecf012240c128f31c8510a3c16983e92 (1 start in log, budget lastBootID matches)" "I286 AC4/AC6: the audit count equals the reading and the boot matches"
 # Mutation of the real log: one completion 200 loses its usage -> FAIL.
 python3 - "$TD/c-hermes.proxy.log" "$T/c-unmet.log" <<'PY2'
 import sys
@@ -144,25 +167,202 @@ with open(sys.argv[2], "w") as out:
         out.write(line)
 assert done
 PY2
-t3_verdict "$TD/c-hermes.loop-end.json" "$T/c-unmet.log" hermes > "$T/o"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/c-unmet.log" "$T/c.reading" hermes > "$T/o"
 want "$T/o" "FAIL m-hermes" "an unmetered completion 200 fails"
 want "$T/o" "unmetered completion 200s: 1 of 9" "counts it"
 want "$T/o" "/v1/chat/completions x1" "names its path"
-t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" runner > "$T/o"
+t3_verdict "$TD/r6-pi.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" runner > "$T/o"
 want "$T/o" "FAIL r6-pi" "a harness Loop judged as the runner (RunnerImageSet wanted) fails"
-t3_verdict "$TD/r6-opencode.loop-end.json" "$TD/r6-pi.proxy.log" opencode > "$T/o"
+t3_verdict "$TD/r6-opencode.loop-end.json" "$TD/r6-pi.proxy.log" "$T/r6oc.reading" opencode > "$T/o"
 want "$T/o" "FAIL r6-opencode" "R6 r6-opencode (Judge false) fails"
 want "$T/o" "JudgeVerdict=('False', 'Judged')" "names the Judge"
 want "$T/o" "MemoryWriteDone=('True', 'LessonsWithheld')" "names the withheld lessons"
+want "$T/o" "audit count 32 != reading requests 9 (unmeteredRequests 0)" "I286: the audit count and the reading disagree (the loop-end and the log are from different runs)"
 grep -v '"source":"model-proxy"' "$TD/c-hermes.proxy.log" > "$T/noaudit.log"
-t3_verdict "$TD/c-hermes.loop-end.json" "$T/noaudit.log" hermes > "$T/o"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/noaudit.log" "$T/c.reading" hermes > "$T/o"
 want "$T/o" "no completion-path 200 in the model proxy's audit" "no audit lines fail"
+want "$T/o" "audit count 0 != reading requests 21" "I286: the empty audit log disagrees with the reading"
 python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); l["status"]["phase"]="Implementing"; json.dump(l,open(sys.argv[2],"w"))' "$TD/r6-pi.loop-end.json" "$T/running.json"
-t3_verdict "$T/running.json" "$TD/r6-pi.proxy.log" pi > "$T/o"
+t3_verdict "$T/running.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
 want "$T/o" "NOT PROVEN r6-pi: phase Implementing is not terminal" "an unfinished Loop is NOT PROVEN"
-t3_verdict "$T/none.json" "$TD/r6-pi.proxy.log" pi > "$T/o"
+t3_verdict "$T/none.json" "$TD/r6-pi.proxy.log" "$T/r6pi.reading" pi > "$T/o"
 want "$T/o" "NOT PROVEN" "no status is NOT PROVEN"
 wantnot "$T/o" "PASS" "no status is never PASS"
+
+# I286: the reading gates the verdict — a missing, empty, or malformed
+# reading is NOT PROVEN, never PASS (AC1/AC7); a count or boot mismatch is
+# named with both numbers.
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/absent.json" hermes > "$T/o"
+want "$T/o" "NOT PROVEN" "a missing reading is NOT PROVEN"
+want "$T/o" "no usage reading saved (usage.json missing or empty)" "names the gap"
+wantnot "$T/o" "PASS" "a missing reading is never PASS"
+: > "$T/empty.reading"
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/empty.reading" hermes > "$T/o"
+want "$T/o" "no usage reading saved (usage.json missing or empty)" "an empty reading is NOT PROVEN"
+wantnot "$T/o" "PASS" "an empty reading is never PASS"
+echo "metering disabled" > "$T/text.reading"
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/text.reading" hermes > "$T/o"
+want "$T/o" "usage reading is not JSON with numeric .requests/.unmeteredRequests: metering disabled" "a non-JSON reading prints its content"
+wantnot "$T/o" "PASS" "a non-JSON reading is never PASS"
+echo '{"bootID":"ecf012240c128f31c8510a3c16983e92","requests":"21","unmeteredRequests":12}' > "$T/str.reading"
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/str.reading" hermes > "$T/o"
+want "$T/o" "usage reading is not JSON with numeric .requests/.unmeteredRequests" "a non-numeric count is NOT PROVEN"
+make_reading "$TD/c-hermes.loop-end.json" "$T/mismatch.reading" '{"requests": 22}'
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/mismatch.reading" hermes > "$T/o"
+want "$T/o" "FAIL m-hermes" "a count mismatch is a FAIL, not PASS"
+want "$T/o" "audit count 21 != reading requests 22 (unmeteredRequests 12)" "names both numbers"
+wantnot "$T/o" "audit=21 == reading requests=22" "the line does not claim equality it cannot show"
+make_reading "$TD/c-hermes.loop-end.json" "$T/boot.reading" '{"bootID": "deadbeef"}'
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/boot.reading" hermes > "$T/o"
+want "$T/o" "NOT PROVEN" "a boot change is NOT PROVEN"
+want "$T/o" "boot change: reading bootID deadbeef != status.budget.lastBootID ecf012240c128f31c8510a3c16983e92" "names both boots"
+wantnot "$T/o" "PASS" "a boot change is never PASS"
+make_reading "$TD/c-hermes.loop-end.json" "$T/nobootid.reading" '{"bootID": ""}'
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/nobootid.reading" hermes > "$T/o"
+want "$T/o" "the reading has no bootID" "a bootless reading is NOT PROVEN"
+make_reading "$TD/c-hermes.loop-end.json" "$T/allunmet.reading" '{"unmeteredRequests": 21}'
+t3_verdict "$TD/c-hermes.loop-end.json" "$TD/c-hermes.proxy.log" "$T/allunmet.reading" hermes > "$T/o"
+want "$T/o" "zero metered requests proves nothing" "an all-unmetered reading proves nothing (R28 I92)"
+sed '/usage endpoint listening/d' "$TD/c-hermes.proxy.log" > "$T/nostart.log"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/nostart.log" "$T/c.reading" hermes > "$T/o"
+want "$T/o" "no proxy start line in the saved log" "a log without the start line cannot establish the boot"
+{ cat "$TD/c-hermes.proxy.log"; echo '2026/11/29 15:20:00 usage endpoint listening on 0.0.0.0:9090'; } > "$T/twostarts.log"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/twostarts.log" "$T/c.reading" hermes > "$T/o"
+want "$T/o" "the saved log shows 2 proxy starts" "two starts in the saved log are NOT PROVEN"
+
+# I286 execution test: usage_reading runs the REAL changed block with a
+# stubbed kubectl on PATH (T-1's acceptance). The architect's mechanism: the
+# 9090 usage port admits only the operator namespace + control-plane=
+# controller-manager pods (loop_controller.go P2b/ADR-0009), so the reading
+# comes from a one-shot reader pod (busybox wget), not a host curl — the
+# block is therefore all kubectl, and the stub logs every call (positive
+# control), serves the pod IP / phase / reading body from files, and saves
+# the reader pod's spec (apply stdin) for the admitted-peer checks.
+STUB="$T/stubbin"; mkdir -p "$STUB"
+cat > "$STUB/kubectl" <<'EOS'
+#!/usr/bin/env bash
+echo "kubectl $*" >> "$KSTUB_LOG"
+case "$*" in
+  *"get pod m-hermes-proxy -o jsonpath={.status.podIP}"*)
+    if [ -f "$KSTUB_IP_FILE" ]; then cat "$KSTUB_IP_FILE"; exit 0; fi
+    echo "Error from server (NotFound): pods \"m-hermes-proxy\" not found" >&2; exit 1 ;;
+  *"-n coxswain-system apply -f -"*)
+    cat > "$KSTUB_APPLY_FILE"
+    if [ ! -f "$KSTUB_APPLY_OK" ]; then echo "Error from server (Invalid): unable to recognize" >&2; exit 1; fi
+    echo "pod/agent-matrix-usage-reader-m-hermes created"; exit 0 ;;
+  *"get pod agent-matrix-usage-reader-m-hermes -o jsonpath={.status.phase}"*)
+    cat "$KSTUB_PHASE_FILE" 2>/dev/null; exit 0 ;;
+  *"logs agent-matrix-usage-reader-m-hermes"*)
+    if [ -f "$KSTUB_BODY_FILE" ]; then cat "$KSTUB_BODY_FILE"; exit 0; fi
+    echo "Error from server (NotFound): container reader has no log directory" >&2; exit 1 ;;
+  *"delete pod agent-matrix-usage-reader-m-hermes"*) exit 0 ;;
+esac
+echo "unexpected kubectl call: $*" >&2; exit 1
+EOS
+chmod +x "$STUB/kubectl"
+export KSTUB_LOG="$T/usage-stub.log" KSTUB_IP_FILE="$T/ip" KSTUB_APPLY_FILE="$T/apply.yaml" KSTUB_APPLY_OK="$T/apply-ok" KSTUB_PHASE_FILE="$T/phase" KSTUB_BODY_FILE="$T/curlbody"
+: > "$KSTUB_LOG"
+PATH="$STUB:$PATH"
+# Used by the sourced usage_reading (shellcheck can't see through the source).
+export K="kubectl --context kind-test" NS=samples D=coxswain-system TAG=tag1
+export USAGE_READER_POLL=0
+# match: the stubs serve a pod IP, admit the reader pod, reach Succeeded and
+# log the reading; the file is saved beside proxy.log and the line reports it.
+echo 10.10.10.10 > "$KSTUB_IP_FILE"
+touch "$KSTUB_APPLY_OK"
+echo Succeeded > "$KSTUB_PHASE_FILE"
+make_reading "$TD/c-hermes.loop-end.json" "$T/c.reading"
+cp "$T/c.reading" "$KSTUB_BODY_FILE"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o"
+want "$T/o" "usage m-hermes-proxy read via the one-shot reader pod agent-matrix-usage-reader-m-hermes (http://10.10.10.10:9090/coxswain/usage)" "the reading is captured while the pod is alive"
+want "$T/usage.json" '"requests": 21' "the saved file is the reading"
+# the created pod is the admitted peer: operator namespace + the label, the
+# reader image, and the wget of the usage port.
+want "$KSTUB_APPLY_FILE" "control-plane: controller-manager" "the reader pod carries the admitted peer label"
+want "$KSTUB_APPLY_FILE" "automountServiceAccountToken: false" "the reader pod mounts no service account token"
+want "$KSTUB_APPLY_FILE" "local/coxswain/usage-reader:tag1" "the reader pod runs the busybox reader image"
+want "$KSTUB_APPLY_FILE" 'command: ["wget", "-qO-", "http://10.10.10.10:9090/coxswain/usage"]' "the reader pod wgets the usage port"
+# positive control: the exact kubectl calls.
+want "$KSTUB_LOG" 'kubectl --context kind-test -n samples get pod m-hermes-proxy -o jsonpath={.status.podIP}' "positive control: the pod IP call"
+want "$KSTUB_LOG" 'kubectl --context kind-test -n coxswain-system apply -f -' "positive control: the reader pod is created in the operator namespace"
+want "$KSTUB_LOG" 'kubectl --context kind-test -n coxswain-system get pod agent-matrix-usage-reader-m-hermes -o jsonpath={.status.phase}' "positive control: the bounded poll reads the pod phase"
+want "$KSTUB_LOG" 'kubectl --context kind-test -n coxswain-system logs agent-matrix-usage-reader-m-hermes' "positive control: the reading comes from the reader pod's logs"
+want "$KSTUB_LOG" 'kubectl --context kind-test -n coxswain-system delete pod agent-matrix-usage-reader-m-hermes --ignore-not-found' "positive control: the reader pod is deleted again"
+# kubectl fails getting the IP (no pod): NOT PROVEN with the failing output, no file.
+rm -f "$KSTUB_IP_FILE" "$T/usage.json"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
+want "$T/o" "usage m-hermes-proxy NOT PROVEN: no pod IP" "no pod IP is NOT PROVEN"
+want "$T/o" 'pods "m-hermes-proxy" not found' "prints the failing output"
+[ ! -e "$T/usage.json" ] || fail "a failed capture leaves no usage.json (the verdict must see the gap)"
+# kubectl succeeds but the pod has no IP (not Running): NOT PROVEN.
+: > "$KSTUB_IP_FILE"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
+want "$T/o" "returned empty" "an empty pod IP is NOT PROVEN"
+# the reader pod cannot be created: NOT PROVEN, no file.
+echo 10.10.10.10 > "$KSTUB_IP_FILE"; rm -f "$KSTUB_APPLY_OK"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
+want "$T/o" "NOT PROVEN: could not create the reader pod agent-matrix-usage-reader-m-hermes in coxswain-system" "a failed reader pod is NOT PROVEN"
+[ ! -e "$T/usage.json" ] || fail "a failed reader pod leaves no usage.json"
+# the reader pod never reaches Succeeded (stuck Running): NOT PROVEN.
+touch "$KSTUB_APPLY_OK"; echo Running > "$KSTUB_PHASE_FILE"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
+want "$T/o" "did not reach Succeeded within 0s (last phase: Running" "a non-terminal reader pod is NOT PROVEN"
+# the reader pod's logs are unavailable: NOT PROVEN with kubectl's output.
+echo Succeeded > "$KSTUB_PHASE_FILE"; rm -f "$KSTUB_BODY_FILE"
+usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
+want "$T/o" "NOT PROVEN: kubectl --context kind-test -n coxswain-system logs agent-matrix-usage-reader-m-hermes failed" "a failed logs is NOT PROVEN"
+want "$T/o" "has no log directory" "prints the failing output"
+[ ! -e "$T/usage.json" ] || fail "a failed logs leaves no usage.json"
+
+# I286/T-1 b61200e8db: the REAL kind_load_images, with a stubbed docker and
+# kind on PATH. The docker stub emulates devbox's docker 20.10.24 (qa
+# 1669d2bc5e): `docker save --platform` is rejected with 'unknown flag:
+# --platform' (rc 1). If the flag is put back, the stub rejects it, the
+# positive control fails, and kind_load_images dies on its fatal — red.
+DS="$T/stubbin3"; mkdir -p "$DS"
+cat > "$DS/docker" <<'EOS'
+#!/usr/bin/env bash
+echo "docker $*" >> "${DSTUB_LOG:-/dev/null}"
+[ "${1:-}" = "save" ] || exit 0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --platform) echo "docker: unknown flag: --platform" >&2; echo "See 'docker save --help'." >&2; exit 1 ;;
+    -o) shift; [ $# -gt 0 ] || { echo "docker: flag needs an argument: -o" >&2; exit 1; }; echo tar > "$1" ;;
+  esac
+  shift
+done
+exit 0
+EOS
+cat > "$DS/kind" <<'EOS'
+#!/usr/bin/env bash
+echo "kind $*" >> "${DSTUB_LOG:-/dev/null}"
+[ "${1:-}" = "load" ] || exit 0
+[ -s "$3" ] || { echo "kind: open $3: no such file or directory" >&2; exit 1; }
+exit 0
+EOS
+chmod +x "$DS/docker" "$DS/kind"
+PATH="$DS:$PATH"
+# Positive control: the stub rejects --platform like devbox's docker does
+# (real devbox docker 20.10.24: rc 125, 'unknown flag: --platform'). Own log:
+# the call is the emulation, and must not count as the harness's use.
+DSTUB_LOG="$T/emul-stub.log"; export DSTUB_LOG
+if docker save --platform linux/amd64 -o "$T/emul.tar" local/coxswain/main:tag1 2> "$T/emul.err"; then
+  fail "the docker stub must reject --platform like devbox's docker 20.10.24"
+fi
+want "$T/emul.err" "unknown flag: --platform" "the stub emulates devbox's docker 20.10.24 (qa 1669d2bc5e)"
+DSTUB_LOG="$T/docker-stub.log"; export DSTUB_LOG
+: > "$DSTUB_LOG"
+export IMGS="main usage-reader" TAG=tag1 KIND=kind KIND_NAME=kind-test
+EVID="$T/kload"; mkdir -p "$EVID"
+fatal() { echo "FATAL: $*" >&2; exit 2; }  # as in the run section
+kind_load_images > "$T/o"
+want "$T/o" "kind load done: main usage-reader @ tag1" "every lab image is saved and kind-loaded"
+want "$DSTUB_LOG" "docker save -o " "docker save is called in the plain form"
+want "$DSTUB_LOG" "local/coxswain/main:tag1" "main is saved"
+want "$DSTUB_LOG" "local/coxswain/usage-reader:tag1" "the reader image is saved"
+wantnot "$DSTUB_LOG" "--platform" "devbox's docker 20.10.24 has no --platform for save"
+want "$DSTUB_LOG" "agent-matrix-usage-reader." "the reader's tar is kind-loaded"
+want "$DSTUB_LOG" "--name kind-test" "the lab cluster is targeted"
 
 # X on R6's real runner log.
 x_verdict mx-runner "$TD/r6x-runner.agent.log" > "$T/o"

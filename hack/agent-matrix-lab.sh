@@ -51,7 +51,9 @@
 # Parameters (env):
 #   AGENT_MATRIX_CONTEXT    kubectl context (default kind-ref)
 #   AGENT_MATRIX_KIND       kind cluster name (default: the context minus "kind-")
-#   AGENT_MATRIX_CHECKOUT   the lab's coxswain checkout (default ~/projects/coxswain)
+#   AGENT_MATRIX_CHECKOUT   the lab's coxswain repo (default ~/projects/coxswain);
+#     the run executes from its own worktree of the run SHA — the shared
+#     checkout is never detached (I282, R43 D91(a))
 #   AGENT_MATRIX_EVID       evidence dir (default ~/agent-matrix-evidence/<tag>)
 #   AGENT_MATRIX_LOG / AGENT_MATRIX_PIDFILE   (default ~/agent-matrix-<tag>.log / .pid)
 #   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default samples)
@@ -62,7 +64,8 @@
 #   AGENT_MATRIX_BATCH      Loops at a time (default 3)
 # Restore on exit (also on a signal): every Loop and AgentPolicy it made, the
 # model Secret, the label and RoleBinding it added, main's CRDs, the operator's
-# old image and args, and the checkout's old HEAD.
+# old image and args, and its run worktree (the shared checkout was never
+# touched — I282).
 # shellcheck disable=SC2086
 
 # ----- pure functions (hack/agent-matrix-lab-test.sh runs these) -----------
@@ -608,6 +611,34 @@ kind_load_images() {
   echo "kind load done: $IMGS @ $TAG"
 }
 
+# I282 (R43 D91(a), T-16): the run executes from its own worktree of the run
+# SHA. The shared checkout (AGENT_MATRIX_CHECKOUT) is only the repo the
+# worktree is made from — it is never detached, so readers of the shared tree
+# always see main. Before 2026-12-06 the run did `git checkout --detach $SHA`
+# in the shared tree and restored it on exit: for up to ~73 minutes the
+# shared tree sat at the run SHA, and the restore depended on the exit path
+# running (the 01:56/02:13/03:38 shared-tree reflog entries were this).
+wt_run_start() {
+  # called from $CHECKOUT (the repo); on success the cwd is a fresh worktree
+  # at $SHA. A failure leaves no worktree and the cwd in $CHECKOUT.
+  git -C "$CHECKOUT" worktree prune >/dev/null 2>&1
+  WT=$(mktemp -d "${TMPDIR:-/tmp}/agent-matrix-wt.XXXXXX") || return 1
+  git -C "$CHECKOUT" worktree add --detach "$WT" "$SHA" >/dev/null || { rm -rf "$WT"; WT=; return 1; }
+  cd "$WT" || { git -C "$CHECKOUT" worktree remove --force "$WT" >/dev/null 2>&1; WT=; return 1; }
+}
+wt_run_end() {
+  # removes the run worktree and returns the cwd to the shared checkout (the
+  # restore's CRD apply then reads the shared tree's manifests). --force: the
+  # run leaves untracked files (bin/kustomize). A failed remove warns; the
+  # prune keeps the repo's worktree list clean.
+  [ -n "$WT" ] || return 0
+  git -C "$CHECKOUT" worktree remove --force "$WT" >/dev/null 2>&1 || {
+    echo "WARN: run worktree $WT left behind; git -C $CHECKOUT worktree prune"
+    git -C "$CHECKOUT" worktree prune >/dev/null 2>&1
+  }
+  cd "$CHECKOUT" 2>/dev/null || true
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -663,11 +694,8 @@ $K -n kubearmor get pods -o json > "$EVID/kubearmor-pods.json" 2>&1
 UNSERVED=$(unserved_bpf_nodes "$EVID/nodes.json" "$EVID/kubearmor-pods.json")
 [ -z "$UNSERVED" ] || fatal "the operator would hold every Loop (NodeNotEnforcing): no Ready KubeArmor agent on BPF-labelled node(s): ${UNSERVED//$'\n'/ }"
 $K -n $D get $DEP -o yaml > "$EVID/deploy-before.yaml"
-RETURN=$(git rev-parse HEAD)
-git checkout -q --detach "$SHA" && git log --oneline -1
-make kustomize >/dev/null 2>&1 || fatal "make kustomize"
-if has_step LEARN; then go build -o "$EVID/kubectl-cox" ./cmd/kubectl-cox || fatal "build kubectl-cox"; fi
-CAP_PIDS=; LOOPS=; POLICIES=; CHG_RB=; CHG_LABEL=; CHG_SECRET=; CHG_DEPLOY=; DONE=
+RUNHEAD=$(git rev-parse HEAD)
+CAP_PIDS=; LOOPS=; POLICIES=; CHG_RB=; CHG_LABEL=; CHG_SECRET=; CHG_DEPLOY=; DONE=; WT=
 cleanup() {
   [ -n "$DONE" ] && return 0; DONE=1
   echo "== $(date -u +%H:%M:%SZ) cleanup"
@@ -683,18 +711,22 @@ cleanup() {
   [ -n "$CHG_SECRET" ] && $K -n $NS delete secret $SECRET --ignore-not-found
   [ -n "$CHG_LABEL" ] && $K -n $NS label secret samples-git-cred coxswain.io/usable- >/dev/null
   [ -n "$CHG_RB" ] && $K -n $NS delete rolebinding coxswain-secret-reader --ignore-not-found
-  git checkout -q --detach "$RETURN"
+  wt_run_end
   if [ -n "$CHG_DEPLOY" ]; then
     $K apply --server-side --force-conflicts -f config/crd/bases/ > "$EVID/crd-restore.log" 2>&1
-    echo "restored CRDs from $RETURN: $(grep -c 'serverside-applied' "$EVID/crd-restore.log")"
+    echo "restored CRDs from the shared checkout $(git log --oneline -1): $(grep -c 'serverside-applied' "$EVID/crd-restore.log")"
     $K -n $D patch $DEP --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":$OLDARGS}]" >/dev/null
     $K -n $D set image $DEP manager="$OLD" >/dev/null; $K -n $D rollout status $DEP --timeout=240s
     echo "restored args == old: $([ "$($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].args}')" = "$OLDARGS" ] && echo yes || echo NO)"
   fi
-  echo "loops left: $($K get loops -A --no-headers 2>/dev/null | grep -c .); agentpolicies left in $NS: $($K -n $NS get agentpolicies --no-headers 2>/dev/null | grep -c .); operator: $($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}'); checkout: $(git log --oneline -1)"
+  echo "loops left: $($K get loops -A --no-headers 2>/dev/null | grep -c .); agentpolicies left in $NS: $($K -n $NS get agentpolicies --no-headers 2>/dev/null | grep -c .); operator: $($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}'); shared checkout: $(git log --oneline -1) (was $RUNHEAD before the run)"
 }
 trap cleanup EXIT
 trap 'echo "caught signal"; exit 130' INT TERM
+wt_run_start || fatal "run worktree for $SHA (the shared checkout stays on $RUNHEAD)"
+echo "== run worktree: $WT @ $(git log --oneline -1); the shared checkout $CHECKOUT stays on $RUNHEAD"
+make kustomize >/dev/null 2>&1 || fatal "make kustomize"
+if has_step LEARN; then go build -o "$EVID/kubectl-cox" ./cmd/kubectl-cox || fatal "build kubectl-cox"; fi
 KIND=kind; [ -x "$HOME/go/bin/kind" ] && KIND=$HOME/go/bin/kind
 kind_load_images
 

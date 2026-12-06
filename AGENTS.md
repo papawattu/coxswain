@@ -205,6 +205,10 @@ make test       # Run unit tests
   verified (a kind test, a log, a repro); otherwise state that the cause is
   unknown and the observation is unexplained. Don't write a confident cause
   that a test disproves.
+- **Evidence captures open with a `# sha:` header** (R42 I168). Every capture
+  (a log or evidence file) opens with `# sha: $(git rev-parse HEAD)`, one run
+  per file, and a capture that carries no sha line says so in a labelled
+  `# NOTE` header (the shape #344's note 3b used).
 - Any shell script embedded in Go (Job or init-container scripts) has an
   **execution test**: it runs the real generated script with only path or host
   constants substituted, before any kind run. A standalone hack script (e.g.

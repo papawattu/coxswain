@@ -53,7 +53,7 @@ slices created by defects land through the normal build→review→merge loop.
 
 ## Assumptions to confirm (open)
 
-- **A1. Which owner repos?** The day-to-day dogfood target. **D140 = a new,
+- **A1. Which owner repos?** The day-to-day dogfood target. **D156 = a new,
   simple web-based todo application** (created fresh for this phase). Rationale:
   a small, self-contained, well-understood app is the cleanest dogfood target —
   its defects are easy to root-cause (no existing complexity to confuse the
@@ -62,7 +62,7 @@ slices created by defects land through the normal build→review→merge loop.
   basic CRUD todo web app), and subsequent dogfood goals are incremental
   features/fixes on top (search, auth, persistence, etc.). This is a new repo,
   not an existing one — no risk of the agent's PRs colliding with real work.
-- **A2. kind-ref vs. the live homelab cluster.** Per D142 the owner wants runs
+- **A2. kind-ref vs. the live homelab cluster.** Per D158 the owner wants runs
   on the live homelab cluster, so dogfood targets **both**: kind-ref
   (isolated, fast, safe — the default for most goals) and the live homelab
   cluster (the real target the owner actually uses day-to-day). Live-cluster
@@ -70,7 +70,7 @@ slices created by defects land through the normal build→review→merge loop.
   egress/secret scoping, owner gate per goal).
 - **A3. Model.** The dogfood harness uses the configured model (qwen3.8-27b on
   the 5090 via vLLM) — the same as the build loop.
-- **A4. Cadence.** Per D141: 5 working days, one real-repo goal per day, each
+- **A4. Cadence.** Per D157: 5 working days, one real-repo goal per day, each
   producing a defect report.
 
 ## Slices
@@ -99,7 +99,7 @@ slices created by defects land through the normal build→review→merge loop.
 **Verification:** A `Loop` with a real (non-planted) `spec.goal` runs
 Planning→Implementing→Verify on kind-ref and produces a PR draft.
 
-### A0.1. Live-homelab-cluster runs (D142)
+### A0.1. Live-homelab-cluster runs (D158)
 
 **Objective:** Run real-repo dogfood goals on the live homelab cluster with
 guardrails so a run cannot disturb owner workloads. The operator and the
@@ -276,7 +276,7 @@ is recorded in-tree.
   Judge advisory; no slice here promotes it to a gate.
 - **arm64 hardware runs** (D137): still deferred. Dogfood runs on amd64
   (kind-ref on the devbox). The "built, not run" caveat carries.
-- **Production homelab cluster use:** *not* deferred — per D142 the owner
+- **Production homelab cluster use:** *not* deferred — per D158 the owner
   wants live-cluster runs. They follow the A0.1 guardrails (dedicated namespace,
   ResourceQuota, egress/secret scoping, CNI fence, owner gate per goal,
   snapshot+rollback). The default target is kind-ref; the live cluster is
@@ -292,7 +292,7 @@ is recorded in-tree.
 - **A P1 defect on a real repo.** If a defect blocks (e.g. a security
   bypass), the dogfood run stops and the slice is P1. *Mitigation:* kind-ref is
   isolated; the owner's repos are behind the GitHub token Secret with
-  read/write scope limited to the run's namespace. **Live-cluster runs** (D142)
+  read/write scope limited to the run's namespace. **Live-cluster runs** (D158)
   add the A0.1 guardrails — dedicated namespace, ResourceQuota, egress/secret
   scoping, CNI fence — so a live run cannot starve owner workloads or reach
   cross-namespace resources. A live-run defect (orphaned resource, quota
@@ -308,7 +308,7 @@ is recorded in-tree.
 
 | ID | Question | Recommendation | Decision |
 |---|---|---|---|
-| D140 | Which owner repos for dogfood? | A new, simple web-based todo application (created fresh for this phase). | **As recommended — a new todo app** (owner, 2026-11-22). |
-| D141 | Dogfood cadence / window? | 5 working days, one real goal/day, each → defect report. | **5 working days** (owner, 2026-11-22). One real goal per day, each producing a defect report. |
-| D142 | Does a real-repo dogfood run ever target the live homelab cluster? | Yes — the owner wants runs on the live homelab cluster. Live-cluster runs follow the A0.1 guardrails (dedicated namespace, ResourceQuota, egress/secret scoping, CNI fence, owner gate per goal, snapshot+rollback). | **Yes — live homelab cluster** (owner, 2026-11-22). See A0.1. |
-| D143 | When to submit the CNCF entry? | After A2's proof is green (the entry cites it). Owner fires the PR. | (pending owner) |
+| D156 | Which owner repos for dogfood? | A new, simple web-based todo application (created fresh for this phase). | **As recommended — a new todo app** (owner, 2026-11-22). |
+| D157 | Dogfood cadence / window? | 5 working days, one real goal/day, each → defect report. | **5 working days** (owner, 2026-11-22). One real goal per day, each producing a defect report. |
+| D158 | Does a real-repo dogfood run ever target the live homelab cluster? | Yes — the owner wants runs on the live homelab cluster. Live-cluster runs follow the A0.1 guardrails (dedicated namespace, ResourceQuota, egress/secret scoping, CNI fence, owner gate per goal, snapshot+rollback). | **Yes — live homelab cluster** (owner, 2026-11-22). See A0.1. |
+| D159 | When to submit the CNCF entry? | After A2's proof is green (the entry cites it). Owner fires the PR. | (pending owner) |

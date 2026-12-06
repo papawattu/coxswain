@@ -67,7 +67,7 @@ This is the first kind run of #513, #515 and #521. kind-ref runs Calico.
 
   **Acceptance:** the next fence-wait PR, #522, is reviewed on the PR before it merges (D145 = (a)).
 
-- [ ] **I277: the Phase 9 plan reuses decision IDs D140–D143**
+- [x] **I277: the Phase 9 plan reuses decision IDs D140–D143** (d434dde)
 
   **Where:** `docs/PLAN-PHASE9-ADOPTION.md:311-314`, plus 10 references in that file.
 

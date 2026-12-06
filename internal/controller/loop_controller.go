@@ -185,6 +185,11 @@ const (
 	// integer; the runner reads it into the per-phase-run model-round cap
 	// (absent leaves the runner's compiled-in default of 25).
 	coxMaxSteps = "COX_MAX_STEPS"
+	// coxPlanMaxBytes is the env var carrying spec.loop.planMaxBytes (T-29);
+	// the runner reads it into PhaseConfig.PlanMaxBytes (absent: the runner's
+	// compiled-in 16384-byte default stands; out of range 1024-65536 the
+	// runner fails at startup).
+	coxPlanMaxBytes = "COX_PLAN_MAX_BYTES"
 	// coxGoal is the env var the operator sets on the agent carrying
 	// spec.goal (S3, GAP 1: the goal was never passed to the agent). COX_* is
 	// I34-protected, so a Loop cannot override it.
@@ -2365,6 +2370,15 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		// surfaces — raise the budget instead of editing the runner image.
 		if s := loop.Spec.Loop.MaxSteps; s != nil && *s > 0 {
 			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxMaxSteps, Value: strconv.Itoa(int(*s))})
+		}
+		// T-29: the PLAN.md cap (spec.loop.planMaxBytes). Operator-set like
+		// the rest of COX_*; absent leaves the runner's compiled-in 16384-byte
+		// default. A value outside 1024-65536 fails the runner at startup
+		// (the CRD rejects the same range at the spec level). Planning runs
+		// need the model, so this rides the hasModel block like the other
+		// runner tuning knobs.
+		if p := loop.Spec.Loop.PlanMaxBytes; p != nil && *p > 0 {
+			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxPlanMaxBytes, Value: fmt.Sprintf("%d", *p)})
 		}
 	}
 	// I42d: when the egress proxy is expected (network allows present, or the

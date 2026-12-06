@@ -451,6 +451,32 @@ computed by the CLI from the plan's exact bytes; a plan change after
 approval invalidates the approval (the operator requires a re-approval
 when the hash differs).
 
+### The plan cap (T-29)
+
+The runner writes the plan to `.coxswain/PLAN.md` at a size cap: **4096
+bytes by default**, configurable per Loop with
+`spec.loop.planMaxBytes` (1024–16384 bytes; the operator wires it to the
+runner as `COX_PLAN_MAX_BYTES`). When the agent's planning answer exceeds
+the cap, the runner cuts `PLAN.md` at the cap and appends a visible
+marker line —
+
+```
+(truncated: the plan exceeded the 4096-byte cap)
+```
+
+— so a cut plan never reaches approval silently missing its end. The
+runner carries `planTruncated: true` in the claim, and the operator
+surfaces the cut as a **`PlanTruncated` condition** (reason
+`PlanTruncated`, plus one Warning event per cut) so
+`kubectl cox describe` says the plan reaching approval is cut. The
+condition is a SURFACE, not a gate: a cut plan still reaches approval
+exactly as before. The remedy is to raise `spec.loop.planMaxBytes` (the
+Implementing phase embeds the same cut file at the same cap, so the
+implementing agent works from exactly the bytes that were approved), or
+to reject the plan and ask for a shorter one. `cox approve` hashes the
+on-disk bytes (marker included), so approval always covers the exact plan
+the runner saw.
+
 ## 7. Forking a Loop
 
 A **fork** seeds a new one-shot Loop from an existing Loop's checkpoint

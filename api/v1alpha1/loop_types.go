@@ -661,6 +661,17 @@ type LoopSettings struct {
 	// +optional
 	MaxSteps *int32 `json:"maxSteps,omitempty"`
 
+	// planMaxBytes caps the PLAN.md the planning run writes (T-29). The
+	// runner cuts a longer answer at the cap and ends the cut file with a
+	// visible truncation marker. Absent uses the runner default (16384
+	// bytes). Raise it for long plans; the operator passes it to the agent
+	// container as COX_PLAN_MAX_BYTES (the runner fails at startup on a
+	// value outside this range).
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=65536
+	// +optional
+	PlanMaxBytes *int32 `json:"planMaxBytes,omitempty"`
+
 	// stallAction is the action taken when the stall detector fires.
 	// +kubebuilder:validation:Enum=Fail;Pause;Continue
 	// +kubebuilder:default=Fail
@@ -1870,6 +1881,17 @@ const (
 	// preserved: the re-hold comes from clearing the PlanApproved condition
 	// + the approval gate, the condition only surfaces the mismatch).
 	PlanMismatchCondition = "PlanMismatch"
+	// PlanTruncatedCondition (T-29) SURFACES the runner's plan truncation:
+	// the runner cuts PLAN.md at the plan cap (spec.loop.planMaxBytes, runner
+	// default 4096 bytes) and, when the agent's answer exceeded the cap,
+	// ends the cut file with a visible marker and claims planTruncated=true.
+	// The operator sets it to True (reason PlanTruncated) with the cap in
+	// the message so `kubectl cox describe` says the plan reaching approval
+	// is cut — the approval flow is unchanged (a cut plan still reaches
+	// approval; the condition makes the cut visible, it is a SURFACE, not a
+	// gate input). A FRESH uncut Planning success claim (the re-plan) sets
+	// it to False (reason PlanComplete).
+	PlanTruncatedCondition = "PlanTruncated"
 	// SecretsUsableCondition (R30 D76/D102) records whether every Secret the
 	// Loop names is opted in for use by the operator. The operator mounts or
 	// presents the three Secret references a Loop names (spec.workspace.

@@ -434,6 +434,19 @@ spec:
                     maximum: 3600
                     minimum: 1
                     type: integer
+                  planMaxBytes:
+                    description: |-
+                      planMaxBytes caps the PLAN.md the planning run writes (T-29). The
+                      runner cuts a longer answer at the cap and ends the cut file with a
+                      visible truncation marker (and claims planTruncated, surfaced as the
+                      PlanTruncated condition). Absent uses the runner default (4096
+                      bytes). Raise it for long plans; the operator passes it to the agent
+                      container as COX_PLAN_MAX_BYTES. The 16384 maximum matches the
+                      deliver Job's PR-body plan cap.
+                    format: int32
+                    maximum: 16384
+                    minimum: 1024
+                    type: integer
                   stallAction:
                     default: Fail
                     description: stallAction is the action taken when the stall detector

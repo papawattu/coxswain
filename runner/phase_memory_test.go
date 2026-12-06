@@ -53,7 +53,7 @@ func TestImplementingPromptIncludesMemoryWhenPresent(t *testing.T) {
 	ws := t.TempDir()
 	writeMemoryFile(t, ws, "abc123def456abcdef", "use cp not mv for the workspace copy")
 
-	got := implementingPrompt(ws, "do the thing")
+	got := implementingPrompt(ws, "do the thing", planMaxBytes)
 	if !strings.Contains(got, "SHARED MEMORY") {
 		t.Fatalf("implementing prompt missing the SHARED MEMORY header:\n%s", got)
 	}
@@ -90,7 +90,7 @@ func TestPromptUnchangedWhenMemoryAbsent(t *testing.T) {
 		"Your plan lives in .coxswain/PLAN.md; do not create a root PLAN.md. " +
 		"End your reply with a summary of the files you changed and the verification you ran.\n\nGOAL:\n" +
 		"do the thing" + lessonsPromptSection()
-	if got := implementingPrompt(ws, "do the thing"); got != wantImpl {
+	if got := implementingPrompt(ws, "do the thing", planMaxBytes); got != wantImpl {
 		t.Fatalf("implementing prompt with absent memory differs from the P5b\n"+
 			"baseline (pre-P5a + lessons section):\nGOT:\n%s\nWANT:\n%s", got, wantImpl)
 	}
@@ -123,7 +123,7 @@ func TestMemoryPromptIsSortedAndBounded(t *testing.T) {
 	big := strings.Repeat("x", memoryFileMaxBytes+100)
 	writeMemoryFile(t, ws, "ccc", big)
 
-	got := implementingPrompt(ws, "do the thing")
+	got := implementingPrompt(ws, "do the thing", planMaxBytes)
 	ia := strings.Index(got, "-- aaa:")
 	ib := strings.Index(got, "-- bbb:")
 	ic := strings.Index(got, "-- ccc:")

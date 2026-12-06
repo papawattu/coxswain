@@ -10,6 +10,7 @@ package runner
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,12 +423,14 @@ func TestPhaseRunNoDesiredPhaseBeforeStop(t *testing.T) {
 }
 
 func TestPhaseRunPlanCapTruncatesByBytes(t *testing.T) {
-	// A2: the PLAN.md write is capped at planMaxBytes BYTES (the ADR-0004
-	// contract is a <=4KB file). A long answer must be truncated to the cap.
+	// A2: the PLAN.md write is capped at planMaxBytes BYTES. T-29: a long
+	// answer is truncated to the cap AND ends with the visible truncation
+	// marker (a cut plan must not silently lose its end); the runner claims
+	// planTruncated so the operator surfaces the PlanTruncated condition.
 	long := strings.Repeat("x", planMaxBytes*3)
 	fake := testhelper.New(testhelper.ModelResponse{Content: long})
 	defer fake.Close()
-	_, cleanup := s4ClaimPath(t)
+	claimPath, cleanup := s4ClaimPath(t)
 	defer cleanup()
 
 	ws := t.TempDir()
@@ -440,12 +443,25 @@ func TestPhaseRunPlanCapTruncatesByBytes(t *testing.T) {
 	if res.Status != statusSuccess {
 		t.Fatalf("status = %q, want %q (notes: %s)", res.Status, statusSuccess, res.VerificationNotes)
 	}
+	if !res.PlanTruncated {
+		t.Fatalf("PlanTruncated = false; the answer is %d bytes, over the %d cap", len(long), planMaxBytes)
+	}
 	plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
 	if err != nil {
 		t.Fatalf("PLAN.md not written: %v", err)
 	}
-	if len(plan) > planMaxBytes {
-		t.Fatalf("PLAN.md is %d bytes; the A2 cap is %d (the cap must truncate by bytes)", len(plan), planMaxBytes)
+	marker := "\n" + fmt.Sprintf("(truncated: the plan exceeded the %d-byte cap)", planMaxBytes)
+	if string(plan) != cutBytePrefix(long, planMaxBytes)+marker {
+		t.Fatalf("PLAN.md = %d bytes, want the %d-byte cut prefix + the truncation marker",
+			len(plan), planMaxBytes)
+	}
+	// The claim (the operator's read channel) carries planTruncated=true.
+	claimBytes, err := os.ReadFile(claimPath)
+	if err != nil {
+		t.Fatalf("claim not written: %v", err)
+	}
+	if !strings.Contains(string(claimBytes), `"planTruncated":true`) {
+		t.Fatalf("claim must carry planTruncated=true, got: %s", string(claimBytes))
 	}
 }
 

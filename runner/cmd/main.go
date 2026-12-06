@@ -35,6 +35,13 @@
 //     the cap without a final answer exits blocked ("maxSteps reached
 //     without a final answer"); the operator counts and caps that blocked
 //     claim (the PhaseBlocked hold) rather than restarting forever.
+//   - COX_PLAN_MAX_BYTES: optional byte cap for the PLAN.md a planning run
+//     writes (T-29). A bare byte count; absent keeps the runner default
+//     (16384 bytes). Set by the operator from spec.loop.planMaxBytes (the
+//     CRD bounds it 1024-65536, the same range the runner enforces); a
+//     non-numeric or out-of-range value (incl. 0) aborts the runner at
+//     startup instead of silently falling back to the default. A cut
+//     answer ends the file with a visible truncation marker.
 //
 // Flags:
 //   - -max-steps: cap on model rounds (0 = the runner default, 25).
@@ -117,6 +124,39 @@ func parseCOXMaxSteps(v string) int {
 	return n
 }
 
+// planMaxBytesMin/planMaxBytesMax bound the operator-set COX_PLAN_MAX_BYTES
+// (T-29; the CRD bounds spec.loop.planMaxBytes to the same range). Below the
+// floor the cap is smaller than any sensible plan; above the ceiling it
+// exceeds four times the default. An out-of-range value is a configuration
+// error, not a tuning knob: fail-fast, no silent clamp.
+const (
+	planMaxBytesMin = 1024
+	planMaxBytesMax = 65536
+)
+
+// parseCOXPlanMaxBytes reads COX_PLAN_MAX_BYTES (T-29): the PLAN.md byte cap
+// (a positive byte count). Contract: "" (absent) returns 0 — the runner
+// default (planMaxBytes, 16 KiB) stands (the PhaseConfig.PlanMaxBytes
+// zero-value contract, A2); a value in [1024, 65536] returns that value;
+// anything else (non-numeric, out of range, including 0 and negatives) is an
+// error the caller surfaces at startup — a misconfigured cap must not
+// silently fall back to the default (the operator bounds the spec value to
+// the same range at the CRD).
+func parseCOXPlanMaxBytes(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("COX_PLAN_MAX_BYTES %q is not a number", v)
+	}
+	if n < planMaxBytesMin || n > planMaxBytesMax {
+		return 0, fmt.Errorf("COX_PLAN_MAX_BYTES %q is out of range (%d..%d)", v, planMaxBytesMin, planMaxBytesMax)
+	}
+	return n, nil
+}
+
 func main() {
 	maxSteps := flag.Int("max-steps", 0, "cap on model rounds (0 = the runner default)")
 	engineSpec := flag.String("engine-spec", runner.DefaultEngineSpecPath,
@@ -167,6 +207,13 @@ func main() {
 	if *maxSteps == 0 {
 		*maxSteps = parseCOXMaxSteps(os.Getenv("COX_MAX_STEPS"))
 	}
+	planMaxBytes, err := parseCOXPlanMaxBytes(os.Getenv("COX_PLAN_MAX_BYTES"))
+	if err != nil {
+		// T-29: fail-fast — an out-of-range or malformed cap is a
+		// configuration error; a silent fallback to the default would hide
+		// it (the CRD rejects the same range at the spec level).
+		log.Fatalf("runner: %v", err)
+	}
 	log.Printf("runner: goal=%q model=%s workspace=%s modelTimeout=%s maxSteps=%d engine=%s",
 		goal, model, workspace, modelTimeout, *maxSteps, engineName)
 
@@ -198,6 +245,9 @@ func main() {
 		MaxSteps:     *maxSteps,
 		ExtraBody:    extra,
 		ModelTimeout: modelTimeout,
+		// T-29: 0 (COX_PLAN_MAX_BYTES absent) keeps the runner's 16 KiB
+		// default (Config.PlanMaxBytes zero-value contract, A2).
+		PlanMaxBytes: planMaxBytes,
 		Engine:       engine,
 	}, stop)
 	code := 0

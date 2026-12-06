@@ -119,7 +119,10 @@ const (
 	planAttemptFileName = "plan-attempt"
 )
 
-// A2 (TDD-PLAN): the PLAN.md size cap. 4KB.
+// A2 (TDD-PLAN-PHASE1): the PLAN.md size cap — the runner's DEFAULT. A Loop
+// can raise it with spec.loop.planMaxBytes (the operator wires it to the
+// runner as COX_PLAN_MAX_BYTES, T-29); a cut answer ends with a visible
+// truncation marker and the claim carries planTruncated.
 const planMaxBytes = 4 * 1024
 
 // P5a (Phase 5 shared memory, ADR-0002/PLAN-PHASE5.md:34): the memory dir's
@@ -388,10 +391,18 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 	stopClosed := false
 	switch phase {
 	case PhasePlanning:
+		// T-29: the hook reports whether the answer was cut at the cap; the
+		// result carries it (claim's planTruncated) so the operator can
+		// surface the PlanTruncated condition. A stopped run returns the
+		// zero Result before this is read.
+		var planWasTruncated bool
 		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
-			func(answer string) { writePlan(cfg.Workspace, answer, planCap) })
+			func(answer string) { planWasTruncated = writePlan(cfg.Workspace, answer, planCap) })
 		if stopClosed {
 			return Result{}
+		}
+		if res.Status == statusSuccess {
+			res.PlanTruncated = planWasTruncated
 		}
 
 		// B3 (PLAN-BETA / PLAN.md Phase 4): the plan-change check. After
@@ -447,7 +458,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 			break
 		}
 		var implAnswer string
-		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal), phase, conversation, stop,
+		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
 			// P5b: capture the implementing answer so the lessons proposal
 			// (the LESSON: lines) is written to the workspace file on success
 			// (the writeLessonsFile call below).
@@ -692,21 +703,31 @@ func commitAndLessons(cfg PhaseConfig, res Result, implAnswer string) Result {
 }
 
 // writePlan (A2) writes the model's plan answer to <workspace>/.coxswain/
-// PLAN.md, truncated to the cap (by BYTES, not runes — the ADR-0004 contract
-// is a <=4KB file). The runner (not the model) writes the file: the ADR-0004
-// channel is the result file, and the PLAN.md is an operator-readable
-// artifact (the make sample-run approval step surfaces it). A write failure
-// is non-fatal (the plan is in result.json's summary regardless).
-func writePlan(workspace, answer string, capBytes int) {
+// PLAN.md, truncated to the cap (by BYTES, not runes) when the answer
+// exceeds it. T-29: a cut plan ends with a VISIBLE truncation marker (the
+// deliver-Job PR-body precedent, loop_deliver_job.go) so the plan reaching
+// approval cannot silently lose its end; the marker is part of the file and
+// therefore part of the plan's SHA-256 (the approval hashes the on-disk
+// bytes, so hash consistency is preserved). Returns true when the answer
+// was cut. The runner (not the model) writes the file: the ADR-0004 channel
+// is the result file, and the PLAN.md is an operator-readable artifact (the
+// make sample-run approval step surfaces it). A write failure is non-fatal
+// (the plan is in result.json's summary regardless).
+func writePlan(workspace, answer string, capBytes int) bool {
 	plan := cutBytePrefix(answer, capBytes)
+	wasTruncated := len(plan) < len(answer)
+	if wasTruncated {
+		plan += "\n" + fmt.Sprintf("(truncated: the plan exceeded the %d-byte cap)", capBytes)
+	}
 	planPath := filepath.Join(workspace, resultDirName, planFileName)
 	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
 		log.Printf("runner: PLAN.md mkdir: %v", err)
-		return
+		return false
 	}
 	if err := os.WriteFile(planPath, []byte(plan), 0o644); err != nil {
 		log.Printf("runner: PLAN.md write: %v", err)
 	}
+	return wasTruncated
 }
 
 // writeClaim writes the ADR-0004 claim to path (the /dev/termination-log the
@@ -749,6 +770,13 @@ func writeClaim(path string, res Result) {
 		// (redo3, i93-kind-redo3: the runner detected the mismatch but the
 		// flag was dropped before the claim, so the operator never held).
 		PlanMismatch bool `json:"planMismatch,omitempty"`
+		// T-29: true when the runner's Planning run cut the answer at the plan
+		// cap (the on-disk PLAN.md ends with the visible truncation marker). It
+		// MUST ride the claim: the operator's PlanTruncated condition reads it
+		// (a surface, not a gate input). An absent key (pre-T-29 runners) is
+		// false. The caller (PhaseRun) sets res.PlanTruncated BEFORE calling
+		// writeClaim, like PlanMismatch above.
+		PlanTruncated bool `json:"planTruncated,omitempty"`
 		// S4 (R19 OS1): the .coxswain/iteration the runner read. It MUST ride
 		// the claim (not just result.json): the operator's stale-iteration
 		// guard compares claim.Iteration against loop.Status.Iteration and
@@ -783,6 +811,7 @@ func writeClaim(path string, res Result) {
 		BlockedReason:    res.VerificationNotes,
 		HeadCommit:       res.HeadCommit,
 		PlanMismatch:     res.PlanMismatch,
+		PlanTruncated:    res.PlanTruncated,
 		Iteration:        res.Iteration,
 		PlanAttempt:      res.PlanAttempt,
 		LessonsAvailable: res.LessonsAvailable,
@@ -1362,11 +1391,13 @@ func planHashMismatchAtStart(workspace string) (bool, string) {
 // its shell tool to make the workspace changes and run the acceptance
 // checks. The plan is carried so the model does not re-derive it (the A4
 // conversation is the primary continuity; the plan file is the durable
-// artifact).
-func implementingPrompt(workspace, goal string) string {
+// artifact). T-29: the embedded plan is cut at the CONFIGURED cap (planCap,
+// the same effective cap the planning run wrote PLAN.md under), not the
+// hardcoded default — a raised cap must let the full plan reach the model.
+func implementingPrompt(workspace, goal string, planCap int) string {
 	plan := ""
 	if data, err := os.ReadFile(filepath.Join(workspace, resultDirName, planFileName)); err == nil {
-		plan = cutRunePrefix(string(data), planMaxBytes)
+		plan = cutRunePrefix(string(data), planCap)
 	}
 	p := "You are in the IMPLEMENTING phase. Use your shell tool to make the goal's changes in the workspace. " +
 		"Run the acceptance checks to confirm your work. " +
@@ -1602,8 +1633,9 @@ func mustMarshal(v any) []byte {
 }
 
 // cutBytePrefix returns s truncated to at most n BYTES (a prefix that never
-// splits a UTF-8 rune). The ADR-0004 PLAN.md cap is a byte cap (<=4KB file),
-// so the truncation is by bytes, not runes.
+// splits a UTF-8 rune). The PLAN.md cap (TDD-PLAN A2, runner default 4096
+// bytes, configurable via spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES — T-29)
+// is a byte cap (a ≤4KB file), so the truncation is by bytes, not runes.
 func cutBytePrefix(s string, n int) string {
 	if len(s) <= n {
 		return s

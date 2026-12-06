@@ -22,6 +22,7 @@ limitations under the License.
 package deliverytitle
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -58,7 +59,9 @@ func Title(goal string) string {
 		runes := []rune(line)
 		keep := runes[:titleMaxRunes-1]
 		if !unicode.IsSpace(runes[titleMaxRunes-1]) {
-			for i := len(keep) - 1; i >= 0; i-- {
+			// Drop back to the last whitespace within the kept runes that
+			// leaves at least 40 runes before it.
+			for i := range slices.Backward(keep) {
 				if unicode.IsSpace(keep[i]) && i >= 40 {
 					keep = keep[:i]
 					break

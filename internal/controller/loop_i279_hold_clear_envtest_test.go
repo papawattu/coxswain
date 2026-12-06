@@ -39,6 +39,7 @@ import (
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/internal/cni"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
 
 var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and terminal paths", func() {
@@ -143,13 +144,23 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 
 	// runToImplementing drives a fresh Loop to Implementing with its sandbox
 	// Running (the P2f spec 1 pattern): bootstrap, then the phase write the
-	// S4 claim machine would have made.
+	// S4 claim machine would have made. The base commit is seeded (I284: the
+	// clone is not the gate under test), so the sandbox is not held for an
+	// unrelated reason.
 	runToImplementing := func(r *LoopReconciler, ns, name string) {
 		loop := createLoop(ns, name)
+		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		primeProxy(r, loop)
 		reconcile(r, ns, name) // bootstrap Pending -> Planning
 		setPhase(getLoop(ns, name), coxv1alpha1.LoopPhaseImplementing)
-		reconcile(r, ns, name) // sandbox Running
+		reconcile(r, ns, name) // the S4 phase-advance recycle deletes the stale-annotation Sandbox and requeues
+		reconcile(r, ns, name) // recreates the Sandbox CR (annotation=Implementing, Running)
+		// envtest has no agent-sandbox controller: the operator's
+		// ensureSandbox creates the Sandbox CR, but the pod itself is never
+		// created. A spec that needs the pod (AC5) plants one the R51 way.
+		sb := &sandboxv1beta1.Sandbox{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: sandboxName(name)}, sb)).To(Succeed(),
+			"runToImplementing must leave the operator's Sandbox CR")
 	}
 
 	// pauseViaSuspend flips spec.suspend=true and reconciles until the P2f
@@ -353,16 +364,37 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		Expect(getLoop(ns, "i279-p").Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
 			"a Suspend pause resumes to its pausedFrom phase")
 
-		// The R51 spec's pod construction: the operator-created sandbox pod's
-		// fence-wait init container ran out of budget (the timeout is in
+		// The R51 spec's pod construction: the fresh sandbox pod the real
+		// cluster would create after the resume is planted here, because
+		// envtest has no agent-sandbox controller (the operator's
+		// ensureSandbox creates only the Sandbox CR). Its fence-wait init
+		// container ran out of budget (the timeout is in
 		// LastTerminationState while the kubelet re-runs it).
-		pod := &corev1.Pod{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: sandboxName("i279-p")}, pod)).To(Succeed())
+		sb := &sandboxv1beta1.Sandbox{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: sandboxName("i279-p")}, sb)).To(Succeed(),
+			"the operator's ensureSandbox must have created the Sandbox CR")
+		controller := true
 		timeout := &corev1.ContainerStateTerminated{ExitCode: cni.FenceWaitTimeoutExit, Message: "FENCE_TIMEOUT elapsed=30.0"}
-		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{
-			fenceStatus(nil, timeout, false),
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: sandboxName("i279-p"), Namespace: ns,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox",
+					Name: sb.Name, UID: sb.UID, Controller: &controller,
+				}},
+			},
+			Spec: corev1.PodSpec{
+				// A real pod needs at least one container (the API server
+				// rejects a container-less spec); the fence-wait lives in the
+				// init container (below), not here.
+				Containers: []corev1.Container{{Name: "agent", Image: "example.com/cox-agent:v1"}},
+			},
 		}
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{
+			fenceStatus(nil, timeout, false),
+		}}
+		Expect(k8sClient.SubResource("status").Update(ctx, pod)).To(Succeed())
 		reconcile(r, ns, "i279-p")
 
 		c = holdCond(getLoop(ns, "i279-p"), coxv1alpha1.SandboxFenceNotReadyCondition)

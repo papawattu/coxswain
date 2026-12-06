@@ -1695,7 +1695,9 @@ const (
 	// SandboxNotStartingCondition (F48) is True while the sandbox pod has been
 	// Pending for several minutes with no container started (e.g. a Secret
 	// volume whose Secret does not exist: the kubelet reports it only as a
-	// FailedMount Event). It returns to False once the pod starts. Surfacing
+	// FailedMount Event). It returns to False once the pod starts, and (reason
+	// SandboxStopped) when the Loop is Paused or terminal (I279): the operator
+	// stops the sandbox then, so the condition no longer applies. Surfacing
 	// only: it does not fail the Loop. Since F48b the volume case is bounded:
 	// a FailedMount / FailedAttachVolume / FailedMapVolume Event on the pod
 	// past sandboxMountGrace counts as a sandbox infra failure (AgentFailed=True
@@ -1708,7 +1710,9 @@ const (
 	// kubelet stayed reachable under the Loop's NetworkPolicy, so the CNI has
 	// not fenced the pod and the agent is held (the kubelet retries fence-wait).
 	// It returns to False (reason FenceUp) once fence-wait passes or the pod is
-	// gone. Surfacing only: the sandbox already fails closed.
+	// gone, and (reason SandboxStopped) when the Loop is Paused or terminal
+	// (I279): the operator stops the sandbox then, so the condition no longer
+	// applies. Surfacing only: the sandbox already fails closed.
 	SandboxFenceNotReadyCondition = "SandboxFenceNotReady"
 
 	// WorkspaceCloneFailedCondition (I284 / D146 (a)) signals that the clone

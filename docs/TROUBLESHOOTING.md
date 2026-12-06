@@ -770,8 +770,10 @@ kubectl get loop <loop> -o jsonpath='{.status.conditions[?(@.type=="NetworkEnfor
   which fence-wait deliberately does not count as a fence.
 
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or
-the pod is gone. Under `--allow-unenforced-network` the sandbox has no
-fence-wait.
+the pod is gone. A `True` condition is only seen while the Loop is active: a
+Paused or terminal Loop carries it `False` (reason `SandboxStopped`) — the
+operator stops the sandbox then, so the condition no longer applies. Under
+`--allow-unenforced-network` the sandbox has no fence-wait.
 
 ### A proxy pod stuck in `Init` on `fence-wait`
 

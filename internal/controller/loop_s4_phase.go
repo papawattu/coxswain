@@ -759,11 +759,38 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 	// P2f: the claim reader is INERT while paused (the agent container is
 	// stopped; a claim that does arrive while paused — e.g. from a pod mid-run
 	// at pause time — is ignored: the nextPhase gate is phase != Paused).
-	if loop.Status.Phase == coxv1alpha1.LoopPhasePaused {
-		return false, false, ""
-	}
-	if loop.Status.Phase == coxv1alpha1.LoopPhaseSucceeded || loop.Status.Phase == coxv1alpha1.LoopPhaseFailed {
-		return false, false, ""
+	// I279 (R61): those early returns also FROZE the sandbox-hold conditions:
+	// SandboxFenceNotReady and SandboxNotStarting are applied only from
+	// sandboxFailureStep below, so a condition that is True when the Loop
+	// enters Paused or a terminal phase is never refreshed — it freezes
+	// FOREVER on terminal (a Succeeded Loop asserting the agent was held by
+	// the fence while it demonstrably ran to completion) and until resume
+	// while Paused, where it is misleading anyway: the operator stops the
+	// sandbox while Paused/terminal (loopSandboxStopped, P2f/I74), so the pod
+	// the condition describes is gone/stopped and the agent is held by the
+	// phase, not the fence. They are current-state explanations ("why is the
+	// agent held RIGHT NOW" — unlike F6's AgentFailed, whose frozen-while-
+	// Paused behaviour is documented and preserves terminal evidence below),
+	// so clear them on these phases: level-based (the clear runs on every
+	// reconcile in these phases and setCondition is a no-op when unchanged,
+	// so there is no status churn once cleared — it touches only True
+	// conditions), with the phase-driven reason SandboxStopped (NOT
+	// FenceUp/PodGone/Started, which assert a fresh pod observation that did
+	// not happen) and a message naming the phase. No pod read (the phase is
+	// the trigger) and no Events (Events fire only on the True transition).
+	if loop.Status.Phase == coxv1alpha1.LoopPhasePaused ||
+		loop.Status.Phase == coxv1alpha1.LoopPhaseSucceeded ||
+		loop.Status.Phase == coxv1alpha1.LoopPhaseFailed {
+		holdClearMsg := "the Loop is " + string(loop.Status.Phase) + "; the sandbox is stopped, so this condition no longer applies"
+		if conditionTruePresent(loop, coxv1alpha1.SandboxFenceNotReadyCondition) {
+			setCondition(loop, coxv1alpha1.SandboxFenceNotReadyCondition, metav1.ConditionFalse, "SandboxStopped", holdClearMsg)
+			changed = true
+		}
+		if conditionTruePresent(loop, coxv1alpha1.SandboxNotStartingCondition) {
+			setCondition(loop, coxv1alpha1.SandboxNotStartingCondition, metav1.ConditionFalse, "SandboxStopped", holdClearMsg)
+			changed = true
+		}
+		return false, changed, ""
 	}
 	// F6 (review follow-up): the AgentFailed condition is cleared to
 	// False/Recovered on the FIRST reconcile pass that reaches this point

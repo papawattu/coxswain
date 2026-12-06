@@ -181,6 +181,10 @@ const (
 	// coxModelTimeout is the env var carrying spec.loop.modelTimeoutSeconds
 	// (F46) as a Go duration; the runner reads it into PhaseConfig.ModelTimeout.
 	coxModelTimeout = "COX_MODEL_TIMEOUT"
+	// coxMaxSteps is the env var carrying spec.loop.maxSteps (T-28) as a bare
+	// integer; the runner reads it into the per-phase-run model-round cap
+	// (absent leaves the runner's compiled-in default of 25).
+	coxMaxSteps = "COX_MAX_STEPS"
 	// coxGoal is the env var the operator sets on the agent carrying
 	// spec.goal (S3, GAP 1: the goal was never passed to the agent). COX_* is
 	// I34-protected, so a Loop cannot override it.
@@ -2299,7 +2303,8 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		//     in reasoning and blocks). It is a server-tuning knob merged into
 		//     every chat-completions request body (runner.ExtraBody) — not
 		//     part of the standard OpenAI schema.
-		// max-steps is left at the runner's default (25).
+		// max-steps is left at the runner's default (25); the operator
+		// overrides it per Loop via spec.loop.maxSteps (COX_MAX_STEPS, T-28).
 		agentCommand = []string{
 			"/usr/local/bin/runner",
 			"-extra-body",
@@ -2352,6 +2357,14 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		// compiled-in default.
 		if t := loop.Spec.Loop.ModelTimeoutSeconds; t != nil && *t > 0 {
 			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxModelTimeout, Value: fmt.Sprintf("%ds", *t)})
+		}
+		// T-28: the model-round cap (spec.loop.maxSteps). Operator-set like
+		// the rest of COX_*; absent leaves the runner's compiled-in default
+		// (25). A run that burns the budget without a final answer exits
+		// blocked, which the operator's bounded PhaseBlocked hold counts and
+		// surfaces — raise the budget instead of editing the runner image.
+		if s := loop.Spec.Loop.MaxSteps; s != nil && *s > 0 {
+			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxMaxSteps, Value: strconv.Itoa(int(*s))})
 		}
 	}
 	// I42d: when the egress proxy is expected (network allows present, or the

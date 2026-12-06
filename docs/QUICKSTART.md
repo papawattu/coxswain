@@ -523,6 +523,15 @@ timeout or reduce the load or the context size. The retry count and backoff base
 (`defaultModelRetries = 3`, `defaultModelRetryBackoff = 2s` in
 `runner/runner.go`).
 
+**Step budget:** each phase run of the agent runner is capped at
+`spec.loop.maxSteps` model rounds (1-500; absent keeps the runner default
+25), one model call + one shell command each (T-28). A run that reaches the
+cap without a final answer exits blocked ("maxSteps reached without a
+final answer"); the operator's bounded PhaseBlocked hold counts that and
+fails the Loop after 3 distinct blocked terminations rather than restarting
+forever. A goal that needs a longer agent session (a big plan, a long
+implement phase) gets `spec.loop.maxSteps: 100`, not a rebuilt runner image.
+
 ## 9. Calico + KubeArmor VM (both gates enforcing)
 
 This section sets up a dedicated VM where both gates (Calico NetworkPolicy

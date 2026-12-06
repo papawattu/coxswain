@@ -344,6 +344,122 @@ func TestDeliverPushProxyRetryExecutes(t *testing.T) {
 	}
 }
 
+// pushNoUpdateShim is the reviewer-P1 git stub (PR #594): `git push`
+// FAKE-SUCCEEDS — it prints a To line and exits 0 WITHOUT touching the
+// remote (no exec), while every other git command (notably the post-push
+// ls-remote) execs the real git, so the remote-ref verification sees the
+// true remote state.
+func pushNoUpdateShim(t *testing.T) string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git not on PATH: %v", err)
+	}
+	return fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *push*)
+    echo "To origin"
+    echo " * [new branch]      coxswain/fake -> coxswain/fake"
+    exit 0
+    ;;
+esac
+exec %s "$@"
+`, realGit)
+}
+
+// TestDeliverPushRemoteRefMismatchRefuses covers the rejection path of the
+// post-push remote-ref gate (reviewer P1 on #594; mutation that deletes the
+// `if [ "${REMOTE_SHA}" != "${PINNED}" ]` block must make this spec fail —
+// the gate-must-FAIL-when-disabled norm): git push fake-succeeds (a To
+// line, exit 0, the remote is NOT updated) and the ls-remote verification
+// must refuse the delivery: exit 1, the 'does not carry the pinned commit'
+// message, and NO termination log.
+func TestDeliverPushRemoteRefMismatchRefuses(t *testing.T) {
+	r := &LoopReconciler{CNIProber: testCNIProber()}
+
+	remoteDir := t.TempDir()
+	remoteGit := filepath.Join(remoteDir, "remote.git")
+	mustGit(t, remoteDir, "init", "-q", "-b", baseBranch, "--bare", remoteGit)
+	agentRepo := t.TempDir()
+	mustGit(t, agentRepo, "init", "-q", "-b", baseBranch)
+	mustGit(t, agentRepo, "config", "user.email", "agent@coxswain.test")
+	mustGit(t, agentRepo, "config", "user.name", "Agent")
+	writeFile(t, agentRepo, "round.go", "package main\n\nfunc Round(x float64) int { return int(x) }\n")
+	mustGit(t, agentRepo, "add", "-A")
+	mustGit(t, agentRepo, "commit", "-q", "-m", "base")
+	mustGit(t, agentRepo, "remote", "add", "origin", remoteGit)
+	mustGit(t, agentRepo, "push", "-q", "origin", baseBranch)
+	writeFile(t, agentRepo, "round.go", "package main\n\nfunc Round(x float64) int { return int(x + 0.5) }\n")
+	mustGit(t, agentRepo, "add", "-A")
+	mustGit(t, agentRepo, "commit", "-q", "-m", "agent: fix rounding")
+	verifySHA := gitSHA(t, agentRepo)
+	// The scratch clone exactly as clone-base + import-agent would leave it.
+	scratch := t.TempDir()
+	mustGit(t, scratch, "clone", "-q", remoteGit, ".")
+	mustGit(t, scratch, "-c", "protocol.file.allow=always", "-c", "core.hooksPath=/dev/null",
+		"fetch", "file://"+agentRepo+"/.git", verifySHA)
+	mustGit(t, scratch, "checkout", "-q", "--detach", verifySHA)
+	mustGit(t, scratch, "remote", "set-url", "origin", remoteGit)
+
+	loop := proxyRetryLoopFixture("mismtask1", verifySHA)
+	branch := deliverBranchName(deliverBranchPrefix(loop), loop.Name, string(loop.UID))
+	apiBase, _ := newFakeGiteaAPI(t, "samples", "gocli", "http", "gitea.example:3000", baseBranch)
+	credsDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(credsDir, workspaceCredsUsernameKey), []byte("samples"))
+	mustWriteFile(t, filepath.Join(credsDir, workspaceCredsPasswordKey), []byte("s3cret-pw"))
+	script := deliverContainerScript(t, r.deliverPushContainer(loop, verifySHA, branch, baseBranch))
+	if !strings.Contains(script, "ls-remote origin") {
+		t.Fatalf("external-repo push script has no remote-ref check (the deliverNeedsProxyHosts gate regressed?)")
+	}
+	script = fastRetryScript(t, script)
+	script = strings.ReplaceAll(script, deliverScratchPath, scratch)
+	script = strings.ReplaceAll(script, "/workspace-creds", credsDir)
+	termFile := filepath.Join(t.TempDir(), "termination-log")
+	script = strings.ReplaceAll(script, "/dev/termination-log", termFile)
+	wantAPIBase := "'" + deliverAPIBase(loop.Spec.Workspace.Repo, deliverProviderGitea) + "'"
+	if !strings.Contains(script, wantAPIBase) {
+		t.Fatalf("push script does not carry the expected API_BASE %q (did the shape change?)", wantAPIBase)
+	}
+	script = strings.ReplaceAll(script, wantAPIBase, "'"+apiBase+"'")
+	path := filepath.Join(t.TempDir(), "push.sh")
+	mustWriteFile(t, path, []byte(script))
+	shimDir := t.TempDir()
+	shimPath := filepath.Join(shimDir, "git")
+	mustWriteFile(t, shimPath, []byte(pushNoUpdateShim(t)))
+	if err := os.Chmod(shimPath, 0o755); err != nil {
+		t.Fatalf("chmod the git shim: %v", err)
+	}
+	cmd := exec.Command("sh", path)
+	cmd.Env = stubEnv(t, shimDir, "")
+	outB, cmdErr := cmd.CombinedOutput()
+	out := string(outB)
+	rc := 0
+	if cmdErr != nil {
+		if ee, ok := cmdErr.(*exec.ExitError); ok {
+			rc = ee.ExitCode()
+		} else {
+			t.Fatalf("running the push script: %v", cmdErr)
+		}
+	}
+	// The stub must have fake-succeeded: the delivery branch is absent from
+	// the remote.
+	if ref, err := exec.Command("git", "-C", remoteGit, "rev-parse", "refs/heads/"+branch).CombinedOutput(); err == nil {
+		t.Fatalf("the stub must NOT have updated the remote (stub bug); ref at %s", strings.TrimSpace(string(ref)))
+	}
+	if rc != 1 {
+		t.Fatalf("the mismatch gate must exit 1; got %d; output: %s", rc, out)
+	}
+	if !strings.Contains(out, "the remote ref does not carry the pinned commit") {
+		t.Fatalf("the mismatch gate must print the refusal message; output: %s", out)
+	}
+	if !strings.Contains(out, "refusing to report delivery") {
+		t.Fatalf("the mismatch gate must refuse delivery; output: %s", out)
+	}
+	if _, err := os.Stat(termFile); !os.IsNotExist(err) {
+		t.Fatalf("the mismatched push must NOT write the termination log (delivery must not be reported); stat err=%v; output: %s", err, out)
+	}
+}
+
 // TestDeliverProxyRetryRendering checks the rendering gate: an external repo
 // renders the retry helper (clone-base + push), an in-cluster repo renders
 // the DIRECT scripts with no retry helper at all (byte-unchanged behaviour),

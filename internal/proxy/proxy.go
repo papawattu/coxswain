@@ -58,7 +58,7 @@ type Config struct {
 	// Meter holds the persisted cumulative counters. When nil, metering is
 	// disabled (every request is forwarded, no /coxswain/usage counts).
 	Meter *Meter
-	// Audit is the destination for one JSON audit line per metered request
+	// Audit is the destination for one JSON audit line per forwarded request
 	// (stdout in production; a buffer in tests). nil disables audit output.
 	Audit io.Writer
 	// Since is the boot wall-clock timestamp (reported in the reading).
@@ -284,7 +284,7 @@ func (m *meteringRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	return resp, nil
 }
 
-// audit writes one JSON line per metered request (observability only — not
+// audit writes one JSON line per forwarded request (observability only — not
 // the gate's input). The line never carries the credential. "path" is the
 // request path the agent sent (no query string), so a reader can tell a
 // completion call from, e.g., a model listing that has no usage object.

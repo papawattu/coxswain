@@ -2163,6 +2163,117 @@ var _ = Describe("S5a: verify Job (B3 Verifying evidence)", func() {
 		}
 	})
 
+	// T-19 (ADR-0012): the canary init ALSO traverses the egress proxy for
+	// module fetches — the same F9 finding as the checks, one container
+	// earlier. canaryCheckScript runs `go test` per package; a repo whose
+	// packages import OUTSIDE modules build-fails in ~1 minute per package
+	// (the dropped dial to proxy.golang.org) without the proxy env — T-18's
+	// live loop (cox-builder-1-t-18-1, v0.3.9) burned the verify Job's 900s
+	// activeDeadlineSeconds across three recreates and failed the Loop
+	// VerifyInfraFailed before any acceptance check ran. The canary gets the
+	// SAME egress-proxy env as the checks, and ONLY when the proxy is
+	// configured (external repo, verifyNeedsProxy): an in-cluster repo keeps
+	// the direct path.
+	It("puts the egress-proxy env on the verify canary for an external repo host (T-19, ADR-0012)", func() {
+		ns := "canaryproxy-env-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+
+		name := "canaryproxy"
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-cred", Namespace: ns},
+			Type:       corev1.SecretTypeBasicAuth,
+			Data:       map[string][]byte{workspaceCredsUsernameKey: []byte("u"), workspaceCredsPasswordKey: []byte("p")},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: coxv1alpha1.LoopSpec{
+				Goal:      loopGoal,
+				Workspace: coxv1alpha1.Workspace{Repo: "https://github.com/org/repo.git", GitCredentialSecret: "test-cred"},
+				Verify:    coxv1alpha1.VerifyConfig{AcceptanceChecks: []string{loopCheckCmd}},
+			},
+		})).To(Succeed())
+
+		r := s5aDriveToVerifying(ns, name)
+		s5aReconcile(r, ns, name)
+
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-verify-1", Namespace: ns}, job)).To(Succeed())
+		var canaryCt, checkCt *corev1.Container
+		for i := range job.Spec.Template.Spec.InitContainers {
+			switch job.Spec.Template.Spec.InitContainers[i].Name {
+			case "canary":
+				canaryCt = &job.Spec.Template.Spec.InitContainers[i]
+			case "check-0":
+				checkCt = &job.Spec.Template.Spec.InitContainers[i]
+			}
+		}
+		Expect(canaryCt).NotTo(BeNil(), "the canary init must exist (the preset defaults to go)")
+		env := map[string]string{}
+		for _, e := range canaryCt.Env {
+			env[e.Name] = e.Value
+		}
+		Expect(env["HTTPS_PROXY"]).To(ContainSubstring("-egress-proxy"),
+			"the canary must fetch Go modules through the egress proxy for an external repo (T-19, ADR-0012)")
+		Expect(env["NO_PROXY"]).To(ContainSubstring("-egress-proxy"),
+			"the proxy FQDN must be in the canary's NO_PROXY (no loop to the proxy)")
+		// The checks' env is UNCHANGED by the fix: check-0 still carries its
+		// own egress-proxy env (F9) alongside the canary's.
+		Expect(checkCt).NotTo(BeNil(), "check-0 must exist (one acceptance check was set)")
+		cenv := map[string]string{}
+		for _, e := range checkCt.Env {
+			cenv[e.Name] = e.Value
+		}
+		Expect(cenv["HTTPS_PROXY"]).To(ContainSubstring("-egress-proxy"),
+			"check-0 keeps its own egress-proxy env (F9) — the fix adds the canary's, it does not touch the checks")
+	})
+
+	// T-19 (ADR-0012), the negative half: the proxy env is the IF branch —
+	// an in-cluster repo (verifyNeedsProxy false) keeps the DIRECT path: the
+	// canary exists (preset defaults to go) but carries NO egress-proxy env,
+	// exactly like the clone-base and checks do for in-cluster repos.
+	It("keeps the verify canary proxy-less for an in-cluster repo (T-19, ADR-0012)", func() {
+		ns := "canarydirect-env-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+
+		name := "canarydirect"
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-cred", Namespace: ns},
+			Type:       corev1.SecretTypeBasicAuth,
+			Data:       map[string][]byte{workspaceCredsUsernameKey: []byte("u"), workspaceCredsPasswordKey: []byte("p")},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: coxv1alpha1.LoopSpec{
+				Goal:      loopGoal,
+				Workspace: coxv1alpha1.Workspace{Repo: "http://gitea.samples.svc:3000/samples/canarydirect.git", GitCredentialSecret: "test-cred"},
+				Verify:    coxv1alpha1.VerifyConfig{AcceptanceChecks: []string{loopCheckCmd}},
+			},
+		})).To(Succeed())
+
+		r := s5aDriveToVerifying(ns, name)
+		s5aReconcile(r, ns, name)
+
+		job := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-verify-1", Namespace: ns}, job)).To(Succeed())
+		var canaryCt *corev1.Container
+		for i := range job.Spec.Template.Spec.InitContainers {
+			if job.Spec.Template.Spec.InitContainers[i].Name == "canary" {
+				canaryCt = &job.Spec.Template.Spec.InitContainers[i]
+			}
+		}
+		Expect(canaryCt).NotTo(BeNil(), "the canary init must exist for an in-cluster repo (preset defaults to go)")
+		for _, e := range canaryCt.Env {
+			Expect(e.Name).ToNot(Equal("HTTPS_PROXY"),
+				"the in-cluster-repo canary keeps the direct path — NO egress-proxy env (verifyNeedsProxy false)")
+		}
+	})
+
 	// I49 in-progress spec (D61, I90): the verify-egress hold. The gate is on
 	// the verify Job CREATE path only, and it fires when the clone-base fetch
 	// traverses the egress proxy (an external repo host, verifyNeedsProxy):

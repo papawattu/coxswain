@@ -1,9 +1,11 @@
 # ADR-0014: Egress proxy allowlist is phase-invariant; deliver Job retries
 # the proxy
 
-**Status:** proposed, for T-21. Left uncommitted in the shared tree on
-purpose: the first T-21 builder PR carries this file (the T-1 spec-file /
-ADR-0012 pattern). Do not commit from the shared tree.
+**Status:** accepted (2026-12-06, product-owner — option (a): part 1 +
+part 2 in the same T-21 PR; the egress-timing delta is recorded in
+`OPERATOR.md`, as part 1's decision requires). Committed by the first T-21
+builder PR (the T-1 spec-file / ADR-0012 pattern) — left uncommitted in
+the shared tree on purpose; do not commit from the shared tree.
 
 **Sequencing:** touches `internal/controller/loop_controller.go` +
 `internal/controller/loop_deliver_job.go` — disjoint from T-19 and T-20

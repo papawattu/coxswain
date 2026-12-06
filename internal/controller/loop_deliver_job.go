@@ -1895,13 +1895,23 @@ func (r *LoopReconciler) cleanupDeliverNetpol(ctx context.Context, loop *coxv1al
 	return nil
 }
 
-// deliverEgressProxyHosts returns the repo host (+ api.github.com for a
-// GitHub delivery) for the egress proxy's SNI allowlist (I42): the deliver
-// Job's git push + the provider API call traverse the proxy for a repo with
-// no expressible NetworkPolicy repo rule (deliverNeedsProxyHosts: repoPeer
-// nil), and the proxy must allowlist BOTH hosts. A nil (no delivery) or an
-// in-cluster repo returns no hosts (the direct repo-peer rule covers it, no
-// proxy hop).
+// deliverAllowlistHosts returns the deliver path's egress-proxy SNI allowlist
+// hosts (I42; ADR-0014 part 1, phase-invariant): the repo host:443 +
+// api.github.com:443 for a GitHub delivery, whenever delivery is CONFIGURED
+// (spec.delivery.mode == PullRequest) and the repo host is EXTERNAL (repoPeer
+// nil — no expressible NetworkPolicy repo rule). It deliberately reads ONLY
+// spec.delivery + spec.workspace.repo: the allowlist must not depend on
+// status.phase or status.currentVerify. Phase-gating it (the pre-ADR-0014
+// deliverEgressProxyHosts, via deliveryExpected) changed the proxy pod's
+// EGRESS_POLICY_JSON when a Loop flipped Verifying -> Succeeded, churning the
+// pod (spec drift -> delete + recreate) mid-deliver — the T-21 finding
+// (homelab Loop cox-builder-1-t-18-2, 2026-12-05: the deliver Job started
+// while the egress proxy it was routing through was being recreated).
+// A nil (no delivery) or non-PullRequest delivery, and an in-cluster repo
+// (repoPeer non-nil — the direct repo-peer rule covers the push, no proxy
+// hop), return no hosts. The phase term stays in deliverNeedsProxyHosts /
+// deliveryExpected, which still gate what they gate (the deliver Job itself
+// only runs at Succeeded / the P5f hold).
 // deliverProxyHost is the egress-proxy SNI allowlist entry (the I42
 // host:port allow form, like the AgentPolicy network allows) for a single
 // host:443 (the deliver Job's git push + the provider API both dial 443).
@@ -1909,12 +1919,19 @@ func deliverProxyHost(host string) string {
 	return host + ":443"
 }
 
-func (r *LoopReconciler) deliverEgressProxyHosts(loop *coxv1alpha1.Loop) []string {
-	host := r.deliverNeedsProxyHosts(loop)
+func (r *LoopReconciler) deliverAllowlistHosts(loop *coxv1alpha1.Loop) []string {
+	if loop.Spec.Delivery == nil || loop.Spec.Delivery.Mode != coxv1alpha1.DeliveryModePullRequest {
+		return nil
+	}
+	repo := loop.Spec.Workspace.Repo
+	if repo == "" || repoPeer(repo, r.serviceNamespaceFromHost) != nil {
+		return nil
+	}
+	host := workspaceRepoHost(repo)
 	if host == "" {
 		return nil
 	}
-	prov, _ := deliverProviderForRepo(loop.Spec.Workspace.Repo)
+	prov, _ := deliverProviderForRepo(repo)
 	hosts := []string{deliverProxyHost(host)}
 	if prov == deliverProviderGitHub {
 		hosts = append(hosts, deliverProxyHost("api.github.com"))

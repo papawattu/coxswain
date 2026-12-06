@@ -97,6 +97,21 @@ func TestTitle(t *testing.T) {
 			goal: "\nFirst real line\nMore",
 			want: "coxswain: implement",
 		},
+		{
+			name: "long line with spaces cut at last space (no space before ellipsis)",
+			goal: "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiiii jjjjj kkkkk lllll mmmmm nnnnn ooooo",
+			want: "coxswain: aaaa bbbb cccc dddd eeee ffff gggg hhhh iiiii jjjjj kkkkk lllll mmmmm…",
+		},
+		{
+			name: "72nd rune is a space keeps all 71 runes",
+			goal: strings.Repeat("a", 71) + " bbb",
+			want: "coxswain: " + strings.Repeat("a", 71) + "…",
+		},
+		{
+			name: "long line whose only space is before rune 40 hard-cut at 71",
+			goal: "aaa " + strings.Repeat("b", 100),
+			want: "coxswain: aaa " + strings.Repeat("b", 67) + "…",
+		},
 	}
 
 	for _, tc := range cases {

@@ -23,6 +23,7 @@ package deliverytitle
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -32,9 +33,16 @@ const titleMaxRunes = 72
 // Title derives the delivery PR title from goal. It takes the first line of
 // goal (split on "\n"), trims surrounding whitespace, and returns:
 //   - "coxswain: implement" when the trimmed first line is empty;
-//   - otherwise "coxswain: " + that line, where an over-long line is cut to
-//     its first titleMaxRunes-1 runes and suffixed with "…" (the "coxswain: "
+//   - otherwise "coxswain: " + that line, where an over-long line (more than
+//     titleMaxRunes runes) is cut and suffixed with "…" (the "coxswain: "
 //     prefix is still present).
+//
+// An over-long line is first cut to its titleMaxRunes-1 runes. If the rune
+// that just fell off (the titleMaxRunes-th rune) is whitespace, all
+// titleMaxRunes-1 runes are kept. Otherwise the cut drops back to the last
+// whitespace within those runes, but only if at least 40 runes remain before
+// it; if there is no such whitespace the hard titleMaxRunes-1-rune cut stands.
+// The kept text is trimmed of trailing whitespace before "…" is appended.
 //
 // Special characters (quotes, <, >, &) pass through unchanged.
 func Title(goal string) string {
@@ -48,7 +56,16 @@ func Title(goal string) string {
 	}
 	if utf8.RuneCountInString(line) > titleMaxRunes {
 		runes := []rune(line)
-		line = string(runes[:titleMaxRunes-1]) + "…"
+		keep := runes[:titleMaxRunes-1]
+		if !unicode.IsSpace(runes[titleMaxRunes-1]) {
+			for i := len(keep) - 1; i >= 0; i-- {
+				if unicode.IsSpace(keep[i]) && i >= 40 {
+					keep = keep[:i]
+					break
+				}
+			}
+		}
+		line = strings.TrimSpace(string(keep)) + "…"
 	}
 	return "coxswain: " + line
 }

@@ -32,8 +32,10 @@
 // the count. The kubelet listens on every node and the
 // DNS-only probe policy does not allow it, so the connect succeeds before the
 // fence is up and fails after. If the budget runs out first, it exits with
-// FenceWaitTimeoutExit, and the probe reports CNIUnenforced: the kubelet
-// stayed reachable under the policy for the whole budget.
+// FenceWaitTimeoutExit, having reported FENCE_TIMEOUT with how many
+// attempts succeeded and what the last attempt was, and the probe reports
+// CNIUnenforced — the "still reachable" detail only when the last attempt
+// was a connect (I278).
 //
 // fence-wait only decides WHEN the measurement starts, so it cannot cause a
 // false CNIEnforced. If it passes early (say, the kubelet happens to refuse
@@ -50,6 +52,7 @@ package cni
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -71,9 +74,34 @@ const (
 		"bf12ecc0bea3f171d55145dd02c78b5eeb09f30ee2ac9cc2b4c9e4e8f5e30741"
 )
 
-// errFenceTimeout: fence-wait exhausted its budget with the kubelet still
-// reachable under the probe policy.
+// errFenceTimeout: fence-wait exhausted its budget without two consecutive
+// fence-shaped failures. The FENCE_TIMEOUT line wrapped in the error says
+// what the last attempt was (succeeded=<n> last=<outcome>); the probe
+// claims the kubelet "still reachable" only for last=connect (I278).
 var errFenceTimeout = errors.New("fence-wait budget exhausted: the NetworkPolicy never took effect")
+
+// fenceTimeoutLastOutcome returns the value of the last= field of the
+// FENCE_TIMEOUT line embedded in an errFenceTimeout error (waitForTermination
+// wraps the script's termination line in the error), or "" when the line has
+// no last= field (a fence-wait image older than the succeeded/last fields)
+// or no line is present.
+func fenceTimeoutLastOutcome(err error) string {
+	i := strings.Index(err.Error(), "last=")
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimSuffix(err.Error()[i+len("last="):], ")")
+}
+
+// fenceTimeoutLine returns the script's FENCE_TIMEOUT line embedded in an
+// errFenceTimeout error, or "" when none is present.
+func fenceTimeoutLine(err error) string {
+	i := strings.Index(err.Error(), "FENCE_TIMEOUT")
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimSuffix(err.Error()[i:], ")")
+}
 
 func (p *PodProber) fenceWaitBudget() time.Duration {
 	if p.cfg.FenceWaitBudget > 0 {
@@ -149,6 +177,8 @@ def report(line):
 
 t0 = time.monotonic()
 attempts = 0
+succeeded = 0
+last = "none"
 blocked_in_a_row = 0
 while True:
     attempts += 1
@@ -156,15 +186,21 @@ while True:
     s.settimeout(0.5)
     try:
         s.connect((node_ip, 10250))
+        succeeded += 1
+        last = "connect"
         blocked_in_a_row = 0
-    except (ConnectionRefusedError, socket.timeout):
+    except (ConnectionRefusedError, socket.timeout) as e:
+        last = "timeout" if isinstance(e, socket.timeout) else "refused"
         blocked_in_a_row += 1
     except OSError as e:
         if e.errno in FENCED_ERRNOS:
+            last = {errno.ECONNREFUSED: "refused", errno.ETIMEDOUT: "timeout",
+                    errno.EHOSTUNREACH: "hostunreach"}.get(e.errno, "fenced")
             blocked_in_a_row += 1
         else:
             # Not a NetworkPolicy verdict (for example EPERM from an LSM, or
             # ENETUNREACH): it must not pass the fence.
+            last = errno.errorcode.get(e.errno, "errno%d" % e.errno).lower()
             blocked_in_a_row = 0
             if e.errno not in seen_other:
                 seen_other.add(e.errno)
@@ -176,7 +212,9 @@ while True:
         report("FENCE_UP elapsed=%.2f attempts=%d" % (elapsed, attempts))
         sys.exit(0)
     if elapsed >= budget:
-        report("FENCE_TIMEOUT elapsed=%.2f attempts=%d" % (elapsed, attempts))
+        # succeeded/last tell the probe what the last attempt was: only
+        # last=connect justifies "still reachable" (I278).
+        report("FENCE_TIMEOUT elapsed=%.2f attempts=%d succeeded=%d last=%s" % (elapsed, attempts, succeeded, last))
         sys.exit(` + strconv.Itoa(FenceWaitTimeoutExit) + `)
     time.sleep(0.1)
 `}

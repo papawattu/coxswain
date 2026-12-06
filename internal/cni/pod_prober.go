@@ -344,12 +344,32 @@ func (p *PodProber) Probe(ctx context.Context) (CNIProbeResult, error) {
 	policyPod := p.buildPod(probePodName, probeLabelValue, node)
 	pmsg, _, err := p.run(probeCtx, policyPod)
 	if errors.Is(err, errFenceTimeout) {
-		// The kubelet stayed REACHABLE under the DNS-only policy for the whole
-		// fence-wait budget: that is a measurement, and it says unenforced.
+		// Fence-wait exhausted its budget without the fence coming up. exit 2
+		// is a measurement either way, and it says unenforced (fail-closed) —
+		// but only the last=connect line justifies "still reachable": for any
+		// other last outcome (refused, timeout, hostunreach, or an ignored
+		// error such as eperm or netunreach) the script saw something else
+		// last, and the detail says that instead (I278). A line without a
+		// last= field is a fence-wait image older than this detail: it is
+		// quoted, and no reachability is claimed from it.
+		last := fenceTimeoutLastOutcome(err)
+		var detail string
+		switch {
+		case last == "connect":
+			detail = fmt.Sprintf("%s (still reachable after the %s fence-wait budget)", labelKubeletNode, p.fenceWaitBudget())
+		case last != "":
+			detail = fmt.Sprintf("%s (fence-wait budget exhausted; last connect attempt: %s)", labelKubeletNode, last)
+		default:
+			if line := fenceTimeoutLine(err); line != "" {
+				detail = fmt.Sprintf("%s (fence-wait budget exhausted; fence-wait reported: %s)", labelKubeletNode, line)
+			} else {
+				detail = fmt.Sprintf("%s (fence-wait budget exhausted)", labelKubeletNode)
+			}
+		}
 		return CNIProbeResult{
 			Reason: ReasonCNIUnenforced,
 			Rows:   []TargetRow{{Label: labelKubeletNode, Verdict: verdictReachable}},
-			Detail: fmt.Sprintf("%s (still reachable after the %s fence-wait budget)", labelKubeletNode, p.fenceWaitBudget()),
+			Detail: detail,
 		}, nil
 	}
 	if err != nil {

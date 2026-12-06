@@ -785,6 +785,21 @@ cases, and 0006-A1 row 16).
 DNS is allowed to the agent pod (the `dnsPeer()` egress rule built in
 `ensureNetworkPolicy`; 0006-A1 row 16).
 
+The allowlist is phase-invariant (ADR-0014): it is a function of the Loop's
+configuration — the network allows, the workspace repo, the delivery
+configuration — not of `status.phase`, so a phase transition (verify →
+delivery hold → `Succeeded`) never recreates the proxy pod. **Egress-timing
+delta, recorded per ADR-0014:** a PullRequest-delivery Loop on an external
+GitHub repo allowlists the provider API host (`api.github.com:443`) from
+the Loop's first create, so the sandbox can reach it during implement and
+verify, not only while the deliver Job runs. The reach is
+**unauthenticated only**: the delivery credential is mounted into the
+deliver Job's pod and never into the sandbox — the agent's exposure is the
+same operator's unauthenticated public surface, the same class as the repo
+host, which the allowlist has carried from implement all along. The pod is
+still deleted and recreated on a real spec change (a network-allow edit,
+a `policyRefs` patch); that is a configuration change, not a phase change.
+
 The repo host — the clone Job's pod only, never the agent. I284 / D146 (a)
 removed the repo egress from the agent pod's netpol entirely (pre-I284 the
 `init-workspace` init container's clone ran in the sandbox pod, and the
@@ -1155,8 +1170,10 @@ to the proxy's allowlist for it. A 403 the agent sees from the proxy has a
 matching `blocked` record here. Records are written to the container's stdout
 only — there is no persistent audit store. The pod is deleted and recreated
 when the proxy's spec drifts, and the spec includes the effective policy's
-network allows, so **changing an AgentPolicy's network allows deletes the
-pod and its audit history with it**. Save the log before changing a policy:
+network allows — the allowlist is phase-invariant (ADR-0014), so a phase
+transition does not drift it; a real configuration change does — so
+**changing an AgentPolicy's network allows deletes the pod and its audit
+history with it**. Save the log before changing a policy:
 
 ```
 kubectl logs -n <ns> -l coxswain.io/egress-proxy-for=<loop> > egress-audit.log

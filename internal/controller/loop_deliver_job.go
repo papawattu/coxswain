@@ -1113,6 +1113,77 @@ func deliverSafeDirs() string {
 	return "-c safe.directory=" + deliverScratchPath + " -c safe.directory=" + deliverAgentSrc + "/.git"
 }
 
+// T-21 (ADR-0014 part 2): the deliver Job's proxy-dialed network steps retry
+// on a connection failure. The egress proxy is deleted and recreated when its
+// spec drifts, and the T-18 homelab run proved the recreation lands exactly
+// in the deliver window (clone-base dialed the proxy 14s after the operator
+// deleted the pod and died: connection refused, one attempt, backoffLimit 0).
+// The retry is bounded so a genuinely-down proxy still fails the Job: up to
+// deliverProxyRetryAttempts attempts, deliverProxyRetryDelaySeconds apart
+// (~120s total, inside the Job's 600s active deadline).
+const (
+	deliverProxyRetryAttempts     = 24
+	deliverProxyRetryDelaySeconds = 5
+)
+
+// deliverProxyRetryShell is the bounded-retry helper the proxy-routed deliver
+// scripts wrap their network steps in (T-21, ADR-0014 part 2): dpr_run runs a
+// shell function ($1) in a subshell capturing its combined output; on success
+// it re-emits the output and returns 0; on a CONNECTION failure (the
+// egress-proxy-down signature: refused/reset/timeout/DNS — the proxy's
+// delete/recreate window) it retries up to the budget (24 attempts, 5s apart,
+// ~120s); on a terminal failure (a non-connection error — auth, a refusal, a
+// provider error — or the budget exhausted) it prints the captured output and
+// returns the failure, with the ADR's termination line when the budget is
+// exhausted. Rendered ONLY when the Job routes through the egress proxy
+// (deliverNeedsProxyHosts non-empty): an in-cluster repo has no proxy to
+// churn, so its scripts keep the direct, un-retried path (byte-unchanged).
+func deliverProxyRetryShell() string {
+	return `# T-21 (ADR-0014): the egress proxy is deleted and recreated when its spec
+# drifts; the recreation window leaves CONNECTs refused. A network step that
+# fails on that signature is retried (bounded, below); a non-connection
+# failure (auth, a refusal, a provider error) is NOT a proxy symptom and fails
+# fast, un-retried.
+dpr_retryable() {
+  case "$1" in
+    *"Connection refused"* | *"Failed to connect"* | *"Empty reply from server"* | *"Connection reset by peer"* | *"Connection timed out"* | *"Could not resolve proxy"* | *"Could not resolve host"*)
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+dpr_attempts=` + strconv.Itoa(deliverProxyRetryAttempts) + `
+dpr_delay=` + strconv.Itoa(deliverProxyRetryDelaySeconds) + `
+# dpr_run <function>: run the function with the retry budget; its combined
+# output is re-emitted on stdout on success, and printed on failure.
+dpr_run() {
+  dpr_attempt=1
+  while :; do
+    dpr_out=$("$1" 2>&1) && dpr_rc=0 || dpr_rc=$?
+    if [ "$dpr_rc" -eq 0 ]; then
+      if [ -n "${dpr_out}" ]; then
+        printf '%s\n' "${dpr_out}"
+      fi
+      return 0
+    fi
+    if ! dpr_retryable "${dpr_out}"; then
+      printf '%s\n' "${dpr_out}" >&2
+      return "$dpr_rc"
+    fi
+    if [ "$dpr_attempt" -ge "$dpr_attempts" ]; then
+      printf '%s\n' "${dpr_out}" >&2
+      echo "egress proxy unavailable for 120s (proxy may be restarting; check the operator log)" >&2
+      return 1
+    fi
+    dpr_first=$(printf '%s\n' "${dpr_out}" | grep -v '^[[:space:]]*$' | tail -n 1)
+    echo "deliver: attempt ${dpr_attempt}/${dpr_attempts} failed (connection failure; the egress proxy may be restarting): ${dpr_first}; retrying in ${dpr_delay}s" >&2
+    sleep "${dpr_delay}"
+    dpr_attempt=$((dpr_attempt + 1))
+  done
+}
+`
+}
+
 // deliverCloneBaseContainer fetches the BASE ref's commit from the remote
 // into the scratch volume (the PR base's evidence + the remote mirror the
 // push pushes from). Carries the git credential (basic auth).
@@ -1127,7 +1198,47 @@ func (r *LoopReconciler) deliverCloneBaseContainer(loop *coxv1alpha1.Loop) corev
 		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: "/workspace-creds", ReadOnly: true})
 	}
 	authLine, fetchCred := deliverCredLines(creds)
+	safe := deliverSafeDir()
+	hooks := " -c core.hooksPath=/dev/null"
 	env := r.deliverProxyEnv(loop)
+	if r.deliverNeedsProxyHosts(loop) != "" {
+		// T-21 (ADR-0014 part 2): the fetch dials the egress proxy; a proxy
+		// recreation leaves it down for the window, and the Job is terminal
+		// (backoffLimit 0) — so the whole clone step runs under the bounded
+		// retry. The step is idempotent: it wipes and re-inits the scratch
+		// .git on every attempt (a retried fetch re-runs the whole step).
+		authHead := ""
+		if creds {
+			authHead = authLine + "\n"
+		}
+		script := `#!/bin/sh
+set -eu
+export GIT_TERMINAL_PROMPT=0
+DEST=` + deliverScratchPath + `
+REPO=` + shellQuote(repo) + `
+BASE=` + shellQuote(base) + `
+` + authHead + deliverProxyRetryShell() + `# The clone step: wipe + re-init + fetch + detach. Idempotent — the fetch
+# is the proxy-dialed step; init/remote/checkout are local and re-run
+# before every fetch attempt.
+clone_step() {
+  # The volume is a MOUNT POINT (cannot be rm -rf'd); wipe its contents.
+  if [ -d "${DEST}/.git" ]; then rm -rf "${DEST}/.git"; fi
+  mkdir -p "${DEST}"
+  git ` + safe + hooks + ` init "${DEST}"
+  git -C "${DEST}" ` + safe + hooks + ` remote add origin "${REPO}"
+  git ` + safe + hooks + ` -C "${DEST}"` + fetchCred + ` fetch origin "${BASE}"
+  git -C "${DEST}" ` + safe + hooks + ` checkout --detach FETCH_HEAD
+}
+dpr_run clone_step || {
+  echo "deliver clone-base: the base fetch failed (see the attempt log above); refusing to import or push"
+  exit 1
+}
+echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + safe + hooks + ` rev-parse HEAD)"
+`
+		return r.deliverCloneBaseContainerRendered(script, loop, creds, env)
+	}
+	// The in-cluster (or no-proxy) path: the script is byte-identical to the
+	// pre-T-21 text (no retry helper — there is no proxy to churn).
 	script := `#!/bin/sh
 set -eu
 export GIT_TERMINAL_PROMPT=0
@@ -1137,12 +1248,24 @@ BASE=` + shellQuote(base) + `
 # The volume is a MOUNT POINT (cannot be rm -rf'd); wipe its contents.
 if [ -d "${DEST}/.git" ]; then rm -rf "${DEST}/.git"; fi
 mkdir -p "${DEST}"
-git ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null init "${DEST}"
-git -C "${DEST}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null remote add origin "${REPO}"
-` + authLine + `  git ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null -C "${DEST}"` + fetchCred + ` fetch origin "${BASE}"
-git -C "${DEST}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
-echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null rev-parse HEAD)"
+git ` + safe + hooks + ` init "${DEST}"
+git -C "${DEST}" ` + safe + hooks + ` remote add origin "${REPO}"
+` + authLine + `  git ` + safe + hooks + ` -C "${DEST}"` + fetchCred + ` fetch origin "${BASE}"
+git -C "${DEST}" ` + safe + hooks + ` checkout --detach FETCH_HEAD
+echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + safe + hooks + ` rev-parse HEAD)"
 `
+	return r.deliverCloneBaseContainerRendered(script, loop, creds, env)
+}
+
+// deliverCloneBaseContainerRendered assembles the clone-base container from
+// the rendered script (the two render paths above share it).
+func (r *LoopReconciler) deliverCloneBaseContainerRendered(script string, loop *coxv1alpha1.Loop, creds bool, env []corev1.EnvVar) corev1.Container {
+	mounts := []corev1.VolumeMount{
+		{Name: deliverScratchVol, MountPath: deliverScratchPath},
+	}
+	if creds {
+		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: "/workspace-creds", ReadOnly: true})
+	}
 	return corev1.Container{
 		Name:         deliverCloneBase,
 		Image:        r.workspaceGitImage(),
@@ -1329,6 +1452,59 @@ func (r *LoopReconciler) deliverPushContainer(loop *coxv1alpha1.Loop, verified, 
 	apiAuthExpr := deliverPushAPIAuthExpr(creds, prov)
 	env := r.deliverProxyEnv(loop)
 
+	// T-21 (ADR-0014 part 2): when the Job routes through the egress proxy
+	// (an external repo host), the four network steps — the default-branch
+	// GET, the git push, the PR lookup, the PR create — run under the
+	// bounded proxy retry (deliverProxyRetryShell), and the push is
+	// additionally followed by the remote-ref check. An in-cluster repo has
+	// no proxy hop: every step keeps its direct, un-retried form.
+	retry := r.deliverNeedsProxyHosts(loop) != ""
+	retryShell := ""
+	if retry {
+		retryShell = deliverProxyRetryShell()
+	}
+	defaultBranchUnit := `DEFAULT_BRANCH=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
+	if retry {
+		defaultBranchUnit = `repo_get() {
+  curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}"
+}
+REPO_JSON=$(dpr_run repo_get) || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }
+DEFAULT_BRANCH=$(printf '%s' "${REPO_JSON}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
+	}
+	pushUnit := "git -C \"${SRC}\" " + deliverSafeDir() + " -c core.hooksPath=/dev/null" + gitCredFlag + " push origin \"${PINNED}:refs/heads/${BRANCH}\""
+	if retry {
+		pushUnit = `push_ref() {
+  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` push origin "${PINNED}:refs/heads/${BRANCH}"
+}
+dpr_run push_ref || { echo "deliver push: git push failed (see the attempt log above); refusing to report delivery"; exit 1; }
+# A push that neither applied nor retried into success must not be reported
+# delivered — verify the remote ref carries the pinned commit BEFORE anything
+# is recorded (fail-closed, D27).
+remote_ref() {
+  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` ls-remote origin "refs/heads/${BRANCH}"
+}
+REMOTE_REF=$(dpr_run remote_ref) || { echo "deliver push: could not verify the remote ref (ls-remote failed); refusing to report delivery"; exit 1; }
+REMOTE_SHA=$(printf '%s\n' "${REMOTE_REF}" | head -n 1 | cut -f1)
+if [ "${REMOTE_SHA}" != "${PINNED}" ]; then
+  echo "deliver push: the remote ref does not carry the pinned commit (ls-remote: ${REMOTE_REF}); refusing to report delivery"
+  exit 1
+fi`
+	}
+	existingUnit := `EXISTING=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""`
+	if retry {
+		existingUnit = `pulls_lookup() {
+  curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}"
+}
+EXISTING=$(dpr_run pulls_lookup) || EXISTING=""`
+	}
+	createdUnit := `  CREATED=$(curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
+	if retry {
+		createdUnit = `pulls_create() {
+  curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls"
+}
+CREATED=$(dpr_run pulls_create) || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
+	}
+
 	script := `#!/bin/sh
 set -eu
 export GIT_TERMINAL_PROMPT=0
@@ -1358,7 +1534,7 @@ esac
 			return "AUTH=$(printf '%s:%s' \"$(cat /workspace-creds/" + workspaceCredsUsernameKey + ")\" \"$(cat /workspace-creds/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n"
 		}
 		return ""
-	})() + apiAuthExpr + `
+	})() + apiAuthExpr + retryShell + `
 # --- refusal: the delivery branch must NOT equal the base branch or a
 # default branch (main/master, or the repo's ACTUAL default branch — read
 # from GET /repos/{owner}/{repo}, the same API + auth as the PR calls).
@@ -1379,7 +1555,7 @@ fi
 # top-level key — a greedy sed picks the LAST match anywhere in the body, so
 # a nested repository object (GitHub's parent/template_repository) with its
 # own default_branch would win (I53).
-DEFAULT_BRANCH=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }
+` + defaultBranchUnit + `
 if [ -z "${DEFAULT_BRANCH}" ]; then
   echo "deliver push: cannot determine the default branch (repo GET returned no default_branch); refusing"
   exit 1
@@ -1398,12 +1574,12 @@ if [ "${HEAD_SHA}" != "${PINNED}" ]; then
   echo "deliver push: refusing to push (HEAD ${HEAD_SHA} != the pinned verifiedCommit ${PINNED})"
   exit 1
 fi
-git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` push origin "${PINNED}:refs/heads/${BRANCH}"
+` + pushUnit + `
 # --- create the PR (idempotent: reuse an open PR for the branch).
 # Look for an existing open PR for the branch (reuse it — idempotent).
 # The lookup and the create both return the PR's html_url: the operator's
 # trust boundary is the provider's OWN URL (never one the script assembles).
-EXISTING=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""
+` + existingUnit + `
 # Top-level JSON fields via python3 (no jq in the push image): number and
 # html_url come from the PR OBJECT ITSELF — a nested object (head/parent
 # repos, etc.) with its own number/html_url must not be picked (I53).
@@ -1469,7 +1645,7 @@ else
   # Gitea's PR create can reject a non-existent base branch; the push above
   # already pushed the delivery branch, and the base branch exists on the
   # remote (clone-base fetched it) — a failed create is a hard failure.
-  CREATED=$(curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }
+` + createdUnit + `
   # Same top-level-only parse as the lookup above (I53).
   PR_NUM=$(printf '%s' "${CREATED}" | tr -d '\n' | python3 -c 'import json,sys
 try:

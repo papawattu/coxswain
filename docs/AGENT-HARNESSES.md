@@ -186,10 +186,10 @@ AGENT_MATRIX_STEPS="L X T4 O3" hack/agent-matrix-lab.sh <40-char sha> <tag>
 It detaches at once and prints its PID. Kill it by that PID only.
 - **Parameters** (env): `AGENT_MATRIX_CONTEXT` (default `kind-ref`), `AGENT_MATRIX_CHECKOUT`, `AGENT_MATRIX_EVID`, `AGENT_MATRIX_ENDPOINT`/`AGENT_MATRIX_MODEL`, `AGENT_MATRIX_AGENTS`, `AGENT_MATRIX_BATCH`. The full list is in the script header.
 - **What it does:**
-  - checks out the commit;
+  - runs from its own worktree of the commit — the shared checkout (`AGENT_MATRIX_CHECKOUT`) is never detached (I282);
   - upgrades the operator (CRDs, RBAC, admission, image, and `--agent-harness` for each harness, with opencode and Hermes at 1Gi);
   - runs the steps;
-  - on exit, including on a signal, restores the old operator, CRDs and checkout, and deletes every Loop, AgentPolicy and Secret it made.
+  - on exit, including on a signal, restores the old operator and CRDs, removes the run worktree, and deletes every Loop, AgentPolicy and Secret it made.
 - **Logs:** every container's log is streamed from the moment it starts, so a container that exits between polls still has its log.
 
 **The steps.** Each prints one verdict line per agent into `<evidence>/summary.txt`. A step that is not shown prints NOT PROVEN, or UNPROVEN for a probe, never PASS.

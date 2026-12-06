@@ -647,6 +647,20 @@ type LoopSettings struct {
 	// +optional
 	ModelTimeoutSeconds *int32 `json:"modelTimeoutSeconds,omitempty"`
 
+	// maxSteps caps the model rounds (one model call + one shell command each)
+	// per phase run of the agent runner (T-28). Absent uses the runner default
+	// (25). A run that reaches the cap without a final answer exits blocked
+	// ("maxSteps reached without a final answer"); the operator counts and caps
+	// that blocked claim (the PhaseBlocked hold, bounded and surfaced as a
+	// condition), so a run that cannot finish the phase fails the Loop in a
+	// bounded time rather than restarting forever. Raise it for goals that need
+	// a longer agent session; the operator passes it to the agent container as
+	// COX_MAX_STEPS.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=500
+	// +optional
+	MaxSteps *int32 `json:"maxSteps,omitempty"`
+
 	// stallAction is the action taken when the stall detector fires.
 	// +kubebuilder:validation:Enum=Fail;Pause;Continue
 	// +kubebuilder:default=Fail

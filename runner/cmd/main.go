@@ -29,6 +29,12 @@
 //     duration ("90s") or a bare number of seconds. Absent, invalid or <= 0
 //     keeps the runner default (120s). Set by the operator from
 //     spec.loop.modelTimeoutSeconds.
+//   - COX_MAX_STEPS: optional cap on model rounds per phase run (T-28), a
+//     positive integer. Absent, invalid or <= 0 keeps the runner default
+//     (25). Set by the operator from spec.loop.maxSteps. A run that reaches
+//     the cap without a final answer exits blocked ("maxSteps reached
+//     without a final answer"); the operator counts and caps that blocked
+//     claim (the PhaseBlocked hold) rather than restarting forever.
 //
 // Flags:
 //   - -max-steps: cap on model rounds (0 = the runner default, 25).
@@ -95,6 +101,22 @@ func parseModelTimeout(v string) time.Duration {
 	return d
 }
 
+// parseCOXMaxSteps reads COX_MAX_STEPS (T-28): a positive number of model
+// rounds. Zero (use the runner default) for absent, invalid or non-positive
+// input; an invalid value is logged, not fatal.
+func parseCOXMaxSteps(v string) int {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		log.Printf("runner: ignoring invalid COX_MAX_STEPS %q: %v", v, err)
+		return 0
+	}
+	return n
+}
+
 func main() {
 	maxSteps := flag.Int("max-steps", 0, "cap on model rounds (0 = the runner default)")
 	engineSpec := flag.String("engine-spec", runner.DefaultEngineSpecPath,
@@ -138,8 +160,15 @@ func main() {
 		model = "local-model"
 	}
 	modelTimeout := parseModelTimeout(os.Getenv("COX_MODEL_TIMEOUT"))
-	log.Printf("runner: goal=%q model=%s workspace=%s modelTimeout=%s engine=%s",
-		goal, model, workspace, modelTimeout, engineName)
+	// T-28: the operator's per-Loop step budget (spec.loop.maxSteps, carried
+	// as COX_MAX_STEPS) raises the runner's compiled-in default (25) only
+	// when the -max-steps flag is left at 0; an explicit flag still wins (it
+	// is the manual-pod knob).
+	if *maxSteps == 0 {
+		*maxSteps = parseCOXMaxSteps(os.Getenv("COX_MAX_STEPS"))
+	}
+	log.Printf("runner: goal=%q model=%s workspace=%s modelTimeout=%s maxSteps=%d engine=%s",
+		goal, model, workspace, modelTimeout, *maxSteps, engineName)
 
 	// The one-shot phase driver: wait for the desired phase, do the phase's
 	// work, write the claim, and exit (0 = the phase completed the operator's

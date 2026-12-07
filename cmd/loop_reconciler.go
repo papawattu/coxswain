@@ -66,6 +66,10 @@ type newLoopReconcilerOptions struct {
 	// AgentHarnessLimits overrides the agent container's limits per harness
 	// (--agent-harness …,memory=Q,cpu=Q).
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// RunnerLimits overrides the agent container's memory and CPU limits for
+	// the reference runner (spec.agent.harness unset) (--runner-limits
+	// memory=Q,cpu=Q). Empty = the reference runner's 512Mi and 500m.
+	RunnerLimits corev1.ResourceList
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
@@ -124,6 +128,7 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		RunnerImage:         o.RunnerImage,
 		AgentHarnesses:      o.AgentHarnesses,
 		AgentHarnessLimits:  o.AgentHarnessLimits,
+		RunnerLimits:        o.RunnerLimits,
 		VerifyImage:         o.VerifyImage,
 		ToolProxyImage:      o.ToolProxyImage,
 		EgressProxyImage:    o.EgressProxyImage,

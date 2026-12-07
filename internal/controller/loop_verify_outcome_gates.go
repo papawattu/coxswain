@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/papawattu/coxswain/internal/cni"
@@ -204,6 +205,20 @@ func canaryGateDecision(pod *corev1.Pod) (*verifyDecision, bool) {
 		// no check can be trusted. No retry: a re-run would import the same
 		// pin.
 		return &verifyDecision{outcome: verifyTestsRemoved, requeue: false, container: verifyCanaryInit, exitCode: canary.code}, false
+	case verifyCanaryToolchainExit:
+		// T-32 (ADR-0015): the canary's file-read check (go.mod's required Go
+		// version vs the canary's own go env GOVERSION, BEFORE go test runs)
+		// found a module that requires a NEWER Go than the verify toolchain
+		// — the load would fail identically on every retry. TERMINAL, like
+		// 43/46 (the F65 digest-pinned verify image is immutable and the
+		// go.mod is the agent's committed pin: both inputs are fixed across
+		// retries, so a retry is provably futile — unlike the non-
+		// deterministic 44/45 infra paths), and NON-SUBVERSION: a module
+		// that cannot load is not a module that hid its tests (pre-T-32 this
+		// exact signature ended in SubvertedVerify, the T-29 kind run r3
+		// false positive). The Loop is Failed with the distinct
+		// VerifyToolchainMismatch reason, naming both versions and the fix.
+		return &verifyDecision{outcome: verifyToolchainMismatch, requeue: false, container: verifyCanaryInit, exitCode: canary.code}, false
 	case verifyCanaryUnavailableExit:
 		// F94c: the canary is unavailable (no go toolchain, every package
 		// skipped, or the base commit's tree unreadable — the script fails
@@ -469,6 +484,56 @@ func (r *LoopReconciler) applyVerifyTestsRemoved(loop *coxv1alpha1.Loop) (bool, 
 	}
 	return false, false
 }
+
+// applyVerifyToolchainMismatch is the applyVerifyOutcome
+// verifyToolchainMismatch case (T-32, ADR-0015): the canary exited 47 — a
+// tested package's go.mod (or its `toolchain` directive) requires a Go
+// NEWER than the verify image's own toolchain, by the canary's file-read
+// check (a FILE read, the F60 doctrine — never a grep of go test's output).
+// Terminal, like applyVerifySubverted (the F65 digest-pinned verify image is
+// immutable and the go.mod is the agent's committed pin: both inputs are
+// fixed across retries, so a retry is provably futile) and NON-SUBVERSION
+// (a module that cannot load is not a module that hid its tests — the
+// I49-class misread the ADR rules out). Fail the Loop with the distinct
+// VerifyToolchainMismatch reason, naming BOTH versions (extracted from the
+// canary's termination message, which the canary writes like the F94 skip
+// marker / the tamper diffhash — D79(b); a static fallback when the message
+// is unreadable — the verdict is never downgraded) and the fix (R26 I90:
+// name the cause and the remedy).
+func (r *LoopReconciler) applyVerifyToolchainMismatch(loop *coxv1alpha1.Loop, pod *corev1.Pod) (bool, bool) {
+	if loop.Status.Phase == coxv1alpha1.LoopPhaseVerifying {
+		versions := "the canary's termination message carried no versions (unreadable)"
+		if pod != nil {
+			if m := verifyToolchainMismatchRe.FindStringSubmatch(readVerifyCanary(pod).message); m != nil {
+				versions = fmt.Sprintf("go >= %s required, verify toolchain is %s", m[1], m[2])
+			}
+		}
+		setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
+			VerifyToolchainMismatchReason,
+			fmt.Sprintf("the verify canary found a Go toolchain mismatch (%s): the module's go.mod requires a newer Go than the digest-pinned verify toolchain — toolchain mismatch, not a subversion verdict. Fix: raise the pinned verify image to the required version, align the runner's toolchain, or lower the module's go directive", versions))
+		loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
+		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseFailed
+		// B5a: terminal transition — bump the completion counter and clear the
+		// active gauge.
+		bumpLoopCompletion("failed", "toolchain_mismatch")
+		if r.Recorder != nil {
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, VerifyToolchainMismatchReason,
+				"the verify canary found a Go toolchain mismatch (%s), not subversion; failing the Loop", versions)
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// verifyToolchainMismatchRe extracts the two versions from the canary's
+// exit-47 termination line ("... requires go >= REQ, verify toolchain is
+// LOCALGO — ..."): group 1 is the required version, group 2 the verify
+// toolchain's version. The canary's echo lines are operator-generated (the
+// agent's code cannot rewrite the canary script's output — its probes run
+// INSIDE the go test -json capture, not the container's stream), so the
+// message is trusted input; a mangled message degrades to the static
+// fallback in applyVerifyToolchainMismatch (the verdict is the exit CODE).
+var verifyToolchainMismatchRe = regexp.MustCompile(`requires go >= ([0-9]+(?:\.[0-9]+)*), verify toolchain is ([0-9]+(?:\.[0-9]+)*)`)
 
 // applyVerifyIterate is the applyVerifyOutcome verifyIterate case: a failing
 // acceptance check sends the Loop BACK (the stall gate is evaluated first,

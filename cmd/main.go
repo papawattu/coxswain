@@ -85,7 +85,7 @@ const (
 	pinnedWorkspaceGitImage = "docker.io/alpine/git:v2.54.0@sha256:" +
 		"e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0"
 	pinnedVerifyImage = "docker.io/library/golang:1.26@sha256:" +
-		"672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82"
+		"dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
 )
 
 func main() {

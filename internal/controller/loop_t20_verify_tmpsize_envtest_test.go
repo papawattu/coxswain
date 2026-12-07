@@ -168,10 +168,10 @@ func t20Container(podSpec corev1.PodSpec, name string) *corev1.Container {
 
 // t20Qty returns the quantity for a resource name as its API string form (a
 // resource.Quantity comparison via DeepEqual is unreliable: the type caches
-// its own string).
-func t20Qty(l corev1.ResourceList, name corev1.ResourceName, owner string) string {
+// its own string). It reads the check-0 container's lists.
+func t20Qty(l corev1.ResourceList, name corev1.ResourceName) string {
 	q, ok := l[name]
-	ExpectWithOffset(1, ok).To(BeTrue(), "%s must declare a %s resource", owner, name)
+	ExpectWithOffset(1, ok).To(BeTrue(), "check-0 must declare a %s resource", name)
 	return q.String()
 }
 
@@ -280,11 +280,11 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		// and the limit makes the kubelet evict THIS pod first when it is full.
 		check := t20Container(podSpec, "check-0")
 		Expect(check).NotTo(BeNil())
-		Expect(t20Qty(check.Resources.Requests, corev1.ResourceEphemeralStorage, "check-0")).To(Equal("4Gi"))
-		Expect(t20Qty(check.Resources.Limits, corev1.ResourceEphemeralStorage, "check-0")).To(Equal("4Gi"))
+		Expect(t20Qty(check.Resources.Requests, corev1.ResourceEphemeralStorage)).To(Equal("4Gi"))
+		Expect(t20Qty(check.Resources.Limits, corev1.ResourceEphemeralStorage)).To(Equal("4Gi"))
 		// The other defaults are untouched.
-		Expect(t20Qty(check.Resources.Limits, corev1.ResourceMemory, "check-0")).To(Equal("2Gi"))
-		Expect(t20Qty(check.Resources.Requests, corev1.ResourceCPU, "check-0")).To(Equal("250m"))
+		Expect(t20Qty(check.Resources.Limits, corev1.ResourceMemory)).To(Equal("2Gi"))
+		Expect(t20Qty(check.Resources.Requests, corev1.ResourceCPU)).To(Equal("250m"))
 
 		// The unset shape: the platform default (1Gi) applies, and the
 		// DEFAULT ephemeral pair is 1Gi/1Gi — the limit was 2Gi before the
@@ -301,8 +301,8 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		Expect(f60VolumeSizeLimit(defPodSpec, verifyScanVolName)).To(Equal("1Gi"))
 		defCheck := t20Container(defPodSpec, "check-0")
 		Expect(defCheck).NotTo(BeNil())
-		Expect(t20Qty(defCheck.Resources.Requests, corev1.ResourceEphemeralStorage, "check-0")).To(Equal("1Gi"))
-		Expect(t20Qty(defCheck.Resources.Limits, corev1.ResourceEphemeralStorage, "check-0")).To(Equal("1Gi"),
+		Expect(t20Qty(defCheck.Resources.Requests, corev1.ResourceEphemeralStorage)).To(Equal("1Gi"))
+		Expect(t20Qty(defCheck.Resources.Limits, corev1.ResourceEphemeralStorage)).To(Equal("1Gi"),
 			"the default limit follows the scratch: request = limit = 1Gi (ADR-0013 replaced the 2Gi limit)")
 	})
 

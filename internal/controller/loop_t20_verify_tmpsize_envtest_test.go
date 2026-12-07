@@ -498,6 +498,54 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		}
 	})
 
+	It("classifies an evicted canary (137/OOMKilled) as an infra retry with the eviction named in the message — not the OOM wording", func() {
+		// ADR acceptance 5: a canary killed on an evicted pod is infra (the
+		// default canary arm), and the SHARED message helper must carry the
+		// eviction — the kubelet's own text plus the tmpSizeLimit pointer —
+		// even when the container's own Reason is OOMKilled: the pod-level
+		// eviction is the more specific cause of death, and the OOM message
+		// would name the memory limit instead of the scratch bound that is
+		// actually fixable here.
+		ns := t20Ns("t20-evict-canary")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t20evictcanary"
+		t20NewLoop(ns, name)
+		recorder := record.NewFakeRecorder(64)
+		r := t20Reconciler(recorder)
+		jobName := t20DriveToVerifying(r, ns, name)
+		job := t20GetJob(ns, jobName)
+		Expect(job).NotTo(BeNil())
+		iterBefore := t20GetLoop(ns, name).Status.Iteration
+
+		statuses := t20TrustedInits()
+		statuses = append(statuses, corev1.ContainerStatus{
+			Name:  verifyCanaryInit,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+		})
+		t20PlantPod(ns, name, jobName, job, statuses)
+		t20EvictPod(ns, name, verifyCanaryTmpVolName)
+
+		fresh := s5aReconcile(r, ns, name)
+		Expect(fresh.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying),
+			"a canary killed on an evicted pod is an INFRA failure: a bounded retry, never a subversion verdict")
+		Expect(t20InfraAttempts(fresh)).To(Equal(int32(1)))
+		Expect(fresh.Status.Iteration).To(Equal(iterBefore))
+		events := t20Events(recorder)
+		Expect(events).To(ContainElement(ContainSubstring(verifyInfraRetryEventReason)))
+		Expect(events).To(ContainElement(ContainSubstring(verifyCanaryInit)),
+			"the infra retry event must name the canary: the negative control died, not a check")
+		Expect(events).To(ContainElement(ContainSubstring("evicted")))
+		Expect(events).To(ContainElement(ContainSubstring(`Usage of EmptyDir volume "check-tmp-canary"`)),
+			"the Event must carry the kubelet's own eviction message")
+		Expect(events).To(ContainElement(ContainSubstring("spec.verify.tmpSizeLimit")))
+		for _, e := range events {
+			Expect(e).NotTo(ContainSubstring("OOM-killed"),
+				"the eviction message preempts the OOM message: it names the scratch bound, not the memory limit")
+			Expect(e).NotTo(ContainSubstring(verifyIteratedReason))
+		}
+	})
+
 	It("holds a Loop whose tmpSizeLimit exceeds the check ephemeral-storage limit, and clears the hold when the spec is corrected", func() {
 		// The bound: the scratch sizeLimit above the check container's
 		// ephemeral-storage LIMIT is meaningless (the pod limit evicts first),

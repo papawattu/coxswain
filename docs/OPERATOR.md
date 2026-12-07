@@ -502,6 +502,7 @@ and why the hold ended.
 | `PodUnschedulable=True reason=Unschedulable` | A Loop pod (proxy or sandbox) is rejected by the scheduler (`PodScheduled=False` with reason `Unschedulable`). The message names the stuck pod and the scheduler's own message. The Loop is held while the stuck state lasts less than 10 minutes; past the bound, the Loop **fails** with `reason=PodUnschedulable` (phase `Failed`). While the Loop is Paused, the bound's clock is reset (a paused Loop does not fail on resume). |
 | `PhaseBlocked=True reason=PhaseBlocked` | The runner's last claim for the current phase is `status=blocked` and the advance waits for the next agent run's claim (the blocked-claim hold, I47 follow-up). The message names the runner's blockedReason (the offender). The hold is indefinite by design (the remedy is agent or human action on the workspace) but visible and bounded: the count is keyed to the termination's identity (`status.phaseBlock`: a re-read of the same termination never counts, a new blocked run counts), and at 3 distinct blocked terminations for the phase+iteration episode the Loop **fails** with `reason=PhaseBlocked`. |
 | `Failed=True reason=PhaseBlocked` | The blocked-claim hold's bound was exhausted: 3 distinct blocked terminations for the phase+iteration episode (I47 follow-up). The message names the offender (the runner's blockedReason). The `status.phaseBlock` count is kept on the status as the audit trail; the remedy is agent or human action on the workspace, then re-running the Loop. If the offender is `maxSteps reached without a final answer`, the phase ran out of model rounds before finishing: raise the budget with `spec.loop.maxSteps` (1-500, runner default 25; T-28) and re-run, or reduce the goal so the phase fits the budget. |
+| `VerifyScratchValid=False reason=VerifyScratchLimit` | `spec.verify.tmpSizeLimit` (ADR-0013, T-20; default 1Gi, immutable) exceeds the user-set ephemeral-storage limit in `spec.verify.resources.limits.ephemeral-storage`: the pod's limit would fire before the scratch's sizeLimit, so the scratch could never use the space the field asks for. The Loop is held with no sandbox and no verify Job; one Warning Event (`VerifyScratchLimit`) names both values and the fix (lower the scratch to at most the limit, or raise the limit). The condition returns to `True reason=ScratchWithinLimit` on the next clean reconcile. |
 
 ### Secret opt-in (D76/D102)
 
@@ -620,6 +621,22 @@ Job's status:
 kubectl -n <ns> get jobs | grep <loop>
 kubectl -n <ns> describe job <loop>-verify-<n>
 ```
+
+If the verify pod was evicted by the kubelet (the pod status carries
+`Usage of EmptyDir volume "check-tmp-..." exceeds the limit ...`), the verify
+work outgrew the scratch's sizeLimit. The operator classifies the eviction as
+a verify infra failure (`VerifyInfraRetry` events, then `Failed` with
+`reason=VerifyInfraFailed` after the retry bound) and does NOT send the agent
+back to iterate — the node's disk is not the agent's failure (ADR-0013). The
+knob is `spec.verify.tmpSizeLimit` (default 1Gi, immutable — recreate the
+Loop with a larger value, e.g. `4Gi`). It sizes every verify scratch emptyDir
+(the per-check `/tmp`, the canary's scratch, the tamper gate's scratch, the
+scan volume) and the check containers' default ephemeral-storage
+request/limit pair; `scan-tmp` (16Mi) and the unbounded `/verify` checkout
+are not affected. A value above
+`spec.verify.resources.limits.ephemeral-storage` is meaningless — the pod
+limit fires first — and the Loop is held by `VerifyScratchValid=False`
+(the conditions table above).
 
 ### 3. Read the agent log
 

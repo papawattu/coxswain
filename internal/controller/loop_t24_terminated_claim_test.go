@@ -65,16 +65,16 @@ func terminatedAgentPodReader() client.Reader {
 type terminatedAgentPodReaderImpl struct{}
 
 func (terminatedAgentPodReaderImpl) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	switch obj.(type) {
+	switch obj := obj.(type) {
 	case *corev1.Pod:
-		pod := obj.(*corev1.Pod)
+		pod := obj
 		*pod = corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: sandboxName("t24"), Namespace: key.Namespace, UID: "t24-pod-uid"},
 			Status: corev1.PodStatus{
 				Phase: corev1.PodSucceeded,
 				ContainerStatuses: []corev1.ContainerStatus{{
 					Name: agentContainerNameS4,
-					LastTerminationState: corev1.ContainerState{
+					State: corev1.ContainerState{
 						Terminated: &corev1.ContainerStateTerminated{
 							ExitCode:   0,
 							FinishedAt: metav1.NewTime(time.Now().Truncate(time.Second)),

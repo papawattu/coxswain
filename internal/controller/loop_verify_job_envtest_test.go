@@ -780,8 +780,15 @@ var _ = Describe("S5a: verify Job (B3 Verifying evidence)", func() {
 		s5aClaimPod(ns, name, "Implementing", strings.ToUpper(s5aHeadCommit)+"0")
 		loop := s5aReconcile(r, ns, name)
 
-		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
-			"a malformed headCommit must NOT advance the machine (no evidence, no advance)")
+		// T-24: the agent is TERMINATED (s5aClaimPod writes a live
+		// State.Terminated) with a malformed headCommit the strict parser
+		// rejects, so the claim read ERRORS and the Loop fails closed instead
+		// of requeueing forever — no advance, no pin, and the SandboxFailed
+		// condition so `kubectl cox retry` applies.
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
+			"a terminated agent's malformed headCommit must fail the Loop closed (ADR-0005)")
+		Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+			"the malformed headCommit on a terminated agent must surface the SandboxFailed condition")
 		Expect(loop.Status.CurrentVerify).To(BeNil(), "no pin on a malformed claim")
 	})
 

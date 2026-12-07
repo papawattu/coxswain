@@ -166,6 +166,18 @@ func (c *conflictOnceClient) SubResource(name string) client.SubResourceClient {
 // path spec recycles the stand-in pod between advances exactly as the
 // operator does in a live cluster.
 
+// conditionStatus returns the Status of the loop's condition of the given type
+// ("" when absent) — the specs assert the T-24 SandboxFailed condition without
+// a hand-rolled scan.
+func conditionStatus(loop *coxv1alpha1.Loop, condType string) metav1.ConditionStatus {
+	for i := range loop.Status.Conditions {
+		if loop.Status.Conditions[i].Type == condType {
+			return loop.Status.Conditions[i].Status
+		}
+	}
+	return ""
+}
+
 var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 	ctx := context.Background()
 
@@ -343,12 +355,14 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).NotTo(HaveOccurred())
-		By("requeueing (the malformed claim is logged, never acted on; the message is stable until the pod is recreated)")
-		Expect(res.RequeueAfter).To(BeNumerically(">", time.Second), "an oversized claim must requeue (never a phase completion)")
+		By("failing closed (the malformed claim is stable once the agent is terminated, so it must NOT requeue forever)")
+		Expect(res.RequeueAfter).To(BeZero(), "a terminated agent's oversized claim is stable: it must fail closed, not requeue")
 		loop := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
-		By("advancing neither the phase nor observedPhase (fail-closed)")
-		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
+		By("failing the Loop with the SandboxFailed condition (the rejected claim is never acted on)")
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed), "an oversized claim on a terminated agent must fail the Loop closed (ADR-0005)")
+		Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+			"a terminated agent's oversized claim must surface the SandboxFailed condition")
 		Expect(loop.Status.ObservedPhase).To(BeEmpty(), "a rejected claim must not be recorded")
 	})
 
@@ -377,13 +391,15 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 			res, rerr := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 			Expect(rerr).NotTo(HaveOccurred())
-			Expect(res.RequeueAfter).To(BeNumerically(">", time.Second),
-				fmt.Sprintf("a malformed claim (%s) must requeue, never advance", label))
+			Expect(res.RequeueAfter).To(BeZero(),
+				fmt.Sprintf("a malformed claim (%s) must fail closed, not requeue forever", label))
 
 			loop := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
-			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning),
-				fmt.Sprintf("a malformed claim (%s) must not advance the phase", label))
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
+				fmt.Sprintf("a malformed claim (%s) must fail the Loop closed (ADR-0005)", label))
+			Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+				fmt.Sprintf("a malformed claim (%s) must surface the SandboxFailed condition", label))
 			Expect(loop.Status.ObservedPhase).To(BeEmpty(),
 				fmt.Sprintf("a malformed claim (%s) must not be recorded", label))
 
@@ -400,8 +416,11 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 	It("rejects a claim with an invalid observedPhase (not Planning/Implementing/Verifying)", func() {
 		// P3 (review item 5): a claim naming a phase the runner cannot claim
 		// (a typo, a future phase, an out-of-set string) is rejected at the
-		// parse boundary — it must requeue (not silently fall through the
-		// nextPhase default) and must not advance or be recorded.
+		// parse boundary (never silently falling through the nextPhase
+		// default). T-24: the stand-in agent is terminated (writeAgentTermination
+		// sets a live State.Terminated), so a claim read that errors here is
+		// STABLE and fails the Loop closed (Failed + SandboxFailed) instead of
+		// requeueing forever — and never advances or records.
 		ns := "s4-badphase-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() {
@@ -425,13 +444,15 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 			res, rerr := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 			Expect(rerr).NotTo(HaveOccurred())
-			Expect(res.RequeueAfter).To(BeNumerically(">", time.Second),
-				fmt.Sprintf("an invalid-observedPhase claim (%s) must requeue, never advance", label))
+			Expect(res.RequeueAfter).To(BeZero(),
+				fmt.Sprintf("an invalid-observedPhase claim (%s) must fail closed, not requeue forever", label))
 
 			loop := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
-			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning),
-				fmt.Sprintf("an invalid-observedPhase claim (%s) must not advance the phase", label))
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
+				fmt.Sprintf("an invalid-observedPhase claim (%s) must fail the Loop closed (ADR-0005)", label))
+			Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+				fmt.Sprintf("an invalid-observedPhase claim (%s) must surface the SandboxFailed condition", label))
 			Expect(loop.Status.ObservedPhase).To(BeEmpty(),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must not be recorded", label))
 

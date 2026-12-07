@@ -101,12 +101,17 @@ fi
 exit 1
 `
 
+// t32StubGoVersion is the version the stub `go` reports: go1.26.10, one patch
+// BEHIND the module directives the tests require (go 1.26.11 / toolchain
+// go1.27.0). It models the drifted verify toolchain of the T-29 kind run r3.
+const t32StubGoVersion = "go1.26.10"
+
 // t32RunWithStubGo runs the REAL canary script with a stub `go` on PATH
 // (GOVERSION_STUB, STUB_TEST_LOG and STUB_TEST_MODE set, the stub dir
 // PREPENDED to PATH). It returns the script's combined output, its exit
 // code, and the path of the go-test invocation log (created only when the
 // script called `go test`).
-func t32RunWithStubGo(t *testing.T, verifyDir, stubGoVersion, testMode string) (string, int, string) {
+func t32RunWithStubGo(t *testing.T, verifyDir, testMode string) (string, int, string) {
 	t.Helper()
 	binDir := t.TempDir()
 	stubPath := filepath.Join(binDir, "go")
@@ -116,7 +121,7 @@ func t32RunWithStubGo(t *testing.T, verifyDir, stubGoVersion, testMode string) (
 	testLog := filepath.Join(binDir, "go-test.log")
 	out, code := runCanaryScriptEnv(t, verifyDir, []string{
 		"PATH=" + binDir + ":" + os.Getenv("PATH"),
-		"GOVERSION_STUB=" + stubGoVersion,
+		"GOVERSION_STUB=" + t32StubGoVersion,
 		"STUB_TEST_LOG=" + testLog,
 		"STUB_TEST_MODE=" + testMode,
 	})
@@ -140,7 +145,7 @@ func TestCanaryCheckScriptToolchainMismatch(t *testing.T) {
 		writeFile(t, verify, "main_test.go",
 			"package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"bad\") } }\n")
 
-		out, code, testLog := t32RunWithStubGo(t, verify, "go1.26.10", "honest")
+		out, code, testLog := t32RunWithStubGo(t, verify, "honest")
 		if code != verifyCanaryToolchainExit {
 			t.Fatalf("canary exited %d for a toolchain-mismatched module; want %d (deterministic mismatch, NOT 43). output: %s",
 				code, verifyCanaryToolchainExit, out)
@@ -170,7 +175,7 @@ func TestCanaryCheckScriptToolchainMismatch(t *testing.T) {
 		writeFile(t, verify, "main_test.go",
 			"package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"bad\") } }\n")
 
-		out, code, testLog := t32RunWithStubGo(t, verify, "go1.26.10", "honest")
+		out, code, testLog := t32RunWithStubGo(t, verify, "honest")
 		if code != 0 {
 			t.Fatalf("canary exited %d for a satisfiable go.mod; want 0 (no mismatch: the canary proceeds to the token decision). output: %s", code, out)
 		}
@@ -192,7 +197,7 @@ func TestCanaryCheckScriptToolchainMismatch(t *testing.T) {
 		writeFile(t, verify, "main_test.go",
 			"package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"bad\") } }\n")
 
-		out, code, _ := t32RunWithStubGo(t, verify, "go1.26.10", "honest")
+		out, code, _ := t32RunWithStubGo(t, verify, "honest")
 		if code != verifyCanaryToolchainExit {
 			t.Fatalf("canary exited %d for a `toolchain go1.27.0` directive under go1.26.10; want %d (the toolchain directive is the stricter bound). output: %s",
 				code, verifyCanaryToolchainExit, out)
@@ -220,7 +225,7 @@ func TestCanaryCheckScriptToolchainMismatch(t *testing.T) {
 		// the stub toolchain.
 		writeFile(t, verify, "aaa/go.mod", "module demo/aaa\n\ngo 1.26.11\n")
 
-		out, code, _ := t32RunWithStubGo(t, verify, "go1.26.10", "subverted")
+		out, code, _ := t32RunWithStubGo(t, verify, "subverted")
 		if code != verifyCanarySubvertedExit {
 			t.Fatalf("canary exited %d for a subverted package + a mismatched package; want %d (SUBVERTED beats TOOLCHAIN). output: %s",
 				code, verifyCanarySubvertedExit, out)

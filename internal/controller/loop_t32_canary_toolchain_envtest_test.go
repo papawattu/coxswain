@@ -249,4 +249,3 @@ var _ = Describe("T-32 (ADR-0015): the canary's exit-47 line format", func() {
 			"canary: SUBVERTED — a tested package ignored or hid the forced-failure canary test (canary-2)")).To(BeNil())
 	})
 })
-

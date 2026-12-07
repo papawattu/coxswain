@@ -573,6 +573,11 @@ type LoopReconciler struct {
 	// for a harness (--agent-harness name=image,memory=Q,cpu=Q). A harness
 	// not in it keeps the reference runner's limits.
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// RunnerLimits overrides the agent container's memory and CPU limits for
+	// the reference runner (--runner-limits memory=Q,cpu=Q), the Loop whose
+	// spec.agent.harness is unset. Empty = the reference runner's 512Mi and
+	// 500m (the agentLimits defaults).
+	RunnerLimits corev1.ResourceList
 
 	// VerifyImage is the DEFAULT image the verify Job's check-* containers
 	// run when a Loop declares acceptance checks WITHOUT spec.verify.image
@@ -2430,6 +2435,15 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	if h := loop.Spec.Agent.Harness; h != "" && isRunner {
 		for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
 			if q, ok := r.AgentHarnessLimits[h][res]; ok {
+				agentLimits[res] = q
+			}
+		}
+	}
+	// The reference runner (spec.agent.harness unset) keeps the 512Mi/500m
+	// defaults unless the operator raises them with --runner-limits.
+	if loop.Spec.Agent.Harness == "" && isRunner {
+		for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
+			if q, ok := r.RunnerLimits[res]; ok {
 				agentLimits[res] = q
 			}
 		}

@@ -255,6 +255,13 @@ func main() {
 		"An agent adapter a Loop may select with spec.agent.harness, as name=image[,memory=Q][,cpu=Q] (repeatable), "+
 			"e.g. --agent-harness pi=registry/agent-pi@sha256:…. Only listed images run the agent contract; "+
 			"a Loop naming an unlisted harness is held (RunnerAvailable=False, UnknownHarness).")
+	// The reference runner's agent limits (spec.agent.harness unset), whose
+	// defaults are 512Mi and 500m; raise them to compile heavy packages.
+	runnerLimits := newRunnerLimitsFlag()
+	flag.Var(runnerLimits, "runner-limits",
+		"The agent container's memory and CPU limits for the REFERENCE runner (a Loop whose spec.agent.harness is unset), "+
+			"as memory=Q[,cpu=Q], e.g. --runner-limits memory=2Gi,cpu=1. The default is the reference runner's 512Mi and 500m. "+
+			"Named harnesses set their limits per harness via --agent-harness name=image,memory=Q,cpu=Q.")
 	// S5a (B3): the DEFAULT image the verify Job's check-* containers run when
 	// a Loop declares acceptance checks without spec.verify.image. A Go image
 	// by default so `go build` / `go test` checks work out of the box.
@@ -548,6 +555,7 @@ func main() {
 		RunnerImage:            runnerImage,
 		AgentHarnesses:         agentHarnesses.images,
 		AgentHarnessLimits:     agentHarnesses.limits,
+		RunnerLimits:           runnerLimits.limits,
 		VerifyImage:            verifyImage,
 		ToolProxyImage:         toolProxyImage,
 		EgressProxyImage:       egressProxyImage,

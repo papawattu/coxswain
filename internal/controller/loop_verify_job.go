@@ -666,9 +666,13 @@ exit 0
 // control that runs in the user's image could be subverted by that image),
 // on its OWN scratch (F53: post-F53 /verify is read-only, so the canary
 // copies the tree to /tmp and runs the generated tests there). It needs no
-// git credential and no network (go test on local packages; a module that
-// needs a fetch would fail to build → 45, the correct fail-closed
-// behaviour).
+// git credential. Module fetching follows the same path as the acceptance
+// checks (T-19, ADR-0012): when the operator has configured the egress proxy
+// (external repo — verifyNeedsProxy), HTTPS_PROXY/NO_PROXY are injected and
+// `go test` fetches through the audited proxy; when no proxy is configured
+// the script exports GOPROXY=off, so a module that needs a fetch fails the
+// build fast (build-fail → 45, the correct fail-closed behaviour) instead of
+// hanging on the ~1-minute dial the verify NetworkPolicy drops.
 //
 // The per-package judgement (rather than one combined go test exit) is what
 // keeps the DECOY case honest: with one combined run, an honest package that
@@ -756,6 +760,20 @@ cd "$SCRATCH"
 # No go toolchain: nothing to canary with → unavailable (the operator
 # treats 44 as a bounded infra failure, F94c).
 command -v go >/dev/null 2>&1 || { echo "canary: no go toolchain; canary unavailable"; exit 44; }
+
+# T-19 (ADR-0012): no egress proxy configured (HTTPS_PROXY unset — the
+# operator sets it only when the fetch goes through the proxy): module
+# fetching is impossible, so disable the module proxy and let a missing
+# module fail the build fast ("module lookup disabled by GOPROXY=off" → the
+# per-package build-fail branch → 45). Without this, go dials
+# proxy.golang.org and times out on the dropped connection (~1 minute per
+# package — T-18 burned the verify Job's 900s activeDeadlineSeconds on 34
+# packages before the acceptance checks could run). Vendored and
+# replace-local modules are unaffected: vendor mode and local replacements
+# never need the module proxy.
+if [ -z "${HTTPS_PROXY:-}" ]; then
+  export GOPROXY=off
+fi
 
 # Every directory that has a *_test.go (NUL-safe: a -print0 | sort -z chain
 # with a while-read loop — shell word-splitting would mangle a path with
@@ -951,12 +969,15 @@ func verifyGitSafeEnv() []corev1.EnvVar {
 // a container with this env reaches EXACTLY those hosts through the audited
 // proxy — no other egress. NO_PROXY keeps in-cluster egress (the workspace
 // PVC, the model proxy, the egress proxy itself, loopback) direct. Used by the
-// clone-base init (D61/I42) and, since F9, by the acceptance-check containers
-// (a check that needs a toolchain — `go build` fetches Go modules from
-// proxy.golang.org + sum.golang.org — otherwise dials those hosts directly and
-// times out under the verify NetworkPolicy, which only allows DNS + the egress
-// proxy). An in-cluster repo (verifyNeedsProxy false) keeps the direct path —
-// callers skip this (the checks have no proxy env).
+// clone-base init (D61/I42), since F9 by the acceptance-check containers (a
+// check that needs a toolchain — `go build` fetches Go modules from
+// proxy.golang.org + sum.golang.org — otherwise dials those hosts directly
+// and times out under the verify NetworkPolicy, which only allows DNS + the
+// egress proxy), and since T-19 (ADR-0012) by the canary init (its `go test`
+// compiles the agent's code and fetches the same modules; before T-19 the
+// canary's dropped dials burned the verify Job's deadline). An in-cluster repo
+// (verifyNeedsProxy false) keeps the direct path —
+// callers skip this (the checks and the canary have no proxy env).
 func (r *LoopReconciler) egressProxyEnv(loop *coxv1alpha1.Loop) []corev1.EnvVar {
 	proxyURL := r.egressProxyServiceURL(loop.Name, loop.Namespace)
 	noProxy := strings.Join([]string{
@@ -1423,6 +1444,19 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 				{Name: verifyVol, MountPath: verifyScratchPath, ReadOnly: true},
 				{Name: verifyCanaryTmpVolName, MountPath: agentTmpMount},
 			},
+		}
+		// T-19 (ADR-0012): the canary compiles the agent's code with `go
+		// test`, so it fetches Go modules the same way the acceptance
+		// checks do — through the egress proxy when one is configured
+		// (external repo, verifyNeedsProxy). Without this, a repo with
+		// external module deps build-failed per package on the dropped dial
+		// to proxy.golang.org under the verify NetworkPolicy (~1 minute
+		// each — T-18: 34 packages burned the verify Job's 900s
+		// activeDeadlineSeconds before the checks could run). The script
+		// itself exports GOPROXY=off when HTTPS_PROXY is unset, so the
+		// no-proxy branch fails fast as infra (never as subversion).
+		if r.verifyNeedsProxy(loop) {
+			canaryCt.Env = append(canaryCt.Env, r.egressProxyEnv(loop)...)
 		}
 		canaryTmpVol = corev1.Volume{
 			Name: verifyCanaryTmpVolName,

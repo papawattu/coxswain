@@ -208,14 +208,6 @@ type Result struct {
 	// approved hash to compare against).
 	PlanChanged bool `json:"planChanged,omitempty"`
 
-	// T-29: true when the runner's Planning run CUT the model's answer at
-	// the plan cap (Config.PlanMaxBytes, default 4096 bytes). The on-disk
-	// PLAN.md ends with the visible truncation marker and this flag rides
-	// into the ADR-0004 claim; the operator surfaces it as the
-	// PlanTruncated condition (a surface — the approval flow is unchanged).
-	// Set by the planning hook (the writePlan result), success runs only.
-	PlanTruncated bool `json:"planTruncated,omitempty"`
-
 	// I93 (R28 P1): true when the runner, at the START of an Implementing
 	// run, detected a PLAN MISMATCH: the current .coxswain/PLAN.md's SHA-256
 	// does not match the approved hash the operator wrote to

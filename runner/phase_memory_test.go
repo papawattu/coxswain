@@ -73,7 +73,7 @@ func TestPromptUnchangedWhenMemoryAbsent(t *testing.T) {
 
 	// Planning: the baseline prompt (no rejection feedback, no memory).
 	wantPlanning := "You are in the PLANNING phase. Produce a concise plan (under " +
-		"4096 bytes" +
+		fmt.Sprintf("%d bytes", planMaxBytes) +
 		") to accomplish the goal below. The plan must be a summary of the steps you will take, " +
 		"not the implementation itself. End your reply with the plan text (it will be written to PLAN.md).\n\nGOAL:\n" +
 		"do the thing"
@@ -105,7 +105,7 @@ func TestPromptUnchangedWhenMemoryDirEmpty(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	wantPlanning := "You are in the PLANNING phase. Produce a concise plan (under " +
-		"4096 bytes" +
+		fmt.Sprintf("%d bytes", planMaxBytes) +
 		") to accomplish the goal below. The plan must be a summary of the steps you will take, " +
 		"not the implementation itself. End your reply with the plan text (it will be written to PLAN.md).\n\nGOAL:\n" +
 		"do the thing"

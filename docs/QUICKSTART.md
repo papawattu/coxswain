@@ -453,29 +453,31 @@ when the hash differs).
 
 ### The plan cap (T-29)
 
-The runner writes the plan to `.coxswain/PLAN.md` at a size cap: **4096
-bytes by default**, configurable per Loop with
-`spec.loop.planMaxBytes` (1024–16384 bytes; the operator wires it to the
-runner as `COX_PLAN_MAX_BYTES`). When the agent's planning answer exceeds
-the cap, the runner cuts `PLAN.md` at the cap and appends a visible
-marker line —
+The runner writes the plan to `.coxswain/PLAN.md` at a size cap: **16384
+bytes by default** (matching the deliver Job's PR-body plan cap),
+configurable per Loop with `spec.loop.planMaxBytes` (1024–65536 bytes;
+the operator wires it to the runner as `COX_PLAN_MAX_BYTES`). The runner
+**fails fast at startup** on a non-numeric or out-of-range
+`COX_PLAN_MAX_BYTES` — no silent clamp, no silent fallback to the default
+(the CRD bounds the operator-supplied value to the same 1024–65536
+range, so an admitted value always parses). When the agent's planning
+answer exceeds the cap, the runner cuts `PLAN.md` at the cap and appends
+a visible marker line —
 
 ```
-(truncated: the plan exceeded the 4096-byte cap)
+(truncated: the plan exceeded the 16384-byte cap)
 ```
 
 — so a cut plan never reaches approval silently missing its end. The
-runner carries `planTruncated: true` in the claim, and the operator
-surfaces the cut as a **`PlanTruncated` condition** (reason
-`PlanTruncated`, plus one Warning event per cut) so
-`kubectl cox describe` says the plan reaching approval is cut. The
-condition is a SURFACE, not a gate: a cut plan still reaches approval
-exactly as before. The remedy is to raise `spec.loop.planMaxBytes` (the
-Implementing phase embeds the same cut file at the same cap, so the
-implementing agent works from exactly the bytes that were approved), or
-to reject the plan and ask for a shorter one. `cox approve` hashes the
-on-disk bytes (marker included), so approval always covers the exact plan
-the runner saw.
+marker is the visibility: it ends the very artifact the approver reads
+and `cox plan` shows, and it is part of the hashed file bytes (no claim
+field, no extra status to keep in sync). The remedy is to raise
+`spec.loop.planMaxBytes` (the Implementing phase embeds the same cut file
+at the same cap, so the implementing agent works from exactly the bytes
+that were approved), or to reject the plan and ask for a shorter one —
+the rejection reason rides the re-plan, so the model gets told its plan
+was cut. `cox approve` hashes the on-disk bytes (marker included), so
+approval always covers the exact plan the runner saw.
 
 ## 7. Forking a Loop
 
@@ -542,7 +544,10 @@ with no named reason).
 **Tuning:** set `spec.loop.modelTimeoutSeconds` (1-3600) to change the
 per-request timeout; the operator passes it to the agent as
 `COX_MODEL_TIMEOUT` (F46). Absent keeps the 120s default. The worst case is
-then 4 x the value + 14s of backoff. For a local 27B-class model under load,
+then 4 x the value + 14s of backoff. Likewise `spec.loop.planMaxBytes`
+(1024-65536, default 16384) caps the `.coxswain/PLAN.md` write; the
+operator passes it as `COX_PLAN_MAX_BYTES` (see the plan-cap section
+above). For a local 27B-class model under load,
 a legitimate response can approach 120s (#124 saw a 60s worst case); if you
 see spurious `ModelUnavailable` conditions on a healthy backend, raise the
 timeout or reduce the load or the context size. The retry count and backoff base are currently constants

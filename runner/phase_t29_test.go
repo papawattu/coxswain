@@ -1,12 +1,13 @@
 package runner
 
-// T-29: PLAN.md is cut at the cap by the runner with no marker, so a long
-// plan can reach approval with its end missing. The fix: (1) a cut PLAN.md
-// ends with a visible truncation marker (the deliver-Job PR-body precedent),
-// (2) the cap is configurable (Config.PlanMaxBytes, COX_PLAN_MAX_BYTES) and
-// the implementing prompt's embedded plan follows the CONFIGURED cap, not
-// the hardcoded 4 KiB, and (3) a planning claim carries planTruncated so the
-// operator can surface a PlanTruncated condition.
+// T-29: PLAN.md is cut at the plan cap by the runner with no marker, so a
+// long plan can reach approval with its end missing. The fix (architect
+// ruling on the design call): (1) a cut PLAN.md ends with a visible
+// truncation marker (the deliver-Job PR-body precedent) — the marker is the
+// visibility, no claim field and no condition; (2) the cap is configurable
+// (Config.PlanMaxBytes, COX_PLAN_MAX_BYTES; the runner DEFAULT is 16 KiB,
+// matching the deliver Job's PR-body plan cap) and the implementing
+// prompt's embedded plan follows the CONFIGURED cap.
 
 import (
 	"encoding/json"
@@ -64,29 +65,29 @@ func TestImplementingPromptFollowsConfiguredCap(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, resultDirName), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	big := strings.Repeat("p", 8192)
+	big := strings.Repeat("p", 24000) // over the 16 KiB default cap
 	if err := os.WriteFile(filepath.Join(ws, resultDirName, planFileName), []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	atDefault := implementingPrompt(ws, "g", planMaxBytes)
 	if strings.Contains(atDefault, big) {
-		t.Fatalf("implementingPrompt at the default cap embeds the full 8 KiB plan; it must be cut to %d bytes", planMaxBytes)
+		t.Fatalf("implementingPrompt must cut the 24 KiB plan to %d bytes at the default cap", planMaxBytes)
 	}
 	if !strings.Contains(atDefault, strings.Repeat("p", planMaxBytes)) {
 		t.Fatalf("implementingPrompt at the default cap is missing the %d-byte plan prefix", planMaxBytes)
 	}
 
-	atRaised := implementingPrompt(ws, "g", 16384)
+	atRaised := implementingPrompt(ws, "g", 32768)
 	if !strings.Contains(atRaised, big) {
 		t.Fatal("implementingPrompt at the raised cap must embed the full plan (the cap is configurable)")
 	}
 }
 
-// A planning run whose answer exceeds the cap writes the marker AND carries
-// planTruncated on the claim (the operator's channel for the condition).
-func TestPlanningClaimCarriesPlanTruncated(t *testing.T) {
-	long := strings.Repeat("x", 10000)
+// A planning run whose answer exceeds the cap writes the marker; the loop
+// closes without new state (the ruling: no planTruncated claim key).
+func TestPlanningRunWritesMarkerWhenAnswerExceedsCap(t *testing.T) {
+	long := strings.Repeat("x", planMaxBytes*3)
 	fake := testhelper.New(testhelper.ModelResponse{Content: long})
 	defer fake.Close()
 	claimPath, cleanup := s4ClaimPath(t)
@@ -99,16 +100,15 @@ func TestPlanningClaimCarriesPlanTruncated(t *testing.T) {
 	if res.Status != statusSuccess {
 		t.Fatalf("status = %q, want %q (notes: %s)", res.Status, statusSuccess, res.VerificationNotes)
 	}
-	if !res.PlanTruncated {
-		t.Fatal("res.PlanTruncated = false; the 10 KiB answer exceeds the 4 KiB default cap")
-	}
 	plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
 	if err != nil {
 		t.Fatalf("PLAN.md not written: %v", err)
 	}
-	if !strings.HasSuffix(string(plan), fmt.Sprintf(planTruncatedMarker, planMaxBytes)) {
+	if !strings.HasSuffix(string(plan), "\n"+fmt.Sprintf(planTruncatedMarker, planMaxBytes)) {
 		t.Fatalf("PLAN.md does not end with the truncation marker; tail: %q", tail(plan))
 	}
+	// The claim carries NO planTruncated key (the loop closes without new
+	// state — the architect's ruling on T-29).
 	var claim map[string]any
 	data, err := os.ReadFile(claimPath)
 	if err != nil {
@@ -117,14 +117,14 @@ func TestPlanningClaimCarriesPlanTruncated(t *testing.T) {
 	if err := json.Unmarshal(data, &claim); err != nil {
 		t.Fatalf("claim is not JSON: %v", err)
 	}
-	if claim["planTruncated"] != true {
-		t.Fatalf("claim planTruncated = %v; want true (the operator's channel)", claim["planTruncated"])
+	if _, ok := claim["planTruncated"]; ok {
+		t.Fatalf("claim carries a planTruncated key; the ruling removes it: %s", data)
 	}
 }
 
-// A planning run whose answer fits the cap writes no marker and omits the
-// key entirely (omitempty: absent reads as false, like planChanged).
-func TestPlanningClaimOmitsPlanTruncatedWhenUncut(t *testing.T) {
+// A planning run whose answer fits the cap writes no marker and no
+// planTruncated key.
+func TestPlanningRunNoMarkerWhenAnswerFitsCap(t *testing.T) {
 	fake := testhelper.New(testhelper.ModelResponse{Content: "a short plan"})
 	defer fake.Close()
 	claimPath, cleanup := s4ClaimPath(t)
@@ -136,9 +136,6 @@ func TestPlanningClaimOmitsPlanTruncatedWhenUncut(t *testing.T) {
 		PollInterval: 5 * time.Millisecond}, make(chan any))
 	if res.Status != statusSuccess {
 		t.Fatalf("status = %q, want %q (notes: %s)", res.Status, statusSuccess, res.VerificationNotes)
-	}
-	if res.PlanTruncated {
-		t.Fatal("res.PlanTruncated = true; a 12-byte plan fits the cap")
 	}
 	plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
 	if err != nil {
@@ -156,7 +153,7 @@ func TestPlanningClaimOmitsPlanTruncatedWhenUncut(t *testing.T) {
 		t.Fatalf("claim is not JSON: %v", err)
 	}
 	if _, ok := claim["planTruncated"]; ok {
-		t.Fatalf("claim carries planTruncated for an uncut plan: %s", data)
+		t.Fatalf("claim carries a planTruncated key; the ruling removes it: %s", data)
 	}
 }
 

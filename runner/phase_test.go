@@ -425,8 +425,8 @@ func TestPhaseRunNoDesiredPhaseBeforeStop(t *testing.T) {
 func TestPhaseRunPlanCapTruncatesByBytes(t *testing.T) {
 	// A2: the PLAN.md write is capped at planMaxBytes BYTES. T-29: a long
 	// answer is truncated to the cap AND ends with the visible truncation
-	// marker (a cut plan must not silently lose its end); the runner claims
-	// planTruncated so the operator surfaces the PlanTruncated condition.
+	// marker (a cut plan must not silently lose its end; the marker is the
+	// visibility, architect ruling on T-29 — no claim field, no condition).
 	long := strings.Repeat("x", planMaxBytes*3)
 	fake := testhelper.New(testhelper.ModelResponse{Content: long})
 	defer fake.Close()
@@ -443,9 +443,6 @@ func TestPhaseRunPlanCapTruncatesByBytes(t *testing.T) {
 	if res.Status != statusSuccess {
 		t.Fatalf("status = %q, want %q (notes: %s)", res.Status, statusSuccess, res.VerificationNotes)
 	}
-	if !res.PlanTruncated {
-		t.Fatalf("PlanTruncated = false; the answer is %d bytes, over the %d cap", len(long), planMaxBytes)
-	}
 	plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
 	if err != nil {
 		t.Fatalf("PLAN.md not written: %v", err)
@@ -455,13 +452,14 @@ func TestPhaseRunPlanCapTruncatesByBytes(t *testing.T) {
 		t.Fatalf("PLAN.md = %d bytes, want the %d-byte cut prefix + the truncation marker",
 			len(plan), planMaxBytes)
 	}
-	// The claim (the operator's read channel) carries planTruncated=true.
+	// The loop closes without new state (architect ruling on T-29): the claim
+	// carries NO planTruncated key.
 	claimBytes, err := os.ReadFile(claimPath)
 	if err != nil {
 		t.Fatalf("claim not written: %v", err)
 	}
-	if !strings.Contains(string(claimBytes), `"planTruncated":true`) {
-		t.Fatalf("claim must carry planTruncated=true, got: %s", string(claimBytes))
+	if strings.Contains(string(claimBytes), "planTruncated") {
+		t.Fatalf("claim must not carry a planTruncated key (the ruling removes it), got: %s", string(claimBytes))
 	}
 }
 

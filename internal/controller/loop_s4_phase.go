@@ -133,13 +133,6 @@ type PhaseClaim struct {
 	// runner's plan-hash-mismatch signal at Implementing start). An absent
 	// field (pre-I93 runners) is false (no mismatch detected).
 	PlanMismatch bool `json:"planMismatch,omitempty"`
-	// T-29: true when the runner's Planning run CUT the answer at the plan
-	// cap (the on-disk PLAN.md ends with the visible truncation marker). The
-	// operator surfaces it as the PlanTruncated condition (a surface, not a
-	// gate input — the approval flow is unchanged). An absent field
-	// (pre-T-29 runners) is false (no truncation, or the runner predates the
-	// marker).
-	PlanTruncated bool `json:"planTruncated,omitempty"`
 	// planAttempt is the .coxswain/plan-attempt the runner read (the operator's
 	// plan-attempt marker file). OS1 only — never a gate input. The guard in
 	// advancePhaseFromClaim uses it to reject a stale Planning success claim
@@ -262,14 +255,6 @@ func parsePhaseClaim(msg string) (*PhaseClaim, error) {
 	if v, ok := raw["planMismatch"]; ok {
 		if err := json.Unmarshal(v, &claim.PlanMismatch); err != nil {
 			return nil, fmt.Errorf("claim.planMismatch is not a boolean: %w", err)
-		}
-	}
-	// T-29: planTruncated, when present, must be a boolean (the runner's
-	// plan-truncation signal for a cut planning run). An absent field
-	// (pre-T-29 runners) is false (no truncation detected).
-	if v, ok := raw["planTruncated"]; ok {
-		if err := json.Unmarshal(v, &claim.PlanTruncated); err != nil {
-			return nil, fmt.Errorf("claim.planTruncated is not a boolean: %w", err)
 		}
 	}
 	// I42b: planAttempt, when present, must be a non-negative integer (the
@@ -767,45 +752,6 @@ func isStalePlanningClaim(ctx context.Context, claim *PhaseClaim, loop *coxv1alp
 // the machine advanced FROM ("" when it did not advance — the caller emits
 // the PhaseAdvanced Event only after the status update persists the advance,
 // I83: a Conflict on the status update must not double-emit the event).
-// surfacePlanTruncated (T-29) SURFACES the runner's plan-truncation signal on
-// a FRESH Planning success claim (observedPhase equals the CURRENT phase —
-// the stale-claim guard in advancePhaseFromClaim has already returned for a
-// prior attempt, and the consumed-claim guard discards a claim whose advance
-// moved the phase away): when the runner CUT the answer at the plan cap it
-// sets PlanTruncated=True (reason PlanTruncated, + one Warning Event per
-// transition to True, I93-style dedup); a FRESH uncut claim (the re-plan)
-// sets it back to False (reason PlanComplete). It is a SURFACE, not a gate
-// input: the approval flow is unchanged (a cut plan still reaches approval —
-// the condition makes the cut visible, ADR-0005 preserved). The cap named in
-// the message is the OPERATOR's effective cap (spec.loop.planMaxBytes,
-// absent = the runner's 4096-byte default). It reports whether the loop's
-// status changed.
-func surfacePlanTruncated(r *LoopReconciler, loop *coxv1alpha1.Loop, claim *PhaseClaim) bool {
-	if claim.ObservedPhase != coxv1alpha1.LoopPhasePlanning || claim.Status != claimSuccess ||
-		claim.ObservedPhase != loop.Status.Phase {
-		return false
-	}
-	wasTrue := conditionTruePresent(loop, coxv1alpha1.PlanTruncatedCondition)
-	if claim.PlanTruncated && !wasTrue {
-		capBytes := 4096
-		if p := loop.Spec.Loop.PlanMaxBytes; p != nil && *p > 0 {
-			capBytes = int(*p)
-		}
-		msg := fmt.Sprintf("PLAN.md was cut at the %d-byte plan cap: the agent's answer exceeded it, so the end of the plan is missing (the file ends with the truncation marker). Raise spec.loop.planMaxBytes or reject the plan and ask for a shorter one", capBytes)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(loop, corev1.EventTypeWarning, "PlanTruncated", "%s", msg)
-		}
-		setCondition(loop, coxv1alpha1.PlanTruncatedCondition, metav1.ConditionTrue, "PlanTruncated", msg)
-		return true
-	}
-	if !claim.PlanTruncated && wasTrue {
-		setCondition(loop, coxv1alpha1.PlanTruncatedCondition, metav1.ConditionFalse, "PlanComplete",
-			"the planning run fit the plan cap (no truncation)")
-		return true
-	}
-	return false
-}
-
 func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1alpha1.Loop) (bool, bool, coxv1alpha1.LoopPhase) {
 	claimReadPending := false
 	changed := false
@@ -975,13 +921,6 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// did not increment planAttempt.
 		if isStalePlanningClaim(ctx, claim, loop) {
 			return false, changed, ""
-		}
-		// T-29: surface the runner's plan-truncation signal (a SURFACE, not a
-		// gate input — the approval flow is unchanged). Only a FRESH Planning
-		// success claim (the stale guard above already returned for a prior
-		// attempt) is considered.
-		if surfacePlanTruncated(r, loop, claim) {
-			changed = true
 		}
 		// S5a (OS5 P3): a CONSUMED claim is discarded, not re-consumed.
 		// advancePhaseFromClaim runs every reconcile while the phase is not

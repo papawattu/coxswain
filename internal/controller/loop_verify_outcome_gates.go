@@ -77,6 +77,15 @@ func tamperGateDecision(pod *corev1.Pod) *verifyDecision {
 		return &verifyDecision{outcome: verifyNoDecision, requeue: true, container: verifyTamperInit, exitCode: 0}
 	}
 	switch {
+	case podEvicted(pod) && status.State.Terminated.ExitCode != 0:
+		// ADR-0013 (v2): a non-zero tamper exit on an evicted pod is the
+		// kubelet's kill, not a protected-path diff — an infra failure. It
+		// must be checked before the code/reason branches: verifyTampered is
+		// terminal and would blame the agent for the node's disk. A terminated
+		// 0 keeps passing (fall-through to the clean branch below — a
+		// completed clean result is real; the pod's later death does not
+		// falsify it).
+		return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: verifyTamperInit, exitCode: status.State.Terminated.ExitCode}
 	case status.State.Terminated.ExitCode == tamperGitErrorExit:
 		// F39: the script's own git diff failed (an infrastructure fault),
 		// not that the agent changed a protected path. It fails closed as an
@@ -129,6 +138,14 @@ func artifactGateDecision(pod *corev1.Pod) *verifyDecision {
 		return &verifyDecision{outcome: verifyNoDecision, requeue: true, container: verifyArtifactInit, exitCode: 0}
 	}
 	if status.State.Terminated.ExitCode != 0 {
+		if podEvicted(pod) {
+			// ADR-0013 (v2): a non-zero artifact exit on an evicted pod is the
+			// kubelet's kill, not a check verdict — an infra failure, not an
+			// iteration (verifyIterate would send the agent back over the same
+			// work for a node disk breach). Checked before the iterate branch;
+			// a terminated 0 keeps passing (fall-through below).
+			return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: verifyArtifactInit, exitCode: status.State.Terminated.ExitCode}
+		}
 		return &verifyDecision{outcome: verifyIterate, requeue: false, container: verifyArtifactInit, exitCode: status.State.Terminated.ExitCode}
 	}
 	// Clean (exit 0): the gate passes — no decision from this gate.

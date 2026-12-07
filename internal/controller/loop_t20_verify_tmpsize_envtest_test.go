@@ -413,6 +413,91 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		Expect(t20InfraAttempts(fresh3)).To(Equal(int32(0)))
 	})
 
+	It("classifies a terminated non-zero tamper gate on an evicted pod as an infra retry — not a tamper verdict", func() {
+		// The v2 extension (architect ruling): the pod died on the kubelet; a
+		// non-zero tamper exit is the kill's artifact, not evidence the agent
+		// changed a protected path. Pre-v2 this read as verifyTampered —
+		// terminal, blaming the agent for the node's disk.
+		ns := t20Ns("t20-evict-tamper")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t20evicttamper"
+		t20NewLoop(ns, name)
+		recorder := record.NewFakeRecorder(64)
+		r := t20Reconciler(recorder)
+		jobName := t20DriveToVerifying(r, ns, name)
+		job := t20GetJob(ns, jobName)
+		Expect(job).NotTo(BeNil())
+		iterBefore := t20GetLoop(ns, name).Status.Iteration
+
+		statuses := t20TrustedInits()
+		statuses[2] = corev1.ContainerStatus{
+			Name:  s5aTamper,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
+		}
+		t20PlantPod(ns, name, jobName, job, statuses)
+		t20EvictPod(ns, name, verifyTamperTmpVolName)
+
+		fresh := s5aReconcile(r, ns, name)
+		Expect(fresh.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying),
+			"a tamper kill on an evicted pod is an INFRA failure: a bounded retry, not a terminal tamper verdict")
+		Expect(t20InfraAttempts(fresh)).To(Equal(int32(1)),
+			"the eviction burns ONE infra attempt, not an iteration")
+		Expect(fresh.Status.Iteration).To(Equal(iterBefore))
+		events := t20Events(recorder)
+		Expect(events).To(ContainElement(ContainSubstring(verifyInfraRetryEventReason)))
+		Expect(events).To(ContainElement(ContainSubstring("evicted")))
+		Expect(events).To(ContainElement(ContainSubstring(`Usage of EmptyDir volume "tamper-tmp"`)))
+		Expect(events).To(ContainElement(ContainSubstring("spec.verify.tmpSizeLimit")))
+		for _, e := range events {
+			Expect(e).NotTo(ContainSubstring(verifyIteratedReason))
+			Expect(e).NotTo(ContainSubstring(TamperedVerifyReason),
+				"an evicted tamper must never read as TamperedVerify — that is terminal and blames the agent")
+		}
+	})
+
+	It("classifies a terminated non-zero artifact gate on an evicted pod as an infra retry — not an iteration", func() {
+		// The v2 extension: a non-zero artifact exit on an evicted pod is the
+		// kubelet's kill, not a check verdict. Pre-v2 this read as
+		// verifyIterate — the agent sent back over the same work for a node
+		// disk breach. tamper exits 0 first (a clean terminated gate PASSES on
+		// an evicted pod — the deliberate asymmetry the ADR records), so the
+		// walk reaches the artifact gate.
+		ns := t20Ns("t20-evict-artifact")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t20evictartifact"
+		t20NewLoop(ns, name)
+		recorder := record.NewFakeRecorder(64)
+		r := t20Reconciler(recorder)
+		jobName := t20DriveToVerifying(r, ns, name)
+		job := t20GetJob(ns, jobName)
+		Expect(job).NotTo(BeNil())
+		iterBefore := t20GetLoop(ns, name).Status.Iteration
+
+		statuses := t20TrustedInits()
+		statuses[3] = corev1.ContainerStatus{
+			Name:  s5aArtifact,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
+		}
+		t20PlantPod(ns, name, jobName, job, statuses)
+		t20EvictPod(ns, name, verifyTamperTmpVolName)
+
+		fresh := s5aReconcile(r, ns, name)
+		Expect(fresh.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying),
+			"an artifact kill on an evicted pod is an INFRA failure: a bounded retry, not an iteration")
+		Expect(t20InfraAttempts(fresh)).To(Equal(int32(1)))
+		Expect(fresh.Status.Iteration).To(Equal(iterBefore),
+			"the agent's work was not judged: no iteration")
+		events := t20Events(recorder)
+		Expect(events).To(ContainElement(ContainSubstring(verifyInfraRetryEventReason)))
+		Expect(events).To(ContainElement(ContainSubstring("evicted")))
+		Expect(events).To(ContainElement(ContainSubstring("spec.verify.tmpSizeLimit")))
+		for _, e := range events {
+			Expect(e).NotTo(ContainSubstring(verifyIteratedReason))
+		}
+	})
+
 	It("holds a Loop whose tmpSizeLimit exceeds the check ephemeral-storage limit, and clears the hold when the spec is corrected", func() {
 		// The bound: the scratch sizeLimit above the check container's
 		// ephemeral-storage LIMIT is meaningless (the pod limit evicts first),

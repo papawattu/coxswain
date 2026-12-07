@@ -236,6 +236,20 @@ func canaryGateDecision(pod *corev1.Pod) (*verifyDecision, bool) {
 	}
 }
 
+// podEvicted reports whether the kubelet evicted the pod (status.reason =
+// "Evicted"). Both an emptyDir sizeLimit breach (the scratch bound) and a
+// node-pressure eviction set the same reason, and both are infra: the run is
+// incomplete and the operator's answer for a scratch-bound one is the
+// tmpSizeLimit spec field, not a blamed container. The pod's own
+// status.message carries the kubelet's account (the evicted volume and its
+// limit) when it matters, and no message parsing is needed for the decision
+// (ADR-0013: the reason is the complete signal). The vendored API has no
+// corev1.PodReasonEvicted constant, so the literal is used (the F58 eviction
+// specs use the same).
+func podEvicted(pod *corev1.Pod) bool {
+	return pod != nil && pod.Status.Reason == "Evicted"
+}
+
 // checkGateDecision reads the check inits' gate decision from the pod's init
 // statuses (check-0 .. check-<checkCount-1). A terminated check with a
 // non-zero exit is an ITERATE with the check's own name and exit code. An
@@ -269,6 +283,21 @@ func checkGateDecision(pod *corev1.Pod, checkCount int) *verifyDecision {
 			return &verifyDecision{outcome: verifyNoDecision, requeue: true}
 		}
 		code, oom := check.code, check.oom
+		// ADR-0013 (T-20): the pod-level eviction is decided BEFORE the exit
+		// code is interpreted — an evicted pod's run is INCOMPLETE, so a
+		// terminated check is an infra failure however it exited: 137 (the
+		// kubelet's kill), 1 (the script died mid-write), or even 0 (the check
+		// finished, but the verdict is not — a later check never ran). It goes
+		// to verifyInfraFailed (bounded infra retry, then
+		// Failed:VerifyInfraFailed) with the check's own name and code so the
+		// message can carry the pod's eviction message and the
+		// spec.verify.tmpSizeLimit pointer — never as a blamed failing check.
+		// A check still Running on an evicted pod is untouched (the
+		// !check.terminated arm above): in-progress stays a no-decision
+		// requeue (I49; F58's evicted-pod-while-Running spec).
+		if podEvicted(pod) {
+			return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: name, exitCode: code}
+		}
 		// F58: an OOM-killed check is the kubelet killing the container at
 		// its memory limit, not the agent's work failing — the same
 		// fail-closed-but-not-blamed rule F83c applies to the tamper init.

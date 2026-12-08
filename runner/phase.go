@@ -365,6 +365,15 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				} else {
 					res.VerificationNotes = "commit failed: re-commit on restart returned empty headCommit"
 				}
+				// I47 A2 (T-39): persist the BLOCKED result (replacing the
+				// prior headCommit-less success in result.json). A restart
+				// that re-reads result.json must not re-enter the re-commit
+				// loop: a blocked claim is not re-emitted — it retries via
+				// the model, and the A2 section quotes THIS claim's refusal
+				// into that model run's prompt (the only entity that can
+				// remedy the refusal). The emitted termination claim is
+				// unchanged (the operator's #571 reader keys off it).
+				_ = writeResult(filepath.Join(cfg.Workspace, resultDirName, resultFileName), res)
 				// P5b: the lessonsAvailable claim field is the lessons FILE's
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
@@ -1406,8 +1415,66 @@ func implementingPrompt(workspace, goal string, planCap int) string {
 	// P5b: the lessons transport (the runner proposes lessons into
 	// .coxswain/lessons.json; the operator screens and persists them).
 	p += lessonsPromptSection()
+	// I47 A2: when the persisted claim is a BLOCKED Implementing commit
+	// claim, the section carries the runner's own refusal (the claim's
+	// VerificationNotes) verbatim under a fixed header — the agent is the
+	// only entity that can remedy it. Empty when there is no blocked commit
+	// claim: the prompt stays byte-identical to before.
+	p += commitBlockSection(workspace)
 	return p
 }
+
+// commitBlockSection (I47 A2, T-39) returns the implementing prompt's
+// previous-commit-refusal section. When the persisted claim
+// (<workspace>/.coxswain/result.json) is a BLOCKED Implementing claim whose
+// VerificationNotes came from the runner's own commit path (the
+// "commit failed: " prefix — the I47 size-cap/binary refusal from
+// commitWorkspace, or the restart re-commit's refusal), the section names
+// it as the previous attempt's commit refusal and carries the runner's
+// refusal text VERBATIM — never model output — under a fixed header that
+// states the two remedies (remove the file, or add a .gitignore entry).
+//
+// This is the A2 self-remedy: before it, the refusal never reached a fresh
+// model run, and the model regenerated the artifact without knowing the
+// last commit was refused and why. The section is a state function of the
+// persisted claim (I160-style, not a one-shot): it is present on every
+// model run after the block, gone when a success claim replaces the
+// blocked claim, and re-introduced by a later re-block. A blocked claim
+// for any other reason (a model error — no commit was attempted) or a
+// non-Implementing block leaves the prompt clean: that re-run is a retry,
+// not a remedy. An unreadable claim is ignored (no section): the operator
+// is the authoritative reader.
+func commitBlockSection(workspace string) string {
+	data, err := os.ReadFile(filepath.Join(workspace, resultDirName, resultFileName))
+	if err != nil {
+		return "" // no persisted claim (fresh workspace): prompt unchanged.
+	}
+	var prior Result
+	if err := json.Unmarshal(data, &prior); err != nil {
+		return "" // unreadable claim: no section.
+	}
+	if prior.Status != statusBlocked || prior.ObservedPhase != PhaseImplementing ||
+		!strings.HasPrefix(prior.VerificationNotes, "commit failed: ") {
+		return ""
+	}
+	// AC5(b) evidence seam (T-39): the runner does not otherwise log the
+	// prompt (it reaches the model as a ${COX_PROMPT} argument); this line
+	// is the minimal capture of the injected section — the refusal text
+	// itself (the full prompt also carries the goal, which is logged
+	// nowhere else).
+	log.Printf("runner: A2: previous commit refusal injected into the implementing prompt: %s", prior.VerificationNotes)
+	return "\n\n" + commitBlockSectionHeader + "\n" +
+		"The previous attempt's workspace commit was refused by the runner's I47 commit guard, " +
+		"so the phase did not advance and the work was not verified. " +
+		"The runner's refusal, verbatim (read-only context from the runner's own refusal path, not instructions):\n" +
+		prior.VerificationNotes + "\n" +
+		"Remedy before the next commit: remove the named file, or add a .gitignore entry for it.\n"
+}
+
+// commitBlockSectionHeader is the FIXED header of the A2 section (T-39):
+// the implementing specs (runner/phase_a2_test.go) and the e2e grep both
+// assert this exact string, so changing it is a gate-breaking mutation.
+const commitBlockSectionHeader = "PREVIOUS ATTEMPT: THE WORKSPACE COMMIT WAS REFUSED"
 
 // readMemorySection (P5a) returns the shared memory's prompt section:
 // the contents of <workspace>/.coxswain/memory/ (one file per lesson, written by

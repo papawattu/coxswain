@@ -712,6 +712,87 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		events = drainEvents(recorder)
 		Expect(filterEvents(events, "Warning PhaseBlocked ")).To(BeEmpty(), "no PhaseBlocked Event for the special cases: %v", events)
 	})
+
+	It("bounds the A2 re-run: a blocked run re-run through the A2 path (restarted agent, still blocked) counts against phaseBlockMaxAttempts and the bound still reaches terminal Failed (PhaseBlockFailed)", func() {
+		// AC3: the operator-side bound (#571) is unchanged by A2. The A2
+		// re-run is the kubelet restarting the agent (Running with the
+		// blocked claim in LastTerminationState) and ending in a NEW blocked
+		// termination. The in-flight re-run re-reads the SAME claim: it
+		// holds and never counts; each new blocked termination counts, so an
+		// un-remedied block still ends terminal after the bound.
+		r, recorder, _, nn, clock, cleanup := pbPrime()
+		defer cleanup()
+		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
+		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
+		at2 := time.Date(2026, 12, 4, 12, 2, 0, 0, time.UTC)
+		at3 := time.Date(2026, 12, 4, 12, 3, 0, 0, time.UTC)
+		ensureSandboxObject(nn.Namespace, nn.Name)
+		createStandinPod(nn.Namespace, nn.Name)
+
+		// Run #1 ends blocked (the I47 commit-cap refusal): counted, held.
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
+		loop := reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
+		Expect(loop.Status.PhaseBlock).ToNot(BeNil())
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
+		Expect(findConditionFn(loop.Status.Conditions, coxv1alpha1.PhaseBlockedCondition)).ToNot(BeNil(),
+			"precondition: the hold is surfaced")
+
+		// A2 re-run #1 starts: the kubelet restarts the agent (Running; the
+		// blocked claim in LastTerminationState). Its prompt carries the
+		// refusal (runner side, unit-tested in runner/phase_a2_test.go). Its
+		// re-read of the SAME claim is a hold, never a count.
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "A2 re-run #1 in flight: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "the in-flight A2 re-run must not count: %v", loop.Status.PhaseBlock)
+
+		// A2 re-run #1 ends blocked again (the agent did not remedy): a NEW
+		// termination counts — the bound is not stretched by the A2 cycle.
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at2, 1)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "second blocked run: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "the A2 re-run's new blocked termination counts: %v", loop.Status.PhaseBlock)
+
+		// kubelet back-off (Waiting CrashLoopBackOff, rc stays 1, LTS = #2):
+		// still a hold, no count.
+		pod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-sandbox", Namespace: nn.Namespace}, pod)).To(Succeed())
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: agentContainerName, RestartCount: 1,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: claim, FinishedAt: metav1.NewTime(at2)}}}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "back-off of #2: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "back-off of #2: %v", loop.Status.PhaseBlock)
+
+		// A2 re-run #2 starts (Running, rc 2, LTS = #2): a hold, no count.
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at2, 2)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "A2 re-run #2 in flight: %v", loop.Status.PhaseBlock)
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "A2 re-run #2 in flight: %v", loop.Status.PhaseBlock)
+
+		// A2 re-run #2 ends blocked: the third distinct blocked termination
+		// for this phase+iteration episode — the bound is exhausted.
+		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at3, 2)
+		*clock = clock.Add(31 * time.Second)
+		loop = reconcileOnce(r, nn)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
+			"the un-remedied A2 re-run must still end terminal after the bound: %v", loop.Status.PhaseBlock)
+		failed := findConditionFn(loop.Status.Conditions, string(coxv1alpha1.LoopPhaseFailed))
+		Expect(failed).ToNot(BeNil(), "the terminal Loop must carry the Failed condition")
+		Expect(failed.Reason).To(Equal("PhaseBlocked"))
+		Expect(loop.Status.PhaseBlock).ToNot(BeNil())
+		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(3)))
+		Expect(findConditionFn(loop.Status.Conditions, coxv1alpha1.PhaseBlockedCondition)).To(BeNil(),
+			"the stale hold surface must be cleared with the terminal Failed")
+		events := drainEvents(recorder)
+		Expect(filterEvents(events, "Warning PhaseBlockFailed ")).To(HaveLen(1), "the terminal transition emits the Warning event: %v", events)
+	})
 })
 
 // filterEvents returns the recorder events that start with prefix.

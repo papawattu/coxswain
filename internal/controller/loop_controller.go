@@ -1046,6 +1046,22 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	condsBefore := make([]metav1.Condition, len(loop.Status.Conditions))
 	copy(condsBefore, loop.Status.Conditions)
 
+	// I160 (b): a transition-gated Warning must not re-fire on the retry just
+	// because the pass that set the condition errored before the trailing
+	// write. If this pass returns before the shared finalize (finalWriteDone
+	// still false), persist the changed conditions now — but only when they
+	// actually changed and are not already persisted (a self-persisting path —
+	// the foreign-Kapt branch, the netpol persist, the D77 budget hold, the
+	// validateStep hold — wrote them, and the Get inside
+	// persistChangedConditions sees the same conditions, so no second write).
+	finalWriteDone := false
+	defer func() {
+		if finalWriteDone {
+			return
+		}
+		r.persistChangedConditions(ctx, &loop, condsBefore)
+	}()
+
 	// F84c + F56: the pre-hold condition surfaces (the f84cF56Surfaces helper
 	// keeps the Reconcile within the gocyclo budget). F84c: a terminal Loop is
 	// not held for its model proxy, and the clear must run before EVERY hold
@@ -1302,7 +1318,33 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// return, AFTER the shared Status().Update). A completed restore is
 	// one-shot (the Restore condition True/Restored is the marker — no
 	// requeue).
+	finalWriteDone = true
 	return r.reconcileFinal(ctx, &loop, changed, conditionsChanged, resumeCleared, deliverKeep, advancedFrom, b2Requeue, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, kaptCRDMissing)
+}
+
+// persistChangedConditions persists the in-memory condition changes on an
+// error path (I160 (b)): a transition-gated Warning must not re-fire on the
+// retry just because the pass that set the condition errored before the
+// trailing write. It compares the in-memory conditions against the API server
+// (a Get) and persists them only when they differ — so a path that already
+// persisted its own conditions (the foreign-Kapt branch, the netpol persist,
+// the D77 budget hold, the validateStep hold) performs no second write. No-op
+// when the conditions are unchanged (AC4(i): zero extra status writes).
+func (r *LoopReconciler) persistChangedConditions(ctx context.Context, loop *coxv1alpha1.Loop, condsBefore []metav1.Condition) {
+	if equality.Semantic.DeepEqual(condsBefore, loop.Status.Conditions) {
+		return // unchanged -> no write
+	}
+	fresh := &coxv1alpha1.Loop{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not re-read the Loop to persist changed conditions")
+		return
+	}
+	if equality.Semantic.DeepEqual(fresh.Status.Conditions, loop.Status.Conditions) {
+		return // already persisted by a self-persisting path -> no second write
+	}
+	if err := r.Status().Update(ctx, loop); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not persist changed conditions before returning the reconcile error")
+	}
 }
 
 // reconcileFinal is the shared end-of-reconcile step (the I52 final return).

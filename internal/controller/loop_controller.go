@@ -1055,12 +1055,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// validateStep hold — wrote them, and the Get inside
 	// persistChangedConditions sees the same conditions, so no second write).
 	finalWriteDone := false
-	defer func() {
-		if finalWriteDone {
-			return
-		}
-		r.persistChangedConditions(ctx, &loop, condsBefore)
-	}()
+	defer r.persistIfNotFinalized(ctx, &loop, condsBefore, &finalWriteDone)
 
 	// F84c + F56: the pre-hold condition surfaces (the f84cF56Surfaces helper
 	// keeps the Reconcile within the gocyclo budget). F84c: a terminal Loop is
@@ -1320,6 +1315,20 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// requeue).
 	finalWriteDone = true
 	return r.reconcileFinal(ctx, &loop, changed, conditionsChanged, resumeCleared, deliverKeep, advancedFrom, b2Requeue, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, kaptCRDMissing)
+}
+
+// persistIfNotFinalized is the deferred I160 (b) error-path persist. It is
+// called from a branch-free defer in Reconcile and reads the finalWriteDone
+// flag via pointer at defer-execution time (after the Reconcile body has
+// returned, so the assignment before reconcileFinal is visible); when the
+// shared final write ran it is a no-op. The check lives here, not in the
+// deferred closure in Reconcile, so the defer carries no branch of its own
+// (Reconcile's gocyclo budget — R41 round 2 P1).
+func (r *LoopReconciler) persistIfNotFinalized(ctx context.Context, loop *coxv1alpha1.Loop, condsBefore []metav1.Condition, finalWriteDone *bool) {
+	if *finalWriteDone {
+		return
+	}
+	r.persistChangedConditions(ctx, loop, condsBefore)
 }
 
 // persistChangedConditions persists the in-memory condition changes on an

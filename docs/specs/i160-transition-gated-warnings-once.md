@@ -35,11 +35,17 @@ per reconcile.** The R41 mechanism breaks that promise:
 - Item state: F56's instance is closed (a docs caveat now covers it);
   F92's and F84's instances are open.
 
-The F92 error shape named by the item: a non-enforcing enforcer whose
-enforcement write fails (the `ApplyEnforcementWritesFn` →
-`apierrors.NewForbidden` shape) plus a pass error at one of the later
-steps; the tolerated no-match path already falls through to the caller's
-persist and is genuinely one-shot — it must not regress.
+The F92 error shape named by the item needs a correction: a non-enforcing
+enforcer whose enforcement write fails with `apierrors.NewForbidden` errors
+the pass AT the policy pass, before the F92 condition half runs (the F92-S2
+shape: no `PolicyEnforced` condition, no Warning) — that is the shape that
+demonstrates I160 for the F56 surface, which runs before the policy pass.
+The F92 surface's own once-on-error shape is the tolerated no-match one (the
+CRD absent): the condition half runs, sets
+`PolicyEnforced=Unknown/EngineUnavailable` and fires the Warning, and the
+pass then errors at a later step (the bootstrap). The tolerated no-match
+path already falls through to the caller's persist and is genuinely one-shot
+— it must not regress.
 
 ## Users
 
@@ -103,11 +109,14 @@ mixed silently.
 
 ## Acceptance criteria
 
-1. **F92 once-on-error (envtest).** The F92-S2 shape: engine unavailable /
-   KubeArmorPolicy CRD absent, non-enforcing enforcer whose enforcement
-   write fails with `apierrors.NewForbidden`; the pass errors at a named
-   later step. Pass 1: `PolicyEnforced=Unknown/EngineUnavailable` set and
-   the `PolicyEnforcementUnavailable` Warning emitted **exactly once**.
+1. **F92 once-on-error (envtest).** The tolerated missing-CRD shape: engine
+   unavailable / KubeArmorPolicy CRD absent (`ApplyEnforcementWritesFn`
+   returns a wrapped `meta.NoKindMatchError` — the condition half runs, so
+   the F92 surface fires; the `apierrors.NewForbidden` shape errors the pass
+   before the condition half — see Problem above); the pass errors at a named
+   later step (the bootstrap). Pass 1:
+   `PolicyEnforced=Unknown/EngineUnavailable` set and the
+   `PolicyEnforcementUnavailable` Warning emitted **exactly once**.
    Pass 2 (same error): **zero** additional Warnings — the gate sees the
    condition pass 1 persisted. Both passes still return the error (retry
    semantics unchanged).

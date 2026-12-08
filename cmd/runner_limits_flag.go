@@ -50,7 +50,7 @@ func (f *runnerLimitsFlag) Set(v string) error {
 		return nil
 	}
 	limits := corev1.ResourceList{}
-	for _, kv := range strings.Split(v, ",") {
+	for kv := range strings.SplitSeq(v, ",") {
 		k, val, ok := strings.Cut(kv, "=")
 		var res corev1.ResourceName
 		switch k {

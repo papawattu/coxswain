@@ -578,6 +578,11 @@ type LoopReconciler struct {
 	// for a harness (--agent-harness name=image,memory=Q,cpu=Q). A harness
 	// not in it keeps the reference runner's limits.
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// RunnerLimits overrides the agent container's memory and CPU limits for
+	// the reference runner (--runner-limits memory=Q,cpu=Q), the Loop whose
+	// spec.agent.harness is unset. Empty = the reference runner's 512Mi and
+	// 500m (the agentLimits defaults).
+	RunnerLimits corev1.ResourceList
 
 	// VerifyImage is the DEFAULT image the verify Job's check-* containers
 	// run when a Loop declares acceptance checks WITHOUT spec.verify.image
@@ -2397,6 +2402,17 @@ func conditionFalse(loop *coxv1alpha1.Loop, condType, reason string) bool {
 //
 // hasModel mirrors ensureSandbox's P1 gate: COX_MODEL_BASE_URL is set only when
 // a model endpoint is configured (no half-configured proxy).
+// applyAgentLimitOverrides applies the memory and CPU overrides to the agent
+// limits (D147: only those two are overridable). A nil overrides list is a
+// no-op.
+func applyAgentLimitOverrides(limits, overrides corev1.ResourceList) {
+	for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
+		if q, ok := overrides[res]; ok {
+			limits[res] = q
+		}
+	}
+}
+
 func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop, hasModel bool) ([]corev1.Container, []corev1.Container, []corev1.Volume) {
 	nonRootUID := int64(65532)
 	nonRootGID := int64(65532)
@@ -2568,11 +2584,12 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// Python CLI plus the repo's own build); the operator sets that per
 	// harness. Only memory and CPU are overridable.
 	if h := loop.Spec.Agent.Harness; h != "" && isRunner {
-		for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
-			if q, ok := r.AgentHarnessLimits[h][res]; ok {
-				agentLimits[res] = q
-			}
-		}
+		applyAgentLimitOverrides(agentLimits, r.AgentHarnessLimits[h])
+	}
+	// The reference runner (spec.agent.harness unset) keeps the 512Mi/500m
+	// defaults unless the operator raises them with --runner-limits.
+	if loop.Spec.Agent.Harness == "" && isRunner {
+		applyAgentLimitOverrides(agentLimits, r.RunnerLimits)
 	}
 	// R59 I274 / D143(a): in the Planning phase the agent mounts the
 	// workspace READ-ONLY (the kubelet enforces it; a `git commit` or an

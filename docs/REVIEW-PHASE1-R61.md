@@ -67,7 +67,7 @@ This is the first kind run of #513, #515 and #521. kind-ref runs Calico.
 
   **Acceptance:** the next fence-wait PR, #522, is reviewed on the PR before it merges (D145 = (a)).
 
-- [ ] **I277: the Phase 9 plan reuses decision IDs D140–D143**
+- [x] **I277: the Phase 9 plan reuses decision IDs D140–D143** (d434dde)
 
   **Where:** `docs/PLAN-PHASE9-ADOPTION.md:311-314`, plus 10 references in that file.
 
@@ -88,7 +88,7 @@ This is the first kind run of #513, #515 and #521. kind-ref runs Calico.
 
 pi3 reported P1=1, P2=3, P3=3. I re-checked each one. Two of its P2s say "verified, no defect" in their own bodies, and I drop them. Its P1 is a wrong diagnostic message on a path that fails closed, so I file it as P3 (I278). Its P3-2 and P3-3 record checks that passed.
 
-- [ ] **I278: the probe says "still reachable" for every fence-wait timeout**
+- [x] **I278: the probe says "still reachable" for every fence-wait timeout** (d8b779a)
 
   **Where:** `internal/cni/pod_prober.go:346-353`.
 
@@ -105,7 +105,7 @@ pi3 reported P1=1, P2=3, P3=3. I re-checked each one. Two of its P2s say "verifi
 
   **Acceptance:** a probe spec for the EPERM case asserts the detail does not say "reachable", and it FAILS on today's code.
 
-- [ ] **I279: `SandboxFenceNotReady` is not refreshed while a Loop is Paused, Succeeded or Failed**
+- [x] **I279: `SandboxFenceNotReady` is not refreshed while a Loop is Paused, Succeeded or Failed** (eefde37)
 
   **Where:** `internal/controller/loop_s4_phase.go:1169`. That is its only call site, and it is reached only after the early returns at `:700-705`.
 

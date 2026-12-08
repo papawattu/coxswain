@@ -9,7 +9,13 @@
 #     installed or downloaded at run time);
 #   - the Go toolchain and git (the agent builds and tests the repo), uid and
 #     gid 65532, HOME=/scratch (the sandbox's writable emptyDir; the root
-#     filesystem is read-only).
+#     filesystem is read-only);
+#   - provenance labels: org.opencontainers.image.revision (the commit the
+#     image was built from) and org.opencontainers.image.created (the build
+#     time), set from the --build-arg GIT_SHA / IMAGE_CREATED build args (the
+#     Makefile targets and the test/e2e builds pass them; a deployed image's
+#     origin is shown by `docker image inspect`, not guessed from its tag —
+#     note/sandbox-exit-137 §9).
 #
 # Build one agent (from the repo root):
 #   docker build -f agents/Dockerfile --target pi -t local/coxswain/agent-pi:dev .
@@ -50,24 +56,40 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/runner"]
 
 FROM agent-base AS pi
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG PI_VERSION=1.6.0
 RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" && npm cache clean --force
 COPY agents/pi/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS opencode
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG OPENCODE_VERSION=1.19.6
 RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" && npm cache clean --force
 COPY agents/opencode/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS codex
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG CODEX_VERSION=0.171.0
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" && npm cache clean --force
 COPY agents/codex/engine.json /etc/coxswain/engine.json
 USER 65532:65532
 
 FROM agent-base AS claude-code
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 ARG CLAUDE_CODE_VERSION=2.1.331
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
 COPY agents/claude-code/engine.json /etc/coxswain/engine.json
@@ -75,7 +97,10 @@ USER 65532:65532
 
 # standard-agent (docs/PLAN-STANDARD-AGENT-RUNTIME.md, D152 (a)): coxswain's
 # Standard Agent runtime and ONE agent package, baked in (the image digest pins
-# the package; a different package is a different image). The runtime and the
+# the package; a different package is a different image). SA2b (I289): the
+# baked package is the minimal coding agent (readFile, writeFile, editFile,
+# runCommand) so a standard-agent Loop can succeed on a coding task; the
+# hello fixture remains for the runtime's unit tests. The runtime and the
 # package are each one esbuild ESM file; the only node_modules are
 # isolated-vm's (a native addon, so it cannot be bundled; its prebuilds cover
 # linux x64 and arm64, so no toolchain runs at build or run time). Everything
@@ -86,12 +111,16 @@ WORKDIR /src
 COPY agents/standard-agent/runtime/package.json agents/standard-agent/runtime/package-lock.json ./
 RUN npm ci --no-audit --no-fund --ignore-scripts
 COPY agents/standard-agent/runtime/src ./src
-COPY agents/standard-agent/runtime/test/fixtures/hello ./test/fixtures/hello
+COPY agents/standard-agent/runtime/test/fixtures/coding ./test/fixtures/coding
 COPY agents/standard-agent/runtime/tsconfig.json ./
-RUN npm run build && node src/pack.ts test/fixtures/hello dist/agent.mjs \
+RUN npm run build && node src/pack.ts test/fixtures/coding dist/agent.mjs \
  && npm prune --omit=dev --no-audit --no-fund --ignore-scripts
 
 FROM agent-base AS standard-agent
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=standard-agent-build /src/dist/runtime.mjs /src/dist/agent.mjs /opt/coxswain/
 COPY --from=standard-agent-build /src/node_modules/isolated-vm /opt/coxswain/node_modules/isolated-vm
 COPY --from=standard-agent-build /src/node_modules/node-gyp-build /opt/coxswain/node_modules/node-gyp-build
@@ -104,6 +133,10 @@ USER 65532:65532
 # execs the adapter, which runs the venv's hermes binary directly.
 FROM ${GO_IMAGE} AS gotoolchain
 FROM ${HERMES_IMAGE} AS hermes
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=gotoolchain /usr/local/go /usr/local/go
 RUN ln -s /usr/local/go/bin/go /usr/local/bin/go && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 COPY --from=adapter /out/runner /usr/local/bin/runner

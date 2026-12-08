@@ -168,9 +168,30 @@ The kind-ref cluster ran an integration candidate, `61ed6ff` (main, plus #529, #
 
 One script runs the matrix on a lab kind cluster with KubeArmor and an enforcing CNI (kind-ref). It needs the samples Gitea seed in the Loop namespace, as the gocli sample does. Its execution test is `make agent-matrix-lab-test`, which is part of `make test`.
 
-**1. Build the images** at the commit under test, with one tag:
-- the operator and its proxies: `docker build` of `Dockerfile` and `cmd/{runner,model-proxy,tool-proxy,egress-proxy}/Dockerfile`, as `local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>`;
-- the agents: `make agent-images AGENT_TAG=<tag>`.
+**1. Build the images** at the commit under test, with one tag, each with
+the provenance build-args (every build that goes through the Makefile or the
+e2e scripts passes them automatically; these hand builds pass them
+explicitly):
+
+```sh
+cd <repo checkout>            # at the commit under test
+export DOCKER_BUILDKIT=1      # plain docker (e.g. 20.10) rejects `FROM --platform=$BUILDPLATFORM` without BuildKit; the Makefile exports the same
+GIT_SHA=$(git rev-parse HEAD)
+if [ -n "$(git status --porcelain)" ]; then GIT_SHA="$GIT_SHA-dirty"; fi   # a dirty tree is labelled, not silently labelled clean
+IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# the operator and its proxies (as local/coxswain/{main,runner,main-model-proxy,main-tool-proxy,main-egress-proxy}:<tag>):
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main:<tag> -f Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/runner:<tag> -f cmd/runner/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-model-proxy:<tag> -f cmd/model-proxy/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-tool-proxy:<tag> -f cmd/tool-proxy/Dockerfile .
+docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/main-egress-proxy:<tag> -f cmd/egress-proxy/Dockerfile .
+# the agents:
+make agent-images AGENT_TAG=<tag>
+```
+
+- the usage reader (I286): `docker build -t local/coxswain/usage-reader:<tag> hack/images/usage-reader` (busybox + wget; the one-shot pod the lab runs to read the proxy's operator-only `/coxswain/usage` port). Its Dockerfile predates the provenance labels, so the lab records it as `<no revision label>` (a finding, not an error).
+
+Every one of those builds passes `--build-arg GIT_SHA=<commit>` and `--build-arg IMAGE_CREATED=<UTC timestamp>`, so each image carries the provenance labels `org.opencontainers.image.revision` and `org.opencontainers.image.created`. The lab script records that for every image it deploys — `docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" <image>` — into `<evidence>/image-revisions.txt`, so the evidence shows which commit each deployed image actually is instead of a tag name asserting it (an image without the label is recorded as `<no revision label>`, which is a finding, not an error).
 
 **2. Send them to the lab host:**
 - the images: `docker save … | ssh <lab> docker load`;
@@ -185,10 +206,10 @@ AGENT_MATRIX_STEPS="L X T4 O3" hack/agent-matrix-lab.sh <40-char sha> <tag>
 It detaches at once and prints its PID. Kill it by that PID only.
 - **Parameters** (env): `AGENT_MATRIX_CONTEXT` (default `kind-ref`), `AGENT_MATRIX_CHECKOUT`, `AGENT_MATRIX_EVID`, `AGENT_MATRIX_ENDPOINT`/`AGENT_MATRIX_MODEL`, `AGENT_MATRIX_AGENTS`, `AGENT_MATRIX_BATCH`. The full list is in the script header.
 - **What it does:**
-  - checks out the commit;
+  - runs from its own worktree of the commit — the shared checkout (`AGENT_MATRIX_CHECKOUT`) is never detached (I282);
   - upgrades the operator (CRDs, RBAC, admission, image, and `--agent-harness` for each harness, with opencode and Hermes at 1Gi);
   - runs the steps;
-  - on exit, including on a signal, restores the old operator, CRDs and checkout, and deletes every Loop, AgentPolicy and Secret it made.
+  - on exit, including on a signal, restores the old operator and CRDs, removes the run worktree, and deletes every Loop, AgentPolicy and Secret it made.
 - **Logs:** every container's log is streamed from the moment it starts, so a container that exits between polls still has its log.
 
 **The steps.** Each prints one verdict line per agent into `<evidence>/summary.txt`. A step that is not shown prints NOT PROVEN, or UNPROVEN for a probe, never PASS.

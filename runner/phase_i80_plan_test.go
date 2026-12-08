@@ -114,7 +114,7 @@ func TestCommitWorkspaceKeepsTrackedRootPlan(t *testing.T) {
 // PLAN.md (which the commit would otherwise exclude, but which would still
 // clutter the workspace and could be mistaken for source).
 func TestImplementingPromptTellsAgentPlanLivesInCoxswain(t *testing.T) {
-	p := implementingPrompt(t.TempDir(), "make the goal's changes")
+	p := implementingPrompt(t.TempDir(), "make the goal's changes", planMaxBytes)
 	if !strings.Contains(p, "Your plan lives in .coxswain/PLAN.md") {
 		t.Errorf("implementing prompt does not tell the agent its plan lives in .coxswain/PLAN.md:\n%s", p)
 	}

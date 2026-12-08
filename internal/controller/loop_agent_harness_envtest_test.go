@@ -163,6 +163,23 @@ var _ = Describe("D147: spec.agent.harness runs an operator-pinned agent adapter
 		Expect(lim.StorageEphemeral().IsZero()).To(BeFalse(), "the ephemeral-storage limit is kept")
 	})
 
+	It("H6: --runner-limits overrides the reference runner's agent limits (harness unset)", func() {
+		ns := hNs("h6")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+		r := hReconciler(record.NewFakeRecorder(64), nil)
+		r.RunnerLimits = corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceCPU: resource.MustParse("1")}
+		Expect(k8sClient.Create(ctx, hLoop(ns, "l6", ""))).To(Succeed()) // harness unset: the reference runner
+		hReconcile(r, ns, "l6")
+
+		sbx, err := hSandbox(ns, "l6")
+		Expect(err).NotTo(HaveOccurred())
+		lim := hAgent(sbx).Resources.Limits
+		Expect(lim.Memory().String()).To(Equal("1Gi"), "the --runner-limits memory")
+		Expect(lim.Cpu().String()).To(Equal("1"), "the --runner-limits cpu")
+		Expect(lim.StorageEphemeral().IsZero()).To(BeFalse(), "the ephemeral-storage limit is kept")
+	})
+
 	It("H2: an unlisted harness holds the Loop with no sandbox, once; listing it releases the Loop", func() {
 		ns := hNs("h2")
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()

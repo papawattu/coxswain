@@ -30,7 +30,7 @@
     - KubeArmor shows no denied exec the Loop needed.
   - This needs kind-ref's Block enforcement working again (§2.2 of #563's note), so it waits on the agent restart the owner approved on 12-03.
 
-- [ ] **I289: no Standard Agent package can do a coding task, so a standard-agent Loop cannot succeed**
+- [x] **I289: no Standard Agent package can do a coding task, so a standard-agent Loop cannot succeed** (a75a269)
 
   **Where:** `docs/PLAN-STANDARD-AGENT-RUNTIME.md:211`; the hello package `agents/standard-agent/runtime/test/fixtures/hello/`.
 
@@ -51,7 +51,12 @@
 - **D155: how should a standard-agent Loop be able to do the gocli task?**
   - **Owner answer (11-30): (a)**: a new slice, SA2b, after SA2, with a minimal coding agent package (I289).
   - The text of the other options was not kept: it was lost with the devbox wipe on 11-30, before this record.
+- **D160: does the SA2b coding package's `runCommand` use a shell?** The P2-b merge blocker on #566 (I289): under D154 the standard-agent harness is declared `shell=none`, and I288's shell-free premise assumes the harness runs no shell at all — a shell-backed `runCommand` would break that.
+  - **Owner answer (12-05): option 1**: `runCommand` takes an `argv` array and spawns with no shell (`spawn(argv[0], argv.slice(1), { shell: false })`).
+  - Implemented at `a75a269` (#566) with pinning specs (metacharacters in an argv element pass literally; a command-line string is not parsed) and the mutation (the old `sh -c` implementation fails the no-shell specs).
+  - **Consequence for D154/I288:** the harness runs no shell at all, so `shell=none` no longer conflicts; `/bin/sh` in the standard-agent policy sample is the D46-required entry only, never an exec.
+  - **Provenance:** the #566 thread and the 12-05 ruling call this D156; D156–D159 were consumed by the I277 renumbering of Phase 9's decisions (`docs/PLAN-PHASE9-ADOPTION.md:311-314`, per `docs/specs/i277-phase9-decision-ids.md:8-9`), so the record uses D160, R64's free pointer.
 
 ## Next free IDs
 
-I290 and D156.
+I290 and D161.

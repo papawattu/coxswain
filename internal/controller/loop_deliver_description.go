@@ -243,9 +243,9 @@ type verifyHistoryEntry struct {
 type deliverBudgetFacts struct {
 	// Tokens is the accumulated prompt+completion token total.
 	Tokens int64
-	// Requests is the accumulated metered-request count.
+	// Requests is the accumulated forwarded-request count (metered plus
+	// unmetered).
 	Requests int64
-	// Requests is the accumulated metered-request count.
 	// CostUsd is the derived cost in USD ("" when unknown).
 	CostUsd string
 	// ActiveSeconds is the accumulated active time.

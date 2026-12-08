@@ -170,7 +170,7 @@ kill $PF_PID
 | `coxswain_loop_phase_transitions_total` | Counter | `phase` | Total Loop phase transitions (new-phase advances), by destination phase. Bumped once per NEW-phase transition (a no-op re-set to the same phase does not bump). |
 | `coxswain_loop_iterations_total` | Counter | — | Total Loop iteration increments (status.iteration advances: the verify-iterate and re-plan paths). This is the "iterations per Loop" metric. |
 | `coxswain_verify_results_total` | Counter | `result` (pass\|fail\|infra) | Total verify outcomes, by result. The verify pass rate is computed as `pass / (pass + fail)`. |
-| `coxswain_loops_completed_total` | Counter | `result` (succeeded\|failed), `reason` | Total Loops that reached a terminal phase, by result and reason (verify_passed, max_iterations, stalled, tampered, verify_infra). |
+| `coxswain_loops_completed_total` | Counter | `result` (succeeded\|failed), `reason` | Total Loops that reached a terminal phase, by result and reason (verify_passed, max_iterations, stalled, tampered, verify_infra, phase_block). |
 | `coxswain_loop_stalls_total` | Counter | — | Total times the P2e stall gate fired (a new verify Job reached k consecutive identical check outputs). |
 | `coxswain_loops_active` | Gauge | `phase` | Loops currently in a non-terminal phase, by phase. Counted from the manager's cache at scrape time (custom Collector, not set on reconcile). Terminal phases (Succeeded, Failed) are excluded. |
 | `coxswain_loop_tokens_total` | Counter | `kind` (prompt\|completion) | Total model tokens consumed, as folded into `status.budget` from the proxy reading, by kind. Bumped by the token delta on each proxy reading that comes from the same proxy process (same boot ID) and did not drop (a dropped reading is not counted). |
@@ -494,12 +494,15 @@ and why the hold ended.
 | `Paused=True reason=Budget` | A budget cap was hit with `onExceeded=Pause`; the Loop is held Paused until resumed. |
 | `NetworkEnforced=False reason=CNIUnenforced` | The CNI does not enforce NetworkPolicy; the Loop is held Suspended (fail-closed). |
 | `ModelAvailable=False reason=ModelUnavailable` | The model backend is unreachable or returned no response within the timeout. |
-| `RunnerAvailable=False reason=UnknownHarness` | `spec.agent.harness` names an agent adapter the operator does not list (D147). The Loop is held with no sandbox, and one Warning Event names the harnesses that are listed. Start the operator with `--agent-harness <name>=<image>[,memory=<Q>][,cpu=<Q>]` (the Loop is released on its next reconcile; `memory` and `cpu` override the agent container's 512Mi and 500m limits for that harness), or recreate the Loop with a listed harness. `RunnerAvailable=True reason=HarnessImageSet` is the healthy state: the sandbox runs the adapter in the operator's pinned image. See `docs/AGENT-HARNESSES.md`. |
+| `RunnerAvailable=False reason=UnknownHarness` | `spec.agent.harness` names an agent adapter the operator does not list (D147). The Loop is held with no sandbox, and one Warning Event names the harnesses that are listed. Start the operator with `--agent-harness <name>=<image>[,memory=<Q>][,cpu=<Q>]` (the Loop is released on its next reconcile; `memory` and `cpu` override the agent container's 512Mi and 500m limits for that harness), or recreate the Loop with a listed harness. The reference runner (a Loop whose `spec.agent.harness` is unset) runs with the operator's `--runner-limits memory=<Q>[,cpu=<Q>]` (default 512Mi and 500m); raise them to compile heavy packages, e.g. `--runner-limits memory=2Gi,cpu=1`. `RunnerAvailable=True reason=HarnessImageSet` is the healthy state: the sandbox runs the adapter in the operator's pinned image. See `docs/AGENT-HARNESSES.md`. |
 | `ModelConfigValid=False reason=NoModelEndpoint` | A runner Loop (the operator's `--runner-image`, with `spec.agent.image` empty or equal to it, or a listed `spec.agent.harness`) has no `spec.agent.endpointSecretRef` and no `spec.agent.modelEndpoint`. The runner needs the operator-set model proxy URL, so the Loop is held with no sandbox (I212); recreate the Loop with the model fields set. |
 | `SecretsUsable=False reason=NamespaceNotEnabled` | The namespace has no D102 `RoleBinding` for the `coxswain-secret-reader` ClusterRole; the Loop is held (no sandbox) until it is added (Secret opt-in, below). |
 | `SecretsUsable=False reason=SecretNotOptedIn` | A named Secret is missing the `coxswain.io/usable: "true"` label; the message names the Secret and the field that references it. |
 | `SecretsUsable=False reason=SecretNotFound` | A named Secret does not exist in the Loop's namespace. |
 | `PodUnschedulable=True reason=Unschedulable` | A Loop pod (proxy or sandbox) is rejected by the scheduler (`PodScheduled=False` with reason `Unschedulable`). The message names the stuck pod and the scheduler's own message. The Loop is held while the stuck state lasts less than 10 minutes; past the bound, the Loop **fails** with `reason=PodUnschedulable` (phase `Failed`). While the Loop is Paused, the bound's clock is reset (a paused Loop does not fail on resume). |
+| `PhaseBlocked=True reason=PhaseBlocked` | The runner's last claim for the current phase is `status=blocked` and the advance waits for the next agent run's claim (the blocked-claim hold, I47 follow-up). The message names the runner's blockedReason (the offender). The hold is indefinite by design (the remedy is agent or human action on the workspace) but visible and bounded: the count is keyed to the termination's identity (`status.phaseBlock`: a re-read of the same termination never counts, a new blocked run counts), and at 3 distinct blocked terminations for the phase+iteration episode the Loop **fails** with `reason=PhaseBlocked`. |
+| `Failed=True reason=PhaseBlocked` | The blocked-claim hold's bound was exhausted: 3 distinct blocked terminations for the phase+iteration episode (I47 follow-up). The message names the offender (the runner's blockedReason). The `status.phaseBlock` count is kept on the status as the audit trail; the remedy is agent or human action on the workspace, then re-running the Loop. If the offender is `maxSteps reached without a final answer`, the phase ran out of model rounds before finishing: raise the budget with `spec.loop.maxSteps` (1-500, runner default 25; T-28) and re-run, or reduce the goal so the phase fits the budget. |
+| `VerifyScratchValid=False reason=VerifyScratchLimit` | `spec.verify.tmpSizeLimit` (ADR-0013, T-20; default 1Gi, immutable) exceeds the user-set ephemeral-storage limit in `spec.verify.resources.limits.ephemeral-storage`: the pod's limit would fire before the scratch's sizeLimit, so the scratch could never use the space the field asks for. The Loop is held with no sandbox and no verify Job; one Warning Event (`VerifyScratchLimit`) names both values and the fix (lower the scratch to at most the limit, or raise the limit). The condition returns to `True reason=ScratchWithinLimit` on the next clean reconcile. |
 
 ### Secret opt-in (D76/D102)
 
@@ -618,6 +621,22 @@ Job's status:
 kubectl -n <ns> get jobs | grep <loop>
 kubectl -n <ns> describe job <loop>-verify-<n>
 ```
+
+If the verify pod was evicted by the kubelet (the pod status carries
+`Usage of EmptyDir volume "check-tmp-..." exceeds the limit ...`), the verify
+work outgrew the scratch's sizeLimit. The operator classifies the eviction as
+a verify infra failure (`VerifyInfraRetry` events, then `Failed` with
+`reason=VerifyInfraFailed` after the retry bound) and does NOT send the agent
+back to iterate — the node's disk is not the agent's failure (ADR-0013). The
+knob is `spec.verify.tmpSizeLimit` (default 1Gi, immutable — recreate the
+Loop with a larger value, e.g. `4Gi`). It sizes every verify scratch emptyDir
+(the per-check `/tmp`, the canary's scratch, the tamper gate's scratch, the
+scan volume) and the check containers' default ephemeral-storage
+request/limit pair; `scan-tmp` (16Mi) and the unbounded `/verify` checkout
+are not affected. A value above
+`spec.verify.resources.limits.ephemeral-storage` is meaningless — the pod
+limit fires first — and the Loop is held by `VerifyScratchValid=False`
+(the conditions table above).
 
 ### 3. Read the agent log
 
@@ -782,6 +801,21 @@ SNI/Host enforcement point; `ensureEgressProxy` creates the proxy for both
 cases, and 0006-A1 row 16).
 DNS is allowed to the agent pod (the `dnsPeer()` egress rule built in
 `ensureNetworkPolicy`; 0006-A1 row 16).
+
+The allowlist is phase-invariant (ADR-0014): it is a function of the Loop's
+configuration — the network allows, the workspace repo, the delivery
+configuration — not of `status.phase`, so a phase transition (verify →
+delivery hold → `Succeeded`) never recreates the proxy pod. **Egress-timing
+delta, recorded per ADR-0014:** a PullRequest-delivery Loop on an external
+GitHub repo allowlists the provider API host (`api.github.com:443`) from
+the Loop's first create, so the sandbox can reach it during implement and
+verify, not only while the deliver Job runs. The reach is
+**unauthenticated only**: the delivery credential is mounted into the
+deliver Job's pod and never into the sandbox — the agent's exposure is the
+same operator's unauthenticated public surface, the same class as the repo
+host, which the allowlist has carried from implement all along. The pod is
+still deleted and recreated on a real spec change (a network-allow edit,
+a `policyRefs` patch); that is a configuration change, not a phase change.
 
 The repo host — the clone Job's pod only, never the agent. I284 / D146 (a)
 removed the repo egress from the agent pod's netpol entirely (pre-I284 the
@@ -1153,8 +1187,10 @@ to the proxy's allowlist for it. A 403 the agent sees from the proxy has a
 matching `blocked` record here. Records are written to the container's stdout
 only — there is no persistent audit store. The pod is deleted and recreated
 when the proxy's spec drifts, and the spec includes the effective policy's
-network allows, so **changing an AgentPolicy's network allows deletes the
-pod and its audit history with it**. Save the log before changing a policy:
+network allows — the allowlist is phase-invariant (ADR-0014), so a phase
+transition does not drift it; a real configuration change does — so
+**changing an AgentPolicy's network allows deletes the pod and its audit
+history with it**. Save the log before changing a policy:
 
 ```
 kubectl logs -n <ns> -l coxswain.io/egress-proxy-for=<loop> > egress-audit.log

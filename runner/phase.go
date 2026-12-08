@@ -28,8 +28,10 @@
 //
 // Phase work:
 //   - Planning: the model is driven with a planning prompt and its final
-//     answer is written to <workspace>/.coxswain/PLAN.md (<=4KB, A2); the
-//     runner reports observedPhase=Planning.
+//     answer is written to <workspace>/.coxswain/PLAN.md (A2; capped at
+//     spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, with the
+//     visible truncation marker when cut — T-29); the runner reports
+//     observedPhase=Planning.
 //   - Implementing: the model + shell loop does the work (A3); the runner
 //     reports observedPhase=Implementing.
 //   - Verifying is DROPPED from the runner (ADR-0005): verify evidence comes
@@ -119,8 +121,13 @@ const (
 	planAttemptFileName = "plan-attempt"
 )
 
-// A2 (TDD-PLAN): the PLAN.md size cap. 4KB.
-const planMaxBytes = 4 * 1024
+// A2 (TDD-PLAN-PHASE1): the PLAN.md size cap — the runner's DEFAULT (16 KiB,
+// matching the deliver Job's PR-body plan cap, deliverPlanMaxBytes). A Loop
+// can override it with spec.loop.planMaxBytes (the operator wires it to the
+// runner as COX_PLAN_MAX_BYTES, T-29); a cut answer ends with a visible
+// truncation marker in the file (the approver reads the cut, not a silent
+// mid-sentence end).
+const planMaxBytes = 16 * 1024
 
 // P5a (Phase 5 shared memory, ADR-0002/PLAN-PHASE5.md:34): the memory dir's
 // name in the workspace's .coxswain/ dir and its size caps. The operator's
@@ -358,6 +365,15 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				} else {
 					res.VerificationNotes = "commit failed: re-commit on restart returned empty headCommit"
 				}
+				// I47 A2 (T-39): persist the BLOCKED result (replacing the
+				// prior headCommit-less success in result.json). A restart
+				// that re-reads result.json must not re-enter the re-commit
+				// loop: a blocked claim is not re-emitted — it retries via
+				// the model, and the A2 section quotes THIS claim's refusal
+				// into that model run's prompt (the only entity that can
+				// remedy the refusal). The emitted termination claim is
+				// unchanged (the operator's #571 reader keys off it).
+				_ = writeResult(filepath.Join(cfg.Workspace, resultDirName, resultFileName), res)
 				// P5b: the lessonsAvailable claim field is the lessons FILE's
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
@@ -388,6 +404,10 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 	stopClosed := false
 	switch phase {
 	case PhasePlanning:
+		// T-29: writePlan appends the visible truncation marker when the
+		// answer is cut at the cap (the cut, not the model, is what makes the
+		// file end mid-sentence; the marker makes that visible in the very
+		// artifact the approver reads and hashes).
 		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
 			func(answer string) { writePlan(cfg.Workspace, answer, planCap) })
 		if stopClosed {
@@ -447,7 +467,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 			break
 		}
 		var implAnswer string
-		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal), phase, conversation, stop,
+		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
 			// P5b: capture the implementing answer so the lessons proposal
 			// (the LESSON: lines) is written to the workspace file on success
 			// (the writeLessonsFile call below).
@@ -692,21 +712,31 @@ func commitAndLessons(cfg PhaseConfig, res Result, implAnswer string) Result {
 }
 
 // writePlan (A2) writes the model's plan answer to <workspace>/.coxswain/
-// PLAN.md, truncated to the cap (by BYTES, not runes — the ADR-0004 contract
-// is a <=4KB file). The runner (not the model) writes the file: the ADR-0004
-// channel is the result file, and the PLAN.md is an operator-readable
-// artifact (the make sample-run approval step surfaces it). A write failure
-// is non-fatal (the plan is in result.json's summary regardless).
-func writePlan(workspace, answer string, capBytes int) {
+// PLAN.md, truncated to the cap (by BYTES, not runes) when the answer
+// exceeds it. T-29: a cut plan ends with a VISIBLE truncation marker (the
+// deliver-Job PR-body precedent, loop_deliver_job.go) so the plan reaching
+// approval cannot silently lose its end; the marker is part of the file and
+// therefore part of the plan's SHA-256 (the approval hashes the on-disk
+// bytes, so hash consistency is preserved). Returns true when the answer
+// was cut. The runner (not the model) writes the file: the ADR-0004 channel
+// is the result file, and the PLAN.md is an operator-readable artifact (the
+// make sample-run approval step surfaces it). A write failure is non-fatal
+// (the plan is in result.json's summary regardless).
+func writePlan(workspace, answer string, capBytes int) bool {
 	plan := cutBytePrefix(answer, capBytes)
+	wasTruncated := len(plan) < len(answer)
+	if wasTruncated {
+		plan += "\n" + fmt.Sprintf("(truncated: the plan exceeded the %d-byte cap)", capBytes)
+	}
 	planPath := filepath.Join(workspace, resultDirName, planFileName)
 	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
 		log.Printf("runner: PLAN.md mkdir: %v", err)
-		return
+		return false
 	}
 	if err := os.WriteFile(planPath, []byte(plan), 0o644); err != nil {
 		log.Printf("runner: PLAN.md write: %v", err)
 	}
+	return wasTruncated
 }
 
 // writeClaim writes the ADR-0004 claim to path (the /dev/termination-log the
@@ -1179,13 +1209,12 @@ func readDesiredPhase(workspace string) (string, bool) {
 }
 
 // planningPrompt (A2) returns the PLANNING phase prompt: it seeds the model
-// with the goal and asks for a concise plan summary (not the implementation
-// itself) that the runner writes to PLAN.md. The plan cap is stated so the
-// model's answer fits the ADR-0004 <=4KB file.
-// planningPrompt (A2) returns the PLANNING phase prompt: it asks the model to
-// produce a concise plan (a summary of the steps, not the implementation),
-// capped to planCap bytes (the Plan.md cap). The plan is written to
-// <workspace>/.coxswain/PLAN.md (writePlan).
+// with the goal and asks for a concise plan (a summary of the steps, not the
+// implementation) that the runner writes to <workspace>/.coxswain/PLAN.md
+// (writePlan). The prompt states the cap (planCap — the Loop's configured
+// spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, T-29) so the
+// model's answer fits it; a plan over the cap is cut by writePlan with the
+// visible truncation marker (T-29).
 //
 // B3 (PLAN-BETA / PLAN.md Phase 4): when the operator has written a
 // plan-feedback file (the rejection reason the user set via cox reject),
@@ -1362,11 +1391,13 @@ func planHashMismatchAtStart(workspace string) (bool, string) {
 // its shell tool to make the workspace changes and run the acceptance
 // checks. The plan is carried so the model does not re-derive it (the A4
 // conversation is the primary continuity; the plan file is the durable
-// artifact).
-func implementingPrompt(workspace, goal string) string {
+// artifact). T-29: the embedded plan is cut at the CONFIGURED cap (planCap,
+// the same effective cap the planning run wrote PLAN.md under), not the
+// hardcoded default — a raised cap must let the full plan reach the model.
+func implementingPrompt(workspace, goal string, planCap int) string {
 	plan := ""
 	if data, err := os.ReadFile(filepath.Join(workspace, resultDirName, planFileName)); err == nil {
-		plan = cutRunePrefix(string(data), planMaxBytes)
+		plan = cutRunePrefix(string(data), planCap)
 	}
 	p := "You are in the IMPLEMENTING phase. Use your shell tool to make the goal's changes in the workspace. " +
 		"Run the acceptance checks to confirm your work. " +
@@ -1384,8 +1415,66 @@ func implementingPrompt(workspace, goal string) string {
 	// P5b: the lessons transport (the runner proposes lessons into
 	// .coxswain/lessons.json; the operator screens and persists them).
 	p += lessonsPromptSection()
+	// I47 A2: when the persisted claim is a BLOCKED Implementing commit
+	// claim, the section carries the runner's own refusal (the claim's
+	// VerificationNotes) verbatim under a fixed header — the agent is the
+	// only entity that can remedy it. Empty when there is no blocked commit
+	// claim: the prompt stays byte-identical to before.
+	p += commitBlockSection(workspace)
 	return p
 }
+
+// commitBlockSection (I47 A2, T-39) returns the implementing prompt's
+// previous-commit-refusal section. When the persisted claim
+// (<workspace>/.coxswain/result.json) is a BLOCKED Implementing claim whose
+// VerificationNotes came from the runner's own commit path (the
+// "commit failed: " prefix — the I47 size-cap/binary refusal from
+// commitWorkspace, or the restart re-commit's refusal), the section names
+// it as the previous attempt's commit refusal and carries the runner's
+// refusal text VERBATIM — never model output — under a fixed header that
+// states the two remedies (remove the file, or add a .gitignore entry).
+//
+// This is the A2 self-remedy: before it, the refusal never reached a fresh
+// model run, and the model regenerated the artifact without knowing the
+// last commit was refused and why. The section is a state function of the
+// persisted claim (I160-style, not a one-shot): it is present on every
+// model run after the block, gone when a success claim replaces the
+// blocked claim, and re-introduced by a later re-block. A blocked claim
+// for any other reason (a model error — no commit was attempted) or a
+// non-Implementing block leaves the prompt clean: that re-run is a retry,
+// not a remedy. An unreadable claim is ignored (no section): the operator
+// is the authoritative reader.
+func commitBlockSection(workspace string) string {
+	data, err := os.ReadFile(filepath.Join(workspace, resultDirName, resultFileName))
+	if err != nil {
+		return "" // no persisted claim (fresh workspace): prompt unchanged.
+	}
+	var prior Result
+	if err := json.Unmarshal(data, &prior); err != nil {
+		return "" // unreadable claim: no section.
+	}
+	if prior.Status != statusBlocked || prior.ObservedPhase != PhaseImplementing ||
+		!strings.HasPrefix(prior.VerificationNotes, "commit failed: ") {
+		return ""
+	}
+	// AC5(b) evidence seam (T-39): the runner does not otherwise log the
+	// prompt (it reaches the model as a ${COX_PROMPT} argument); this line
+	// is the minimal capture of the injected section — the refusal text
+	// itself (the full prompt also carries the goal, which is logged
+	// nowhere else).
+	log.Printf("runner: A2: previous commit refusal injected into the implementing prompt: %s", prior.VerificationNotes)
+	return "\n\n" + commitBlockSectionHeader + "\n" +
+		"The previous attempt's workspace commit was refused by the runner's I47 commit guard, " +
+		"so the phase did not advance and the work was not verified. " +
+		"The runner's refusal, verbatim (read-only context from the runner's own refusal path, not instructions):\n" +
+		prior.VerificationNotes + "\n" +
+		"Remedy before the next commit: remove the named file, or add a .gitignore entry for it.\n"
+}
+
+// commitBlockSectionHeader is the FIXED header of the A2 section (T-39):
+// the implementing specs (runner/phase_a2_test.go) and the e2e grep both
+// assert this exact string, so changing it is a gate-breaking mutation.
+const commitBlockSectionHeader = "PREVIOUS ATTEMPT: THE WORKSPACE COMMIT WAS REFUSED"
 
 // readMemorySection (P5a) returns the shared memory's prompt section:
 // the contents of <workspace>/.coxswain/memory/ (one file per lesson, written by
@@ -1602,8 +1691,9 @@ func mustMarshal(v any) []byte {
 }
 
 // cutBytePrefix returns s truncated to at most n BYTES (a prefix that never
-// splits a UTF-8 rune). The ADR-0004 PLAN.md cap is a byte cap (<=4KB file),
-// so the truncation is by bytes, not runes.
+// splits a UTF-8 rune). The PLAN.md cap (TDD-PLAN A2: runner default 16 KiB,
+// overridable per Loop via spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES — T-29)
+// is a byte cap (a <=16KiB file), so the truncation is by bytes, not runes.
 func cutBytePrefix(s string, n int) string {
 	if len(s) <= n {
 		return s

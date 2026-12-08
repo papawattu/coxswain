@@ -85,7 +85,7 @@ const (
 	pinnedWorkspaceGitImage = "docker.io/alpine/git:v2.54.0@sha256:" +
 		"e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0"
 	pinnedVerifyImage = "docker.io/library/golang:1.26@sha256:" +
-		"672c944cfd07599b5f1bb179869270cdc94c6254e41db4d431259693cb286b82"
+		"dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
 )
 
 func main() {
@@ -140,7 +140,7 @@ func main() {
 	// dev/kind-only (a fresh dev cluster without the RoleBinding/labels would
 	// hold every Secret-using Loop); production must run it ON. The cmd-level
 	// test (cmd/loop_secrets_flag_test.go) asserts this default is true.
-	optIn := registerSecretOptInFlag(flag.CommandLine)
+	registerSecretOptInFlag(flag.CommandLine)
 	var cniCheckInterval time.Duration
 	flag.DurationVar(&cniCheckInterval, "cni-check-interval", 10*time.Minute,
 		"How often the leader-elected probe Runnable re-probes the CNI self-test (D38).")
@@ -255,6 +255,13 @@ func main() {
 		"An agent adapter a Loop may select with spec.agent.harness, as name=image[,memory=Q][,cpu=Q] (repeatable), "+
 			"e.g. --agent-harness pi=registry/agent-pi@sha256:…. Only listed images run the agent contract; "+
 			"a Loop naming an unlisted harness is held (RunnerAvailable=False, UnknownHarness).")
+	// The reference runner's agent limits (spec.agent.harness unset), whose
+	// defaults are 512Mi and 500m; raise them to compile heavy packages.
+	runnerLimits := newRunnerLimitsFlag()
+	flag.Var(runnerLimits, "runner-limits",
+		"The agent container's memory and CPU limits for the REFERENCE runner (a Loop whose spec.agent.harness is unset), "+
+			"as memory=Q[,cpu=Q], e.g. --runner-limits memory=2Gi,cpu=1. The default is the reference runner's 512Mi and 500m. "+
+			"Named harnesses set their limits per harness via --agent-harness name=image,memory=Q,cpu=Q.")
 	// S5a (B3): the DEFAULT image the verify Job's check-* containers run when
 	// a Loop declares acceptance checks without spec.verify.image. A Go image
 	// by default so `go build` / `go test` checks work out of the box.
@@ -313,14 +320,13 @@ func main() {
 	// C2: the parse runs at STARTUP (after flag.Parse so the flag values are
 	// read, after the logger is set so a bad token names itself in the log)
 	// so the operator does not start with a silently different placement.
-	loopNodeSelectorMap, err := parseLoopNodeSelector(loopNodeSelector)
+	// R46 I207 (M7b): the WHOLE flag->options wiring is the non-test helper
+	// buildLoopReconcilerOptions (loop_reconciler.go), executed by
+	// TestBuildLoopReconcilerOptions on a scratch FlagSet — a dropped or
+	// mistyped mapping of any flag fails the test, not a production install.
+	loopOptions, err := buildLoopReconcilerOptions(flag.CommandLine)
 	if err != nil {
-		setupLog.Error(err, "Invalid --loop-node-selector")
-		os.Exit(1)
-	}
-	loopTolerationsList, err := parseLoopTolerations(loopTolerations)
-	if err != nil {
-		setupLog.Error(err, "Invalid --loop-tolerations")
+		setupLog.Error(err, "Invalid operator flag")
 		os.Exit(1)
 	}
 	if cniFenceWaitBudget <= 0 || cniFenceWaitBudget >= cniProbeTimeout {
@@ -340,7 +346,7 @@ func main() {
 	// without it every sandbox wedges at init with no Event or condition (R26
 	// I90).
 	if err := validateNewLoopReconcilerOptions(newLoopReconcilerOptions{
-		MemoryWriterImage: memoryWriterImage,
+		MemoryWriterImage: loopOptions.MemoryWriterImage,
 	}); err != nil {
 		setupLog.Error(err, "Invalid --memory-writer-image")
 		os.Exit(1)
@@ -488,7 +494,7 @@ func main() {
 		BPFLabelValue:  kaBPFLabelValue,
 		// Fact 1 checks only the Loop pool's BPF-LSM nodes: every pod with a
 		// KubeArmorPolicy is pinned to the pool (C2 + D101).
-		PoolNodeSelector: loopNodeSelectorMap,
+		PoolNodeSelector: loopOptions.LoopNodeSelector,
 	}
 	// D38: the operator-side CNI self-test prober. It runs the probe pod in the
 	// fixed coxswain-cni-probe namespace, reads the termination message, and
@@ -531,33 +537,11 @@ func main() {
 		setupLog.Error(err, "Failed to register the alert relay Runnable")
 		os.Exit(1)
 	}
-	// D76/D102 (R45 review, PR #380 P2): the reconciler construction is a
-	// function (newLoopReconciler, loop_reconciler.go) so main's wiring of the
-	// parsed flags into the reconciler is covered by a cmd test — a missed
-	// SecretOptInRequired wiring fails the test, not a production install.
-	config := newLoopReconcilerOptions{
-		SecretOptInRequired:    *optIn,
-		AllowUnenforced:        allowUnenforced,
-		AllowUnenforcedNetwork: allowUnenforcedNetwork,
-		FenceWaitImage:         cniProbeImage,
-		FenceWaitBudget:        cniFenceWaitBudget,
-		MemoryStorageClass:     memoryStorageClass,
-		MemoryWriterImage:      memoryWriterImage,
-		ClusterDomain:          clusterDomain,
-		WorkspaceGitImage:      workspaceGitImage,
-		RunnerImage:            runnerImage,
-		AgentHarnesses:         agentHarnesses.images,
-		AgentHarnessLimits:     agentHarnesses.limits,
-		VerifyImage:            verifyImage,
-		ToolProxyImage:         toolProxyImage,
-		EgressProxyImage:       egressProxyImage,
-		ProxyImage:             proxyImage,
-		OperatorNamespace:      operatorNamespace,
-		// C2 + D101: the Loop node-placement flags (parsed above; empty =
-		// no placement, today's behaviour).
-		LoopNodeSelector: loopNodeSelectorMap,
-		LoopTolerations:  loopTolerationsList,
-	}
+	// D76/D102 (R45 review, PR #380 P2) + R46 I207 (M7b): the reconciler
+	// construction is a function (newLoopReconciler, loop_reconciler.go) and
+	// the flag->options mapping is the function buildLoopReconcilerOptions
+	// (same file); both are executed by cmd tests — a missed wiring of any
+	// flag fails the test, not a production install.
 	loopReconciler := newLoopReconciler(mgr.GetClient(), mgr.GetScheme(),
 		// GetEventRecorderFor is deprecated in controller-runtime v0.25 in
 		// favour of GetEventRecorder (new events.k8s.io/v1 API) — but that
@@ -566,7 +550,7 @@ func main() {
 		// record.EventRecorder). Keep the old (v1 Event, still fully
 		// supported) API until the recorder is ported.
 		mgr.GetEventRecorderFor("loop-controller"), //nolint:staticcheck
-		config, kaEnforcer, cniProber, cniRegateSrc, auditHolder)
+		loopOptions, kaEnforcer, cniProber, cniRegateSrc, auditHolder)
 	if err := loopReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "loop")
 		os.Exit(1)

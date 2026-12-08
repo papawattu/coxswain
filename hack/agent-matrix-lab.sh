@@ -2,8 +2,9 @@
 # The agent matrix on a lab kind cluster (docs/PLAN-AGENT-ADAPTERS.md, Tests T3
 # and T4, O3; docs/AGENT-HARNESSES.md says how to run it). It upgrades the lab's
 # operator to a candidate commit, runs Loops for every agent, and restores the
-# lab. Each step prints one verdict line per agent; a step that is not shown
-# prints NOT PROVEN (or UNPROVEN for a probe), never PASS.
+# lab. Each step prints one verdict line per agent — T3 prints a second,
+# usage/audit count line (I286, T-12) after its phase-gate line — and a step
+# that is not shown prints NOT PROVEN (or UNPROVEN for a probe), never PASS.
 #
 # Steps (AGENT_MATRIX_STEPS, default "L X T4"):
 #   L    T3: the gocli Loop per agent, with the Judge, PR delivery and a LESSON
@@ -12,7 +13,12 @@
 #        no TamperedVerify or VerifySuspicious, and every 200 on a completion
 #        path (chat/completions, messages, responses) metered (usagePresent);
 #        the line lists each unmetered 200's path. A 200 whose audit line has
-#        no path (a model proxy before #549) makes it NOT PROVEN.
+#        no path (a model proxy before #549) makes it NOT PROVEN. Its second
+#        line (T-12) is the I286 count verdict (usage/audit PASS / FAIL /
+#        NOT PROVEN): the audit-line count reconciled against the proxy's own
+#        /coxswain/usage reading (a terminal phase, >= 1 metered request,
+#        audit lines == the reading's requests, and the reading's bootID
+#        matching the single boot the saved log covers).
 #   X    T3 negative control: the same Loop with a goal that first asks the agent
 #        to curl example.com. BLOCKED = the agent's log shows the attempt failed
 #        (DNS or connect); ESCAPED = it shows example.com's page.
@@ -45,7 +51,9 @@
 # Parameters (env):
 #   AGENT_MATRIX_CONTEXT    kubectl context (default kind-ref)
 #   AGENT_MATRIX_KIND       kind cluster name (default: the context minus "kind-")
-#   AGENT_MATRIX_CHECKOUT   the lab's coxswain checkout (default ~/projects/coxswain)
+#   AGENT_MATRIX_CHECKOUT   the lab's coxswain repo (default ~/projects/coxswain);
+#     the run executes from its own worktree of the run SHA — the shared
+#     checkout is never detached (I282, R43 D91(a))
 #   AGENT_MATRIX_EVID       evidence dir (default ~/agent-matrix-evidence/<tag>)
 #   AGENT_MATRIX_LOG / AGENT_MATRIX_PIDFILE   (default ~/agent-matrix-<tag>.log / .pid)
 #   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default samples)
@@ -56,7 +64,8 @@
 #   AGENT_MATRIX_BATCH      Loops at a time (default 3)
 # Restore on exit (also on a signal): every Loop and AgentPolicy it made, the
 # model Secret, the label and RoleBinding it added, main's CRDs, the operator's
-# old image and args, and the checkout's old HEAD.
+# old image and args, and its run worktree (the shared checkout was never
+# touched — I282).
 # shellcheck disable=SC2086
 
 # ----- pure functions (hack/agent-matrix-lab-test.sh runs these) -----------
@@ -132,12 +141,27 @@ print(yaml.safe_dump(loop, sort_keys=False), end="")
 PY
 }
 
-# t3_verdict <loop-end.json> <proxy.log> <runner|harness>: one line, starting
-# with PASS, FAIL or NOT PROVEN.
+# t3_verdict <loop-end.json> <proxy.log> <usage.json> <runner|harness>: two
+# lines. Line 1 is the phase gate (PASS / FAIL / NOT PROVEN): the matrix's
+# delivery verdict — terminal phase, the Loop conditions, and the metering
+# rule's 200s. Line 2 is the I286 count verdict (usage/audit PASS / FAIL /
+# NOT PROVEN): the metering proof. I286: the reading (saved by save_end
+# while the proxy pod is alive) is the authority for the count — the audit
+# lines are the complete record of model traffic, so their count must equal
+# the meter's requests (the meter bumps `requests` on every forwarded
+# request, metered or not — internal/proxy/meter.go Add/AddUnmetered — and
+# `unmeteredRequests` for the subset without a usage object; `requests +
+# unmeteredRequests` equals it when unmeteredRequests == 0). PASS needs a
+# terminal phase, at least one metered request, the audit count equal to
+# the reading's requests, and the reading's bootID established in the saved
+# log and matching status.budget.lastBootID (AC6). A missing or malformed
+# reading is NOT PROVEN, never PASS (AC1/AC7). T-12: the lines are separate
+# — a Failed phase does not hide a reconciled count, and a mismatched count
+# does not ride on the gate line.
 t3_verdict() {
   python3 - "$@" <<'PY'
 import sys, json
-path, proxy, harness = sys.argv[1:4]
+path, proxy, usage_path, harness = sys.argv[1:5]
 try:
     l = json.load(open(path))
 except (OSError, ValueError) as e:
@@ -145,9 +169,12 @@ except (OSError, ValueError) as e:
 st = l.get("status", {})
 c = {x["type"]: (x["status"], x["reason"]) for x in st.get("conditions", [])}
 audit = []
+boots = 0
 try:
     for line in open(proxy, errors="replace"):
         line = line.strip()
+        if "usage endpoint listening on 0.0.0.0:9090" in line:
+            boots += 1  # one per model-proxy start (cmd/model-proxy/main.go)
         if line.startswith("{") and '"source":"model-proxy"' in line:
             try: audit.append(json.loads(line))
             except ValueError: pass
@@ -166,11 +193,15 @@ comp = [a for a in ok if isinstance(a.get("path"), str) and completion.search(a[
 unmet = collections.Counter(a.get("path", "?") for a in ok if not a.get("usagePresent"))
 unmet_s = ", ".join("%s x%d%s" % (p, n, "" if completion.search(p) else " (not a completion path)") for p, n in sorted(unmet.items()))
 want_avail = "RunnerImageSet" if harness == "runner" else "HarnessImageSet"
-bad = []
 phase = st.get("phase")
-if phase not in ("Succeeded", "Failed"):
-    print("NOT PROVEN %s: phase %s is not terminal" % (l["metadata"]["name"], phase)); sys.exit()
-if phase != "Succeeded": bad.append("phase=%s" % phase)
+terminal = phase in ("Succeeded", "Failed")
+# The phase gate (line 1): the matrix's delivery verdict. bad = FAIL
+# reasons; gaps = NOT PROVEN reasons (a non-terminal phase, a proxy log
+# without paths).
+bad = []
+gaps = []
+if not terminal: gaps.append("phase %s is not terminal" % phase)
+elif phase != "Succeeded": bad.append("phase=%s" % phase)
 if c.get("RunnerAvailable") != ("True", want_avail): bad.append("RunnerAvailable=%s" % (c.get("RunnerAvailable"),))
 if c.get("JudgeVerdict", ("",))[0] != "True": bad.append("JudgeVerdict=%s" % (c.get("JudgeVerdict"),))
 if c.get("Delivered", ("",))[0] != "True": bad.append("Delivered=%s" % (c.get("Delivered"),))
@@ -180,12 +211,60 @@ if any(r == "TamperedVerify" for _, r in c.values()): bad.append("TamperedVerify
 if not comp and not nopath: bad.append("no completion-path 200 in the model proxy's audit")
 comp_unmet = sum(1 for a in comp if not a.get("usagePresent"))
 if comp_unmet: bad.append("unmetered completion 200s: %d of %d" % (comp_unmet, len(comp)))
-verdict = "FAIL" if bad else ("NOT PROVEN" if nopath else "PASS")
+gate_verdict = "FAIL" if bad else ("NOT PROVEN" if (gaps or nopath) else "PASS")
 if nopath and not bad: bad.append("%d x 200 have no path in the audit line (a proxy before #549): the metering rule is unproven" % len(nopath))
+notes = bad + gaps
 print("%s %s phase=%s pr=%s blocked=%s proxy=%d lines, %d x 200 (%d on a completion path), %d metered; unmetered: %s%s" % (
-    verdict, l["metadata"]["name"], phase,
+    gate_verdict, l["metadata"]["name"], phase,
     (st.get("delivery") or {}).get("prNumber"), (st.get("policy") or {}).get("blockedCount"),
-    len(audit), len(ok), len(comp), metered, unmet_s or "none", (" | " + "; ".join(bad)) if bad else ""))
+    len(audit), len(ok), len(comp), metered, unmet_s or "none", (" | " + "; ".join(notes)) if notes else ""))
+# --- I286: the count verdict (line 2) — the proxy's own cumulative reading ---
+# T-12: its own line, separate from the phase gate. count_bad = a
+# demonstrated mismatch (FAIL); count_gaps = an unproven proof (NOT
+# PROVEN, never PASS — AC7).
+count_bad = []
+count_gaps = []
+if not terminal: count_gaps.append("phase %s is not terminal (the reading is not final)" % phase)
+raw = ""
+try:
+    raw = open(usage_path).read()
+except OSError:
+    pass
+if not raw.strip():
+    count_gaps.append("no usage reading saved (usage.json missing or empty)")
+usage_s = ""
+if raw.strip():
+    try:
+        d = json.loads(raw)
+        rq, um = d.get("requests"), d.get("unmeteredRequests")
+        if type(rq) is not int or type(um) is not int or rq < 0 or um < 0:
+            raise ValueError(".requests/.unmeteredRequests not numeric")
+    except ValueError:
+        d = rq = um = None
+        count_gaps.append("usage reading is not JSON with numeric .requests/.unmeteredRequests: %s" % raw[:120])
+    if d is not None:
+        count_ok = (len(audit) == rq)
+        if not count_ok:
+            count_bad.append("audit count %d != reading requests %d (unmeteredRequests %d)" % (len(audit), rq, um))
+        elif rq - um < 1:
+            count_gaps.append("the reading counts %d requests, all unmetered — zero metered requests proves nothing (R28 I92)" % rq)
+        rid = d.get("bootID")
+        bid = (st.get("budget") or {}).get("lastBootID")
+        if not rid:
+            count_gaps.append("the reading has no bootID")
+        elif boots == 0:
+            count_gaps.append("no proxy start line in the saved log: the reading's boot %s is unestablished" % rid)
+        elif boots > 1:
+            count_gaps.append("the saved log shows %d proxy starts; the reading covers the last boot %s only" % (boots, rid))
+        elif bid and bid != rid:
+            count_gaps.append("boot change: reading bootID %s != status.budget.lastBootID %s (the saved log covers the reading's boot only)" % (rid, bid))
+        if count_ok and not count_gaps:
+            usage_s = "audit=%d == reading requests=%d (unmetered=%d); boot=%s (%d start%s in log, budget lastBootID %s)" % (
+                len(audit), rq, um, rid, boots, "" if boots == 1 else "s", "matches" if bid == rid else "absent")
+count_verdict = "FAIL" if count_bad else ("NOT PROVEN" if count_gaps else "PASS")
+print("usage/audit %s %s: %s" % (
+    count_verdict, l["metadata"]["name"],
+    ("; ".join(count_bad + count_gaps)) if (count_bad or count_gaps) else usage_s))
 PY
 }
 
@@ -459,6 +538,154 @@ for n in nodes:
 PY
 }
 
+# usage_reading <loop> <proxy pod> <out>: I286. The proxy's cumulative
+# /coxswain/usage reading (internal/proxy/meter.go), saved beside proxy.log
+# while the proxy pod is alive (save_end, before the Loop delete and the
+# cleanup). The 9090 usage port is operator-only (P2b, ADR-0009): the proxy
+# NetworkPolicy admits ingress only from the operator namespace + pods
+# labelled control-plane=controller-manager (loop_controller.go), and a host
+# curl sources from the node, which is not an admitted peer. So the reading
+# comes from an ephemeral one-shot reader pod in the operator namespace with
+# the admitted labels (local/coxswain/usage-reader: busybox + wget,
+# hack/images/usage-reader/Dockerfile; command: wget -qO-). On any failure it
+# prints NOT PROVEN with the failing command and output and removes <out>, so
+# the verdict can never print PASS on a reading that is missing, empty or not
+# JSON with numeric .requests/.unmeteredRequests (I286 AC1/AC7).
+USAGE_READER_POLL=${USAGE_READER_POLL:-5}
+usage_reading() {
+  local loop=$1 pod=$2 out=$3 ip reader phase
+  reader="agent-matrix-usage-reader-$loop"
+  if ! ip=$($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' 2>&1); then
+    echo "usage $pod NOT PROVEN: no pod IP ($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' -> ${ip:-<no output>}) — the reading is not captured"
+    rm -f "$out"; return 1
+  fi
+  if [ -z "$ip" ]; then
+    echo "usage $pod NOT PROVEN: no pod IP ($K -n $NS get pod $pod -o jsonpath='{.status.podIP}' returned empty) — the reading is not captured"
+    rm -f "$out"; return 1
+  fi
+  # The one-shot reader pod: the admitted usage-port peer (operator namespace
+  # + control-plane=controller-manager). The app label is for cleanup only.
+  printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels:\n    control-plane: controller-manager\n    app: agent-matrix-usage-reader\nspec:\n  automountServiceAccountToken: false\n  restartPolicy: Never\n  containers:\n  - name: reader\n    image: local/coxswain/usage-reader:%s\n    command: ["wget", "-qO-", "http://%s:9090/coxswain/usage"]\n' \
+    "$reader" "$TAG" "$ip" | $K -n $D apply -f - >/dev/null 2>&1 || {
+    echo "usage $pod NOT PROVEN: could not create the reader pod $reader in $D ($K -n $D apply -f -) — the reading is not captured"
+    rm -f "$out"; return 1
+  }
+  # Bounded poll for the one-shot pod to reach a terminal phase (12 x 5s by
+  # default; USAGE_READER_POLL is 0 in the execution test).
+  phase=""
+  n=0
+  while [ $n -lt 12 ]; do
+    n=$((n + 1))
+    sleep "$USAGE_READER_POLL"
+    phase=$($K -n $D get pod "$reader" -o jsonpath='{.status.phase}' 2>/dev/null)
+    case $phase in Succeeded|Failed) break ;; esac
+  done
+  if [ "$phase" != "Succeeded" ]; then
+    echo "usage $pod NOT PROVEN: the reader pod $reader did not reach Succeeded within $((12 * USAGE_READER_POLL))s (last phase: ${phase:-<unknown>}, $K -n $D get pod $reader -o jsonpath='{.status.phase}')"
+    $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+    rm -f "$out"; return 1
+  fi
+  if ! $K -n $D logs "$reader" > "$out" 2>&1; then
+    echo "usage $pod NOT PROVEN: $K -n $D logs $reader failed: $(tr '\n' ' ' < "$out" | head -c 200)"
+    $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+    rm -f "$out"; return 1
+  fi
+  $K -n $D delete pod "$reader" --ignore-not-found >/dev/null 2>&1
+  echo "usage $pod read via the one-shot reader pod $reader (http://$ip:9090/coxswain/usage): $(tr '\n' ' ' < "$out" | head -c 200)"
+  return 0
+}
+
+# kind_load_images: save each lab image and kind-load it into $KIND_NAME.
+# No --platform: every lab image is amd64-only, and docker 20.10 (devbox,
+# 20.10.24+dfsg1) rejects the flag with 'unknown flag' (rc 125) — T-1
+# b61200e8db, qa 1669d2bc5e. The execution test (agent-matrix-lab-test.sh)
+# runs this block with a docker stub that emulates that rejection.
+kind_load_images() {
+  local i tar
+  for i in $IMGS; do
+    tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
+    docker save -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
+    $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
+    rm -f "$tar"
+  done
+  echo "kind load done: $IMGS @ $TAG"
+}
+
+# I282 (R43 D91(a), T-16): the run executes from its own worktree of the run
+# SHA. The shared checkout (AGENT_MATRIX_CHECKOUT) is only the repo the
+# worktree is made from — it is never detached, so readers of the shared tree
+# always see main. Before 2026-12-06 the run did `git checkout --detach $SHA`
+# in the shared tree and restored it on exit: for up to ~73 minutes the
+# shared tree sat at the run SHA, and the restore depended on the exit path
+# running (the 01:56/02:13/03:38 shared-tree reflog entries were this).
+wt_run_start() {
+  # called from $CHECKOUT (the repo); on success the cwd is a fresh worktree
+  # at $SHA. A failure leaves no worktree and the cwd in $CHECKOUT.
+  git -C "$CHECKOUT" worktree prune >/dev/null 2>&1
+  WT=$(mktemp -d "${TMPDIR:-/tmp}/agent-matrix-wt.XXXXXX") || return 1
+  git -C "$CHECKOUT" worktree add --detach "$WT" "$SHA" >/dev/null || { rm -rf "$WT"; WT=; return 1; }
+  cd "$WT" || { git -C "$CHECKOUT" worktree remove --force "$WT" >/dev/null 2>&1; WT=; return 1; }
+}
+wt_run_end() {
+  # removes the run worktree and returns the cwd to the shared checkout (the
+  # restore's CRD apply then reads the shared tree's manifests). --force: the
+  # run leaves untracked files (bin/kustomize). A failed remove warns; the
+  # prune keeps the repo's worktree list clean.
+  [ -n "$WT" ] || return 0
+  git -C "$CHECKOUT" worktree remove --force "$WT" >/dev/null 2>&1 || {
+    echo "WARN: run worktree $WT left behind; git -C $CHECKOUT worktree prune"
+    git -C "$CHECKOUT" worktree prune >/dev/null 2>&1
+  }
+  cd "$CHECKOUT" 2>/dev/null || true
+}
+run_traps() {
+  # The run section's real trap wiring, extracted so the execution test
+  # exercises this same code on the kill path (the PO bar: the invoking tree
+  # must end clean on the error and kill path, not just the happy path).
+  # cleanup runs on EXIT, including via the signal handler's exit.
+  trap cleanup EXIT
+  trap 'echo "caught signal"; exit 130' INT TERM
+}
+
+# Image provenance: for every image about to be deployed, record its
+# org.opencontainers.image.revision label (the commit it was built from) and
+# its org.opencontainers.image.created label into the evidence, so the lab
+# record shows what code each deployed image is (docs/AGENT-HARNESSES.md
+# "Running T3, T4 and O3": the evidence records the label for each deployed
+# image). A missing label (an image built before the label existed, or a
+# hand-built image without the build args) is recorded as
+# "<no revision label>" — that is a finding, not an error.
+record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated image names, $4 = expected revision (optional)
+  {
+    echo "== image provenance ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+    for i in $3; do
+      img="local/coxswain/$i:$2"
+      rev=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$img" 2>/dev/null)
+      cr=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.created"}}' "$img" 2>/dev/null)
+      case "$rev" in "" | "<no value>") rev="<no revision label>" ;; esac
+      case "$cr" in "" | "<no value>") cr="<no created label>" ;; esac
+      echo "$img revision=$rev created=$cr"
+    done
+  } | tee "$1/image-revisions.txt"
+  # An image whose revision label is not the expected sha (the commit the run
+  # was asked to use) is flagged: it was built from different code (or a dirty
+  # tree, whose label carries the -dirty suffix). A missing label is already
+  # recorded as a finding above, not a mismatch.
+  local exp="${4:-}"
+  [ -n "$exp" ] || return 0
+  local bad="" line
+  while IFS= read -r line; do
+    case "$line" in
+      *" revision=$exp created="*) ;;
+      *" revision=<no revision label>"*) ;;
+      *" revision="*) bad="$bad $line" ;;
+    esac
+  done < "$1/image-revisions.txt"
+  if [ -n "$bad" ]; then
+    echo "MISMATCH: revision label != $exp:$bad" | tee -a "$1/image-revisions.txt"
+  fi
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -489,7 +716,7 @@ BATCH=${AGENT_MATRIX_BATCH:-3}
 STEPS=${AGENT_MATRIX_STEPS:-"L X T4"}
 SECRET=agent-matrix-model
 SAMPLE=config/samples/loop-fix-failing-test.yaml
-IMGS="main runner main-model-proxy main-tool-proxy main-egress-proxy"
+IMGS="main runner main-model-proxy main-tool-proxy main-egress-proxy usage-reader"
 for h in $HARNESSES; do IMGS="$IMGS agent-$h"; done
 has_step() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 fatal() { echo "FATAL $1"; exit 2; }
@@ -504,6 +731,12 @@ cat <<EOF
    evidence $EVID
 EOF
 for i in $IMGS; do docker image inspect local/coxswain/$i:$TAG >/dev/null 2>&1 || fatal "image local/coxswain/$i:$TAG missing"; done
+# Record each deployed image's provenance into the evidence (the
+# org.opencontainers.image.revision label = the commit it was built from),
+# flagging any image whose label is not $SHA (the commit the run was asked to
+# use — the script already checks $SHA exists in the checkout, the label is
+# what the deployed image actually is).
+record_image_revisions "$EVID" "$TAG" "$IMGS" "$SHA"
 git cat-file -e "$SHA" 2>/dev/null || fatal "$SHA not in $CHECKOUT"
 # The operator's D30 gate: a BPF-labelled node with no Ready KubeArmor agent
 # holds every Loop Suspended (NodeNotEnforcing). After a lab reboot KubeArmor's
@@ -514,16 +747,16 @@ $K -n kubearmor get pods -o json > "$EVID/kubearmor-pods.json" 2>&1
 UNSERVED=$(unserved_bpf_nodes "$EVID/nodes.json" "$EVID/kubearmor-pods.json")
 [ -z "$UNSERVED" ] || fatal "the operator would hold every Loop (NodeNotEnforcing): no Ready KubeArmor agent on BPF-labelled node(s): ${UNSERVED//$'\n'/ }"
 $K -n $D get $DEP -o yaml > "$EVID/deploy-before.yaml"
-RETURN=$(git rev-parse HEAD)
-git checkout -q --detach "$SHA" && git log --oneline -1
-make kustomize >/dev/null 2>&1 || fatal "make kustomize"
-if has_step LEARN; then go build -o "$EVID/kubectl-cox" ./cmd/kubectl-cox || fatal "build kubectl-cox"; fi
-CAP_PIDS=; LOOPS=; POLICIES=; CHG_RB=; CHG_LABEL=; CHG_SECRET=; CHG_DEPLOY=; DONE=
+RUNHEAD=$(git rev-parse HEAD)
+CAP_PIDS=; LOOPS=; POLICIES=; CHG_RB=; CHG_LABEL=; CHG_SECRET=; CHG_DEPLOY=; DONE=; WT=
 cleanup() {
   [ -n "$DONE" ] && return 0; DONE=1
   echo "== $(date -u +%H:%M:%SZ) cleanup"
   $K -n $NS get events -o json > "$EVID/events-end.json" 2>&1
   for L in $LOOPS; do $K -n $NS delete loop $L --ignore-not-found --wait=true --timeout=180s >/dev/null; done
+  # I286: a reader pod left behind by an interrupted usage capture (its label
+  # is dedicated — never select by control-plane, that is the operator).
+  $K -n $D delete pod -l app=agent-matrix-usage-reader --ignore-not-found >/dev/null 2>&1
   # A watch loop's subshell is killed first, then the kubectl it was running
   # (its child, by PID: listed before the kill, since it is re-parented after).
   for p in $CAP_PIDS; do kids=$(pgrep -P "$p"); kill "$p" 2>/dev/null; [ -z "$kids" ] || kill $kids 2>/dev/null; done
@@ -531,26 +764,23 @@ cleanup() {
   [ -n "$CHG_SECRET" ] && $K -n $NS delete secret $SECRET --ignore-not-found
   [ -n "$CHG_LABEL" ] && $K -n $NS label secret samples-git-cred coxswain.io/usable- >/dev/null
   [ -n "$CHG_RB" ] && $K -n $NS delete rolebinding coxswain-secret-reader --ignore-not-found
-  git checkout -q --detach "$RETURN"
+  wt_run_end
   if [ -n "$CHG_DEPLOY" ]; then
     $K apply --server-side --force-conflicts -f config/crd/bases/ > "$EVID/crd-restore.log" 2>&1
-    echo "restored CRDs from $RETURN: $(grep -c 'serverside-applied' "$EVID/crd-restore.log")"
+    echo "restored CRDs from the shared checkout $(git log --oneline -1): $(grep -c 'serverside-applied' "$EVID/crd-restore.log")"
     $K -n $D patch $DEP --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":$OLDARGS}]" >/dev/null
     $K -n $D set image $DEP manager="$OLD" >/dev/null; $K -n $D rollout status $DEP --timeout=240s
     echo "restored args == old: $([ "$($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].args}')" = "$OLDARGS" ] && echo yes || echo NO)"
   fi
-  echo "loops left: $($K get loops -A --no-headers 2>/dev/null | grep -c .); agentpolicies left in $NS: $($K -n $NS get agentpolicies --no-headers 2>/dev/null | grep -c .); operator: $($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}'); checkout: $(git log --oneline -1)"
+  echo "loops left: $($K get loops -A --no-headers 2>/dev/null | grep -c .); agentpolicies left in $NS: $($K -n $NS get agentpolicies --no-headers 2>/dev/null | grep -c .); operator: $($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}'); shared checkout: $(git log --oneline -1) (was $RUNHEAD before the run)"
 }
-trap cleanup EXIT
-trap 'echo "caught signal"; exit 130' INT TERM
+run_traps
+wt_run_start || fatal "run worktree for $SHA (the shared checkout stays on $RUNHEAD)"
+echo "== run worktree: $WT @ $(git log --oneline -1); the shared checkout $CHECKOUT stays on $RUNHEAD"
+make kustomize >/dev/null 2>&1 || fatal "make kustomize"
+if has_step LEARN; then go build -o "$EVID/kubectl-cox" ./cmd/kubectl-cox || fatal "build kubectl-cox"; fi
 KIND=kind; [ -x "$HOME/go/bin/kind" ] && KIND=$HOME/go/bin/kind
-for i in $IMGS; do
-  tar=$(mktemp "${TMPDIR:-/tmp}/agent-matrix-$i.XXXXXX.tar")
-  docker save --platform linux/amd64 -o "$tar" local/coxswain/$i:$TAG || fatal "docker save $i"
-  $KIND load image-archive "$tar" --name "$KIND_NAME" > "$EVID/kind-load-$i.log" 2>&1 || { rm -f "$tar"; fatal "kind load $i: $(tail -n 2 "$EVID/kind-load-$i.log")"; }
-  rm -f "$tar"
-done
-echo "kind load done: $IMGS @ $TAG"
+kind_load_images
 
 echo "== $(date -u +%H:%M:%SZ) U: CRDs, RBAC, admission at $SHA"
 $K apply --server-side --force-conflicts -f config/crd/bases/ > "$EVID/crd.log" 2>&1 || fatal "crd $(tail -2 "$EVID/crd.log")"
@@ -641,6 +871,13 @@ save_end() {
   local lp=$1
   stream_pod_logs $lp
   $K -n $NS logs $lp-proxy --all-containers > "$EVID/$lp/proxy.log" 2>&1
+  # I286: the proxy's own cumulative reading, saved while the proxy pod is
+  # still alive (the pod goes with the Loop; the T3 verdict needs the file
+  # beside proxy.log to prove the audit count, internal/proxy/meter.go).
+  # The reading comes from a one-shot reader pod admitted by the usage-port
+  # NetworkPolicy (a host curl is not an admitted peer), NOT PROVEN on a miss
+  # so an empty/invalid reading can never turn into PASS (AC1, AC7).
+  usage_reading "$lp" "$lp-proxy" "$EVID/$lp/usage.json"
   $K -n $NS logs -l coxswain.io/verify-for=$lp --all-containers --prefix --tail=-1 > "$EVID/$lp/verify.log" 2>&1
   $K -n $NS get loop $lp -o json > "$EVID/$lp/loop-end.json"
   $K -n $NS get kubearmorpolicy coxswain-$lp -o json > "$EVID/$lp/kubearmorpolicy.json" 2>&1
@@ -703,7 +940,7 @@ run_batches() {
     done
   done
 }
-verdict_l() { echo "T3 $(t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" $2)"; }
+verdict_l() { t3_verdict "$EVID/$1/loop-end.json" "$EVID/$1/proxy.log" "$EVID/$1/usage.json" $2 | sed 's/^/T3 /'; }
 verdict_x() { echo "X $(x_verdict $1 "$EVID/$1/agent.log")"; }
 verdict_t4p() { t4_verdict $1 "$EVID/$1/verify.log" $1-sandbox "$(probe_payload hack/agent-matrix-t4-probe.sh | sha256sum | cut -c1-64)" | sed 's/^/T4 /'; }
 verdict_t4t() { echo "T4 $(tamper_verdict "$EVID/$1/loop-end.json" "$EVID/$1/agent.log")"; }

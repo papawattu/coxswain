@@ -83,7 +83,7 @@ by the proxy:
 - **The endpoint returns cumulative counters, not deltas:**
   `{bootID, promptTokens, completionTokens, requests, unmeteredRequests,
   model, sinceStart}`. The counters are **persisted to an emptyDir volume**
-  (a single JSON file the proxy rewrites after each metered request, atomic
+  (a single JSON file the proxy rewrites after each forwarded request, atomic
   via a temp-file+rename) **along with the `bootID`**. The `bootID` is
   generated **only when the file is missing** — a fresh boot. A
   **container restart within the same pod** (a crash, an OOM) re-reads the

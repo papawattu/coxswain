@@ -4,7 +4,7 @@
 // SA2b (I289): a minimal coding agent package. Its four tools are host-side
 // (the runtime runs function tools in node, not in the isolate): they read,
 // write and edit files under the workspace (the engine's cwd) and run a
-// command as an argv array, spawned directly with no shell (D156).
+// command as an argv array, spawned directly with no shell (D160).
 import { defineAgent, defineHook, defineModel, definePrompt, defineTool } from '@standardagents/spec';
 import { z } from 'zod';
 import { lstat, readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises';
@@ -190,7 +190,7 @@ const runCommandTool = defineTool({
       // design — the model is reached only through the model-proxy, and the
       // proxy's key is mounted into the proxy container, not this one.
       //
-      // D156: argv, spawned directly with shell: false — the model's string
+      // D160: argv, spawned directly with shell: false — the model's string
       // is never parsed by a shell, so metacharacters ($HOME, backticks,
       // $(...), pipes, &&, ;) in an argument are passed through literally,
       // and a string the model meant as a command line cannot run a second

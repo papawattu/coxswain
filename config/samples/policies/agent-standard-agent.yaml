@@ -24,7 +24,8 @@
 #     harness ran none. SA2b's coding package first used it (runCommand ran
 #     commands through /bin/sh -c), which conflicted with D154(b)/I288's
 #     shell=none acceptance for this harness (recorded as the owner's
-#     decision, P2-b); D156 (the owner's decision, 12-05) resolved it:
+#     decision, P2-b); D160 (the owner's decision, 12-05; called D156 in the #566
+#     thread before the I277 renumbering) resolved it:
 #     runCommand now takes an argv array and spawns with no shell, so the
 #     coding package runs no shell — /bin/sh here is the D46-required entry,
 #     not a used one (the runtime's go and the runner's git and node are the

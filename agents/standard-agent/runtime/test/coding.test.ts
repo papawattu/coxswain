@@ -325,7 +325,7 @@ test('coding runCommand: a non-zero exit is reported, not a failure of the run',
   assert.equal(r.stdout.trim(), 'it exited 1');
 });
 
-// D156 (the owner's decision, 12-05): runCommand takes an argv array and
+// D160 (the owner's decision, 12-05; called D156 in the #566 thread): runCommand takes an argv array and
 // spawns with no shell. These specs fail on the old `spawn('/bin/sh',
 // ['-c', command])` path: a shell WOULD interpret metacharacters and WOULD
 // parse a string that looks like a command line.
@@ -470,7 +470,7 @@ test('coding runCommand: a 700 MB output stays bounded in memory (a whole-stream
   const ws = workspace();
   // `head -c 700000000 /dev/zero` is exactly 700,000,000 characters (NUL x
   // 700,000,000) — the shell-free equivalent of the old `yes | head -c
-  // 700000000` pipeline (D156: no shell, so no pipes). Any implementation
+  // 700000000` pipeline (D160: no shell, so no pipes). Any implementation
   // that keeps the whole stream in one string dies: a JS string is capped at
   // 2^28-1 chars (~268 MB), so the first concat past the limit throws
   // RangeError: Invalid string length and the CLI exits 1 — mutation R3b
@@ -504,7 +504,7 @@ test('coding runCommand: a 700 MB output stays bounded in memory (a whole-stream
 test('coding runCommand: a backgrounded child does not outlive the command', async () => {
   const ws = workspace();
   const marker = join(ws, 'bg.pid');
-  // The model runs sh ITSELF (a legitimate argv[0] — D156 forbids the tool
+  // The model runs sh ITSELF (a legitimate argv[0] — D160 forbids the tool
   // from wrapping the model's string, not from the model invoking sh):
   // sh forks a background sleep, prints its PID, and exits — the group
   // sweep must kill the straggler.

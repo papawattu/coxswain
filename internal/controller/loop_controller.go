@@ -2463,9 +2463,10 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// F13: point Go's build temp dir at the workspace PVC (a FIXED 1Gi —
 	// workspacePVCSpec) rather than the /tmp emptyDir (1Gi default,
 	// evicted when full: "Usage of EmptyDir volume 'tmp' exceeds the
-	// limit '1Gi'" — dogfood6-p5e, 2026-10-19). GOCACHE is already on
-	// /scratch (via HOME=/scratch); GOTMPDIR defaults to /tmp, so a go
-	// build/test on a real repo fills /tmp and the pod is evicted.
+	// limit '1Gi'" — dogfood6-p5e, 2026-10-19). GOTMPDIR defaults to /tmp,
+	// so a go build/test on a real repo fills /tmp and the pod is evicted.
+	// (GOCACHE used to fall into /scratch via HOME; T-26 below points it at
+	// the sized /tmp instead.)
 	// The dir lives INSIDE the operator-owned .coxswain dir (runner.gotmpPath)
 	// so commitWorkspace's :exclude pathspec keeps a leftover go-build* work
 	// dir OUT of the verified commit: Go removes them only on a clean exit,

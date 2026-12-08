@@ -91,7 +91,8 @@ func TestPhaseRunPlanningWritesPlanAndClaim(t *testing.T) {
 	if res.ObservedPhase != PhasePlanning {
 		t.Fatalf("Planning phase: observedPhase = %q, want %q", res.ObservedPhase, PhasePlanning)
 	}
-	// A2: the model's plan answer is written to PLAN.md (<=4KB cap).
+	// A2: the model's plan answer is written to PLAN.md (capped at
+	// planMaxBytes, default 16 KiB, over-cap cut with the marker — T-29).
 	plan, err := os.ReadFile(filepath.Join(ws, resultDirName, planFileName))
 	if err != nil {
 		t.Fatalf("PLAN.md not written: %v", err)

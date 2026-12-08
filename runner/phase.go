@@ -28,8 +28,10 @@
 //
 // Phase work:
 //   - Planning: the model is driven with a planning prompt and its final
-//     answer is written to <workspace>/.coxswain/PLAN.md (<=4KB, A2); the
-//     runner reports observedPhase=Planning.
+//     answer is written to <workspace>/.coxswain/PLAN.md (A2; capped at
+//     spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, with the
+//     visible truncation marker when cut — T-29); the runner reports
+//     observedPhase=Planning.
 //   - Implementing: the model + shell loop does the work (A3); the runner
 //     reports observedPhase=Implementing.
 //   - Verifying is DROPPED from the runner (ADR-0005): verify evidence comes
@@ -1198,14 +1200,12 @@ func readDesiredPhase(workspace string) (string, bool) {
 }
 
 // planningPrompt (A2) returns the PLANNING phase prompt: it seeds the model
-// with the goal and asks for a concise plan summary (not the implementation
-// itself) that the runner writes to PLAN.md. The plan cap is stated so the
-// model's answer fits the cap (a plan over it is cut by writePlan with the
-// visible truncation marker — T-29).
-// planningPrompt (A2) returns the PLANNING phase prompt: it asks the model to
-// produce a concise plan (a summary of the steps, not the implementation),
-// capped to planCap bytes (the Plan.md cap). The plan is written to
-// <workspace>/.coxswain/PLAN.md (writePlan).
+// with the goal and asks for a concise plan (a summary of the steps, not the
+// implementation) that the runner writes to <workspace>/.coxswain/PLAN.md
+// (writePlan). The prompt states the cap (planCap — the Loop's configured
+// spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, T-29) so the
+// model's answer fits it; a plan over the cap is cut by writePlan with the
+// visible truncation marker (T-29).
 //
 // B3 (PLAN-BETA / PLAN.md Phase 4): when the operator has written a
 // plan-feedback file (the rejection reason the user set via cox reject),

@@ -420,6 +420,62 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 	return nil, nil
 }
 
+// agentTerminatedForClaim reports whether the sandbox pod's agent container
+// is TERMINATED in its live status (cs.State.Terminated — the same state
+// readPhaseClaimFromTerminationMessage reads when the container is done). The
+// gate uses the live state only: a restarted-and-RUNNING agent that still
+// carries a stale empty LastTerminationState (the OOMKill -> restart ->
+// recovering sequence seen on cox-builder-1-t-22-1) is NOT a terminated agent
+// — it is mid-run and will write a fresh termination for the current phase —
+// so the requeue stays. A live Terminated agent's malformed claim is STABLE
+// (the container will not write a new one until the pod is recreated), so a
+// claim read that errors here must fail the Loop closed (T-24) instead of
+// requeueing forever. A pod the read cannot see (no reader, pod absent, a
+// transient API error) is NOT evidence of termination: it returns false and
+// the caller keeps the requeue.
+func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	reader := r.apiReader
+	if reader == nil {
+		if r.Client == nil {
+			return false
+		}
+		reader = r
+	}
+	pod := &corev1.Pod{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
+		return false
+	}
+	cs := agentContainerStatus(pod)
+	if cs == nil {
+		return false
+	}
+	return cs.State.Terminated != nil
+}
+
+// failClosedTerminatedClaim applies the T-24 fail-closed decision: the Loop
+// is moved to the Failed phase with the SandboxFailed condition naming the
+// claim error (so `kubectl cox retry` applies), the stale AgentFailed
+// condition is cleared (the failure is an infrastructure failure, not an
+// agent one), and a Warning Event is recorded. It returns true when the
+// status was mutated (the caller folds this into its `changed` flag). It is a
+// helper extracted from advancePhaseFromClaim to keep that function under the
+// gocyclo 30 limit; the no-requeue terminal return stays in the caller.
+func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, claimErr string) bool {
+	msg := truncate(200, claimErr)
+	setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
+		sandboxInfraFailedCondition,
+		"agent container terminated with a malformed claim: "+msg)
+	clearCondition(loop, sandboxFailedCondition)
+	loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
+	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseFailed
+	bumpLoopCompletion("failed", "sandbox_infra")
+	if r.Recorder != nil {
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, sandboxInfraFinalEventReason,
+			"agent container terminated with a malformed claim: %s", msg)
+	}
+	return true
+}
+
 // PhaseGate is the OS8 phase-gate seam: it decides whether the phase machine
 // may advance from current to next. The S4 build ships exactly one
 // implementation (autoApprovePhaseGate, option B — no approval gate); a
@@ -847,9 +903,26 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 	}
 	claim, cerr := r.resolvePhaseClaim(ctx, loop)
 	if cerr != nil {
-		// A malformed claim (the agent terminated without a valid
-		// termination message): log and requeue. ADR-0005 fail-closed — a
-		// malformed claim is NOT a phase completion and never gates.
+		// T-24: a TERMINATED agent whose termination message is absent or
+		// malformed fails closed (ADR-0005) — the requeue below would loop
+		// forever (the container stays Terminated, so the malformed claim is
+		// stable; the bug seen on cox-builder-1-t-22-1: exit 0 with an empty
+		// claim left the Loop in Implementing, requeueing every few seconds,
+		// no condition, no retry path).
+		if r.agentTerminatedForClaim(ctx, loop) {
+			r.failClosedTerminatedClaim(loop, cerr.Error())
+			// T-24: terminal. A Terminated agent's malformed claim is STABLE
+			// (the container will not write a new one until the pod is
+			// recreated), so there is nothing to requeue for — requeueing here
+			// would loop forever (the F6 exhaustion precedent at the return
+			// above returns false for the same terminal reason). The caller
+			// persists the Failed phase + condition; `kubectl cox retry`
+			// applies because the SandboxFailed condition is set.
+			return false, true, ""
+		}
+		// The agent is still running (or the pod read failed transiently):
+		// log and requeue. ADR-0005 fail-closed — a malformed claim is NOT a
+		// phase completion and never gates.
 		logf.FromContext(ctx).Error(cerr, "phase claim read failed; requeueing",
 			"loop", loop.Name)
 		claimReadPending = true

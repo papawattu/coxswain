@@ -225,6 +225,47 @@ var _ = Describe("T-32 (ADR-0015): the verify canary's toolchain-mismatch exit 4
 		// The 43 condition must not borrow the 47 wording.
 		Expect(failed.Message).NotTo(ContainSubstring(VerifyToolchainMismatchReason))
 	})
+
+	It("pins the canary to the operator's control image (the F65 digest), never the tag, never the user image", func() {
+		// ADR-0015(a): the canary must run the operator's PINNED control image
+		// (r.VerifyImage — the --verify-image default = the F65 digest pin
+		// pinnedVerifyImage) so its Go toolchain stays in lockstep with the
+		// runner's. The floating tag (verifyDefaultCheckImage) is exactly what
+		// drifted behind the runner in T-29 r3 and made the canary misread a
+		// healthy Go module as subversion; check-N already follows the pin, so
+		// the canary must too. This is the lockstep the ADR's release process
+		// depends on — re-pinning pinnedVerifyImage is only real if the canary
+		// actually reads it.
+		ns := f60Ns("t32-canaryimg")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "t32canaryimg"
+		// A Loop that ALSO declares a spec.verify.image: the canary must NOT
+		// use it (M10) — it stays on the operator's pinned control image.
+		f60NewLoop(ns, name, func(spec *coxv1alpha1.LoopSpec) {
+			spec.Verify.Image = "evil.example/subverter:latest"
+		})
+		// A LIVE reconciler: the --verify-image flag supplies the pinned digest
+		// (what cmd/main.go defaults it to). The canary must follow it.
+		r := f60Reconciler(nil)
+		const t32PinnedVerify = "docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
+		r.VerifyImage = t32PinnedVerify
+		jobName := f60DriveToVerifying(r, ns, name)
+		job := f60GetJob(ns, jobName)
+		Expect(job).NotTo(BeNil())
+		podSpec := job.Spec.Template.Spec
+		canaryIdx := f60InitIndex(podSpec, verifyCanaryInit)
+		Expect(canaryIdx).NotTo(Equal(-1), "the canary init must be present (Go-capable preset)")
+		canary := &podSpec.InitContainers[canaryIdx]
+		// The canary runs the operator's PINNED control image (the digest), not
+		// the floating tag, and never the user's spec.verify.image (M10).
+		Expect(canary.Image).To(Equal(t32PinnedVerify),
+			"the canary must run the operator's pinned control image (ADR-0015(a) lockstep)")
+		Expect(canary.Image).NotTo(Equal(verifyDefaultCheckImage),
+			"the floating tag drifted behind the runner in T-29 r3 — the canary must be digest-pinned")
+		Expect(canary.Image).NotTo(Equal("evil.example/subverter:latest"),
+			"the canary must NOT use the user-controlled spec.verify.image (M10)")
+	})
 })
 
 var _ = Describe("T-32 (ADR-0015): the canary's exit-47 line format", func() {

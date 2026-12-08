@@ -235,6 +235,26 @@ func (r *LoopReconciler) verifyCheckImage(loop *coxv1alpha1.Loop) string {
 	return verifyDefaultCheckImage
 }
 
+// verifyCanaryImage returns the image the verify canary runs: the operator's
+// PINNED control image (r.VerifyImage — the --verify-image flag, whose default
+// is the F65 digest pin pinnedVerifyImage) when set, else the built-in Go tag
+// (verifyDefaultCheckImage) for bare reconcilers constructed in tests.
+//
+// It NEVER uses spec.verify.image (unlike verifyCheckImage): a control that
+// runs in the user's image could be subverted by that image (M10). It IS
+// digest-pinned in a live deployment (the lockstep digest, ADR-0015(a)) — the
+// floating tag would drift behind the runner's Go toolchain and make the
+// canary's `go test` fail with a toolchain-requirement error that the old
+// verdict loop misread as SUBVERTED (T-29 r3, the F65 pin the canary was
+// never reading). Pinning the canary to the operator's control digest is what
+// makes the ADR-0015(a) lockstep real for the canary, not just check-N.
+func (r *LoopReconciler) verifyCanaryImage() string {
+	if r.VerifyImage != "" {
+		return r.VerifyImage
+	}
+	return verifyDefaultCheckImage
+}
+
 // errVerifyStaleDeleted is the sentinel error ensureVerifyJob returns when
 // the D27 stale-Job guard has just deleted a Job stamped for a different
 // pin. The caller (Reconcile) maps it to a clean requeue (5s RequeueAfter in
@@ -1516,10 +1536,13 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	// the canary report subversion (exit 43 → the terminal SubvertedVerify
 	// verdict).
 	//
-	// Image: the operator's built-in Go image (verifyDefaultCheckImage), NOT
+	// Image: the operator's PINNED control image (verifyCanaryImage — r.Verify
+	// Image, the --verify-image default = the F65 digest pin), NOT
 	// spec.verify.image — a control that runs in the user's image could be
-	// subverted by that image (M10), so the canary is pinned to the operator
-	// default. Resources: the check defaults (verifyCheckResources) — F58's
+	// subverted by that image (M10). Digest-pinning the canary (ADR-0015(a))
+	// is what keeps it in lockstep with the runner's Go toolchain; the floating
+	// tag the canary used to run would drift and misclassify a healthy Go
+	// module as subversion (T-29 r3). Resources: the check defaults (verifyCheckResources) — F58's
 	// trusted table may be tight for a large go test (the design's stated
 	// choice). Its own writable scratch (verifyCanaryTmpVolName, bounded):
 	// post-F53 /verify is read-only, so the canary copies the package to its
@@ -1539,7 +1562,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	if tamper.Preset(loop.Spec.Verify.Preset) != tamper.PresetNone {
 		canaryCt = corev1.Container{
 			Name:            verifyCanaryInit,
-			Image:           verifyDefaultCheckImage,
+			Image:           r.verifyCanaryImage(),
 			Command:         []string{verifySh, "-c", canaryCheckScript()},
 			WorkingDir:      "/verify",
 			SecurityContext: trustedContainerSecurityContext(),

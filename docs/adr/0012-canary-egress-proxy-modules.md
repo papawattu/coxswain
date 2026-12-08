@@ -1,7 +1,8 @@
 # ADR-0012: the verify canary fetches Go modules through the Loop's egress proxy
 
-**Status:** proposed (architect, 2026-12-06, for T-19 — the human-filed bug on Loop
-`cox-builder-1-t-18-1`, operator v0.3.9, `verify.preset: go`).
+**Status:** accepted (architect, 2026-12-06, for T-19 — the human-filed bug on Loop
+`cox-builder-1-t-18-1`, operator v0.3.9, `verify.preset: go`; merged to main as
+3279013, PR #598, 2026-12-07).
 
 ## Context
 
@@ -147,6 +148,9 @@ designed.
    outgrows 1Gi fails visibly on the checks today; it will not newly wedge on
    the canary. If the kind proof ever shows ENOSPC on the canary scratch, bump
    the canary's `SizeLimit` (one constant), not the whole preset.
+   (Post-T-20 note, ADR-0013: the fixed `verifyCheckTmpSizeLimit` constant no
+   longer exists — the canary and checks' scratch are sized by the Loop's
+   `spec.verify.tmpSizeLimit`, default 1Gi, per-Loop configurable.)
 5. **The egress proxy's audit log gains the canary's fetches.** The Q4 audit
    records the canary's `proxy.golang.org`/`sum.golang.org` CONNECTs (allowed
    or blocked) like the checks' — the kind proof reads them as the real-output

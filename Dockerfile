@@ -47,6 +47,15 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o co
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM gcr.io/distroless/static:nonroot
+# Provenance: the commit this image was built from and the build time, so a
+# deployed image's origin is shown by `docker image inspect` instead of
+# guessed from its tag (the open finding of note/sandbox-exit-137 §9). The
+# builds pass --build-arg GIT_SHA / IMAGE_CREATED (Makefile, test/e2e); CI
+# labels the released images' revision itself (release.yml).
+ARG GIT_SHA=unknown
+ARG IMAGE_CREATED=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
+LABEL org.opencontainers.image.created=$IMAGE_CREATED
 WORKDIR /
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/coxswain-memory-write /usr/local/bin/coxswain-memory-write

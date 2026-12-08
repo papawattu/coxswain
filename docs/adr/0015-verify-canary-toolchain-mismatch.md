@@ -1,6 +1,6 @@
 # ADR 0015: verify canary toolchain mismatch is a deterministic outcome, not subversion
 
-**Status:** accepted (2026-12-07, T-32)
+**Status:** accepted (2026-12-07, T-32; merged to main as 3fd83e9, PR #607, 2026-12-08)
 
 **Context**
 

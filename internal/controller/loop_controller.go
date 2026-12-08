@@ -855,6 +855,13 @@ func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loo
 	if r.harnessUnknown(ctx, loop) {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, true
 	}
+	// ADR-0013 (T-20): a verify scratch sizeLimit above the check
+	// container's ephemeral-storage limit is meaningless (the pod limit fires
+	// first) — hold the Loop (VerifyScratchValid=False + Event naming both
+	// values and the fix); no sandbox, no verify Job until corrected.
+	if r.verifyScratchLimitHeld(ctx, loop) {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, true
+	}
 	// D76/D102: the Secret opt-in gate. Every Secret the Loop names must
 	// exist and carry coxswain.io/usable: "true" BEFORE any object that
 	// mounts or uses a Secret is created (the <loop>-clone Job's git-credential
@@ -2197,6 +2204,74 @@ func (r *LoopReconciler) harnessUnknown(ctx context.Context, loop *coxv1alpha1.L
 		r.Recorder.Eventf(loop, corev1.EventTypeWarning, HarnessUnknownEventReason, "%s", msg)
 	}
 	return true
+}
+
+// verifyScratchLimitEventReason is the Warning Event reason for a Loop held
+// by the ADR-0013 verify-scratch bound (spec.verify.tmpSizeLimit above the
+// check containers' ephemeral-storage limit).
+const verifyScratchLimitEventReason = "VerifyScratchLimit"
+
+// verifyScratchLimitHeld (ADR-0013, T-20) holds a Loop whose
+// spec.verify.tmpSizeLimit exceeds the check container's ephemeral-storage
+// LIMIT. The default ephemeral pair follows tmpSizeLimit (request = limit =
+// S), so the only case that can exceed is a user-set
+// spec.verify.resources.limits.ephemeral-storage lower than the scratch: a
+// sizeLimit above the pod's ephemeral ceiling is meaningless — the pod limit
+// fires first, and the kubelet evicts the pod (classified as a verify infra
+// failure) long before the emptyDir bound. The hold follows the C6a/D34/D147
+// pattern: VerifyScratchValid=False + one Warning Event on the transition
+// naming both values and the fix, then a requeue; no sandbox, no verify Job
+// until the spec is corrected. Both sides compare as byte counts (the LHS is
+// the restricted ^[0-9]+(Mi|Gi|T)?$ pattern — admission already rejected the
+// malformed — the RHS a full resource.Quantity). A clean pass resets the
+// condition to True (the R15 round 3 rule: a fixed spec must not keep an
+// old False forever).
+func (r *LoopReconciler) verifyScratchLimitHeld(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	scratch := loop.Spec.Verify.TmpSizeLimit
+	if scratch == "" {
+		// No user-set scratch: the default pair follows S, so no exceedance
+		// is possible — but a previously-held Loop (the field is immutable, so
+		// the fix is a raise of the limit, not a change of this field) must
+		// clear its stale False.
+		return false
+	}
+	res := loop.Spec.Verify.Resources
+	if res == nil || len(res.Limits) == 0 {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	limit, ok := res.Limits[corev1.ResourceEphemeralStorage]
+	if !ok {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	if newLimit(scratch).Cmp(limit) <= 0 {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	was := conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason)
+	msg := fmt.Sprintf("spec.verify.tmpSizeLimit %s exceeds the check containers' ephemeral-storage limit %s (spec.verify.resources.limits.ephemeral-storage): the pod limit fires before the scratch sizeLimit, so the scratch can never use the space the field asks for — the Loop is held with no sandbox and no verify Job; lower the scratch to at most %s, or raise limits.ephemeral-storage", scratch, limit.String(), limit.String())
+	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionFalse, verifyScratchLimitEventReason, msg)
+	if err := r.Status().Update(ctx, loop); err != nil {
+		return true // still held; the requeue retries the write
+	}
+	if !was && r.Recorder != nil {
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, verifyScratchLimitEventReason, "%s", msg)
+	}
+	return true
+}
+
+// clearVerifyScratchValid (ADR-0013, T-20) resets a previously-held
+// VerifyScratchValid=False to True on a clean pass (no tmpSizeLimit, no
+// resources, no ephemeral limit, or the scratch within the limit) — the R15
+// round 3 rule the PolicyValid clean pass sets (a fixed spec must not keep an
+// old False forever). setCondition no-ops when nothing changed, so the
+// per-reconcile call is cheap.
+func (r *LoopReconciler) clearVerifyScratchValid(loop *coxv1alpha1.Loop) {
+	if !conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason) {
+		return
+	}
+	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionTrue, "ScratchWithinLimit", "spec.verify.tmpSizeLimit fits inside the check containers' ephemeral-storage limit")
 }
 
 // RunnerUnavailableEventReason is the Warning Event reason for a sandbox that

@@ -249,7 +249,7 @@ var _ = Describe("F60: the verify canary (D17.1 negative control)", func() {
 			}
 		}
 		Expect(canaryTmp).NotTo(BeNil(), "the canary must mount its own writable /tmp scratch")
-		Expect(f60VolumeSizeLimit(podSpec, verifyCanaryTmpVolName)).To(Equal(verifyCheckTmpSizeLimit),
+		Expect(f60VolumeSizeLimit(podSpec, verifyCanaryTmpVolName)).To(Equal(verifyTmpSizeLimitDefault),
 			"the canary's scratch must be bounded (like the per-check scratch)")
 	})
 

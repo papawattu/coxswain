@@ -348,15 +348,46 @@ type VerifyConfig struct {
 	// unschedulable Job. The schema accepts it because the field is a whole
 	// ResourceRequirements; the operator copies only the two maps.
 	//
-	// The per-check /tmp emptyDir's SizeLimit (a constant, 1Gi) is NOT part of
-	// this field: the emptyDir bound is what actually caps the disk a check can
-	// write, so a check that needs more scratch is a follow-up (a spec field
-	// for the SizeLimit), not a resources entry here. A check the kubelet
-	// OOM-kills is never blamed on the agent: it is a verify INFRA failure (an
-	// infra retry, then Failed:VerifyInfraFailed), and the fix is to raise
-	// limits.memory, not the check command.
+	// The scratch emptyDir bound is spec.verify.tmpSizeLimit, NOT part of this
+	// field (ADR-0013): the emptyDir SizeLimit is what actually caps the disk
+	// a check can write (an ephemeral-storage limit only makes the kubelet
+	// evict sooner), so raising the scratch is a tmpSizeLimit, not a resources
+	// entry here. This field still wins per resource name for the containers'
+	// cpu/memory/ephemeral-storage pair (the ephemeral pair defaults to
+	// tmpSizeLimit, so a lowered limit below the scratch is held —
+	// VerifyScratchValid=False). A check the kubelet OOM-kills or evicts is
+	// never blamed on the agent: it is a verify INFRA failure (an infra
+	// retry, then Failed:VerifyInfraFailed), and the fix is to raise
+	// limits.memory or tmpSizeLimit, not the check command.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// tmpSizeLimit is the SizeLimit of the verify Job's scratch emptyDir
+	// volumes (ADR-0013): the per-check /tmp (check-tmp-<i>), the canary's
+	// check-tmp-canary, the tamper init's tamper-tmp and the scan init's
+	// bounded "scan" volume — every emptyDir that carried the platform
+	// default. When set, the operator sizes all of them at this value and
+	// raises the check containers' DEFAULT ephemeral-storage request/limit
+	// pair to it as well (the pair tracks the scratch: the request makes the
+	// scheduler account for the scratch the check can actually use, and the
+	// limit makes the kubelet evict THIS pod — not the node's neighbours —
+	// when it is full). When unset, the platform default (1Gi) applies,
+	// unchanged from the pre-ADR-0013 constant behaviour.
+	//
+	// Bounded by the check container's ephemeral-storage limit: when
+	// spec.verify.resources.limits.ephemeral-storage is set LOWER than this
+	// value, the Loop is held in validateStep (VerifyScratchValid=False + a
+	// Warning Event naming both values and the fix) — a sizeLimit above the
+	// container's limit is meaningless, the pod limit fires first. (The
+	// default pair follows this value, so an unset resources cannot exceed it.)
+	// Immutable: the verify Job's pod template is immutable and the operator
+	// never mutates a running Job, so a new value applies to the next verify
+	// Job (a new pin) at the earliest — a human recreates the Loop (or a fork)
+	// with the larger size, like the agent-side tmpSizeLimit.
+	// +optional
+	// +kubebuilder:validation:Pattern="^[0-9]+(Mi|Gi|T)?$"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="tmpSizeLimit is immutable (the verify Job's emptyDir sizeLimit cannot change)"
+	TmpSizeLimit string `json:"tmpSizeLimit,omitempty"`
 
 	// judge opts the Loop into the advisory Judge (ADR-0011): after the
 	// acceptance checks pass, a Judge Job is asked whether the change meets
@@ -855,8 +886,10 @@ type AgentConfig struct {
 	// files easily exceed it; the platform default is now 1Gi). When set, the
 	// operator uses this value instead of the platform default (1Gi). The
 	// value must be a Kubernetes resource quantity (e.g. "500Mi", "2Gi").
-	// Bounded by the agent container's ephemeral-storage limit (default 1Gi)
-	// — a tmp sizeLimit larger than that is rejected at admission.
+	// No separate admission bound: the agent container's ephemeral-storage
+	// limit is DERIVED from this value (350Mi + tmpSizeLimit + 256Mi, the
+	// sandbox scratch + /tmp + writable-layer headroom), so raising this value
+	// raises the pod's limit with it — the scratch and the cap move together.
 	// Immutable: the emptyDir sizeLimit is part of the sandbox pod spec, which
 	// is immutable after creation (same reason as endpointSecretRef).
 	// +optional
@@ -1913,6 +1946,14 @@ const (
 	// the Judge had not run (D124; R26 I90 surfaces the failure via a
 	// Warning Event as well).
 	ReasonJudgeUnavailable = "JudgeUnavailable"
+	// VerifyScratchValidCondition (ADR-0013, T-20) reports whether
+	// spec.verify.tmpSizeLimit fits inside the check container's
+	// ephemeral-storage limit. A scratch sizeLimit above the pod's ephemeral
+	// ceiling is meaningless (the pod limit fires first), so validateStep
+	// holds the Loop with this condition (False, VerifyScratchLimit) plus a
+	// Warning Event naming both values and the fix: no sandbox, no verify Job
+	// until the spec is corrected.
+	VerifyScratchValidCondition = "VerifyScratchValid"
 	// VerifySuspiciousCondition (D135, ADR-0005 D17.2): the diff scan's
 	// advisory flag.
 	VerifySuspiciousCondition     = "VerifySuspicious"

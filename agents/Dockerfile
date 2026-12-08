@@ -75,7 +75,10 @@ USER 65532:65532
 
 # standard-agent (docs/PLAN-STANDARD-AGENT-RUNTIME.md, D152 (a)): coxswain's
 # Standard Agent runtime and ONE agent package, baked in (the image digest pins
-# the package; a different package is a different image). The runtime and the
+# the package; a different package is a different image). SA2b (I289): the
+# baked package is the minimal coding agent (readFile, writeFile, editFile,
+# runCommand) so a standard-agent Loop can succeed on a coding task; the
+# hello fixture remains for the runtime's unit tests. The runtime and the
 # package are each one esbuild ESM file; the only node_modules are
 # isolated-vm's (a native addon, so it cannot be bundled; its prebuilds cover
 # linux x64 and arm64, so no toolchain runs at build or run time). Everything
@@ -86,9 +89,9 @@ WORKDIR /src
 COPY agents/standard-agent/runtime/package.json agents/standard-agent/runtime/package-lock.json ./
 RUN npm ci --no-audit --no-fund --ignore-scripts
 COPY agents/standard-agent/runtime/src ./src
-COPY agents/standard-agent/runtime/test/fixtures/hello ./test/fixtures/hello
+COPY agents/standard-agent/runtime/test/fixtures/coding ./test/fixtures/coding
 COPY agents/standard-agent/runtime/tsconfig.json ./
-RUN npm run build && node src/pack.ts test/fixtures/hello dist/agent.mjs \
+RUN npm run build && node src/pack.ts test/fixtures/coding dist/agent.mjs \
  && npm prune --omit=dev --no-audit --no-fund --ignore-scripts
 
 FROM agent-base AS standard-agent

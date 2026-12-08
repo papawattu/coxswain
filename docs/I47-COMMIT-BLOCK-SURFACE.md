@@ -1,6 +1,9 @@
 # I47 commit-blocked Loop: surfacing the deadlock (design note)
 
-Status: **PROPOSAL — no code.** For review/decision.
+Status: **Decided.** A and C adopted as implemented in #571 (merged
+`9bd10d8`); A2 adopted by `docs/specs/i47-commit-block-agent-remedy.md`
+(I290) and implemented by T-39 (runner prompt injection); B's rejection
+stands.
 Source: SA2b kind run 4 follow-up (PR #566).
 
 ## What happened (run 4, 2026-12-04, kind-ref)
@@ -81,6 +84,14 @@ change; I47's fail-closed semantics and the agent-remedies-it design are
 unchanged.
 
 **A2 — feed the blocker to the agent (follow-up, needs its own spec).**
+**Status: adopted — implemented by T-39.** Spec:
+`docs/specs/i47-commit-block-agent-remedy.md` (the R65 I290 tick lands in a
+later review-doc PR, per I57). The runner appends the previous blocked
+Implementing commit claim's `VerificationNotes` (the I47 refusal) **verbatim**
+under a fixed header (`PREVIOUS ATTEMPT: THE WORKSPACE COMMIT WAS REFUSED`)
+to the implementing prompt, stating the two remedies; a success claim clears
+the section; the C bound (#571) counts an un-remedied A2 re-run the same way
+(`runner/phase.go` `commitBlockSection`).
 Include the previous run's `blockedReason` in the phase prompt (the way the
 operator appends SHARED MEMORY) so the agent can act on it (`rm round.test`
 or a `.gitignore` entry). This changes what the model sees; spec + review it
@@ -105,10 +116,17 @@ kubelet restart cap — a bound the operator never sees. Details (exact match
 vs. prefix on the reason, interaction with the no-model re-commit path) at
 implementation review.
 
-## Recommendation
+## Recommendation (decided)
 
-A now (operator-only, no runner change); A2 and C as separately reviewed
-follow-ups. B rejected. No code until this note is reviewed.
+A and C adopted, implemented in #571 (merged `9bd10d8`): the `PhaseBlocked`
+condition + transition-gated Warning Event (A) and the
+`phaseBlockMaxAttempts` bound on distinct blocked terminations → terminal
+`Failed` with the distinct `PhaseBlockFailed` reason (C). C was promoted from
+"follow-up" into the fix because an unbounded-but-visible hold is still a
+hang (R26 I90 / F6 doctrine). A2 adopted via
+`docs/specs/i47-commit-block-agent-remedy.md` and implemented by T-39 (the
+runner's implementing prompt now carries the previous blocked commit
+claim's refusal; see the A2 status above). B rejected; the rejection stands.
 
 ## Precedents cited
 

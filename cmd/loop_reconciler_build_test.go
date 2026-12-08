@@ -28,7 +28,9 @@ func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
 	registerSecretOptInFlag(fs)
 	var cniFenceWaitBudget time.Duration
 	fs.DurationVar(&cniFenceWaitBudget, "cni-fence-wait-budget", cni.DefaultFenceWaitBudget, "")
-	var cniProbeImage, memoryStorageClass, memoryWriterImage, clusterDomain, workspaceGitImage, runnerImage, verifyImage, toolProxyImage, egressProxyImage, proxyImage, operatorNamespace, loopNodeSelector, loopTolerations string
+	var cniProbeImage, memoryStorageClass, memoryWriterImage, clusterDomain, workspaceGitImage string
+	var runnerImage, verifyImage, toolProxyImage, egressProxyImage, proxyImage string
+	var operatorNamespace, loopNodeSelector, loopTolerations string
 	fs.StringVar(&cniProbeImage, "cni-probe-image", pinnedCNIProbeImage, "")
 	fs.StringVar(&memoryStorageClass, "memory-storage-class", "", "")
 	fs.StringVar(&memoryWriterImage, "memory-writer-image", "", "")
@@ -57,19 +59,22 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 		t.Fatalf("buildLoopReconcilerOptions: %v", err)
 	}
 	if !opts.SecretOptInRequired {
-		t.Errorf("SecretOptInRequired = false with the default flags; the D76/D102 gate must be fail-closed (true) by default")
+		t.Errorf("SecretOptInRequired = false with the default flags; the D76/D102 gate must be fail-closed (true)")
 	}
 	if opts.AllowUnenforced || opts.AllowUnenforcedNetwork {
-		t.Errorf("AllowUnenforced/AllowUnenforcedNetwork = %v/%v with the default flags; want false/false", opts.AllowUnenforced, opts.AllowUnenforcedNetwork)
+		t.Errorf("AllowUnenforced/AllowUnenforcedNetwork = %v/%v with the default flags; want false",
+			opts.AllowUnenforced, opts.AllowUnenforcedNetwork)
 	}
 	if opts.FenceWaitImage != pinnedCNIProbeImage {
 		t.Errorf("FenceWaitImage = %q; want the --cni-probe-image default %q", opts.FenceWaitImage, pinnedCNIProbeImage)
 	}
 	if opts.FenceWaitBudget != cni.DefaultFenceWaitBudget {
-		t.Errorf("FenceWaitBudget = %s; want the --cni-fence-wait-budget default %s", opts.FenceWaitBudget, cni.DefaultFenceWaitBudget)
+		t.Errorf("FenceWaitBudget = %s; want the --cni-fence-wait-budget default %s",
+			opts.FenceWaitBudget, cni.DefaultFenceWaitBudget)
 	}
 	if opts.WorkspaceGitImage != pinnedWorkspaceGitImage {
-		t.Errorf("WorkspaceGitImage = %q; want the --workspace-git-image default %q", opts.WorkspaceGitImage, pinnedWorkspaceGitImage)
+		t.Errorf("WorkspaceGitImage = %q; want the --workspace-git-image default %q",
+			opts.WorkspaceGitImage, pinnedWorkspaceGitImage)
 	}
 	if opts.VerifyImage != pinnedVerifyImage {
 		t.Errorf("VerifyImage = %q; want the --verify-image default %q", opts.VerifyImage, pinnedVerifyImage)
@@ -89,13 +94,15 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 		}
 	}
 	if len(opts.AgentHarnesses) != 0 || len(opts.AgentHarnessLimits) != 0 {
-		t.Errorf("AgentHarnesses/AgentHarnessLimits non-empty with the default flags: %v / %v", opts.AgentHarnesses, opts.AgentHarnessLimits)
+		t.Errorf("AgentHarnesses/AgentHarnessLimits non-empty with the default flags: %v / %v",
+			opts.AgentHarnesses, opts.AgentHarnessLimits)
 	}
 	if len(opts.RunnerLimits) != 0 {
 		t.Errorf("RunnerLimits = %v with the default flags; want empty", opts.RunnerLimits)
 	}
 	if len(opts.LoopNodeSelector) != 0 || len(opts.LoopTolerations) != 0 {
-		t.Errorf("LoopNodeSelector/LoopTolerations non-empty with the default flags: %v / %v", opts.LoopNodeSelector, opts.LoopTolerations)
+		t.Errorf("LoopNodeSelector/LoopTolerations non-empty with the default flags: %v / %v",
+			opts.LoopNodeSelector, opts.LoopTolerations)
 	}
 }
 

@@ -1,7 +1,8 @@
 # ADR-0012: the verify canary fetches Go modules through the Loop's egress proxy
 
-**Status:** proposed (architect, 2026-12-06, for T-19 — the human-filed bug on Loop
-`cox-builder-1-t-18-1`, operator v0.3.9, `verify.preset: go`).
+**Status:** accepted (architect, 2026-12-06, for T-19 — the human-filed bug on Loop
+`cox-builder-1-t-18-1`, operator v0.3.9, `verify.preset: go`; merged to main as
+3279013, PR #598, 2026-12-07).
 
 ## Context
 

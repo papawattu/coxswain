@@ -787,7 +787,7 @@ var _ = Describe("S5a: verify Job (B3 Verifying evidence)", func() {
 		// condition so `kubectl cox retry` applies.
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
 			"a terminated agent's malformed headCommit must fail the Loop closed (ADR-0005)")
-		cond := sandboxFailedCondition(loop)
+		cond := sandboxFailedCond(loop)
 		Expect(cond).ToNot(BeNil(), "the malformed headCommit on a terminated agent must surface the SandboxFailed condition")
 		Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))

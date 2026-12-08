@@ -166,10 +166,10 @@ func (c *conflictOnceClient) SubResource(name string) client.SubResourceClient {
 // path spec recycles the stand-in pod between advances exactly as the
 // operator does in a live cluster.
 
-// sandboxFailedCondition returns the Loop's Failed condition (the F6/T-24
+// sandboxFailedCond returns the Loop's Failed condition (the F6/T-24
 // convention: Type is string(cov.LoopPhaseFailed), Reason is
 // sandboxInfraFailedCondition) — nil when absent.
-func sandboxFailedCondition(loop *coxv1alpha1.Loop) *metav1.Condition {
+func sandboxFailedCond(loop *coxv1alpha1.Loop) *metav1.Condition {
 	return findConditionFn(loop.Status.Conditions, string(coxv1alpha1.LoopPhaseFailed))
 }
 
@@ -339,6 +339,17 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		r := s4Reconciler(recorder)
 		_, nn := primeReconcile(r, ns, "bigloop")
 
+		// T-24 P1-2: the RequeueAfter==0 assertion below is about the
+		// fail-closed DECISION, so the fixture must be the real cluster as it
+		// looks when fail-closed fires: the clone has finished (envtest has no
+		// Job controller, so the real clone never runs — seed the baseCommit
+		// through the documented seam, or the clone read-back requeues on its
+		// own) and the memory PVC is Bound (the I144 idiom: an unbound PVC
+		// arms its own 5-minute re-announce window, which would be the only
+		// reason this pass requeues).
+		seedLoopBaseCommit(ctx, k8sClient, "bigloop", ns)
+		bindMemoryPVC(ns, testRepoURL)
+
 		ensureSandboxObject(ns, "bigloop")
 		createStandinPod(ns, "bigloop")
 		// A claim over the reader's cap (s4ClaimMaxBytes): the strict JSON
@@ -356,7 +367,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 		By("failing the Loop with the SandboxFailed condition (the rejected claim is never acted on)")
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed), "an oversized claim on a terminated agent must fail the Loop closed (ADR-0005)")
-		cond := sandboxFailedCondition(loop)
+		cond := sandboxFailedCond(loop)
 		Expect(cond).ToNot(BeNil(), "a terminated agent's oversized claim must surface the SandboxFailed condition")
 		Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -373,6 +384,13 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		recorder := record.NewFakeRecorder(64)
 		r := s4Reconciler(recorder)
 		_, nn := primeReconcile(r, ns, "mloop")
+
+		// T-24 P1-2: same fixture as the oversized-claim spec — seed the
+		// baseCommit and bind the memory PVC so the RequeueAfter==0 assertion
+		// is about the fail-closed decision, not the clone read-back's or the
+		// memory re-announce window's own requeue.
+		seedLoopBaseCommit(ctx, k8sClient, "mloop", ns)
+		bindMemoryPVC(ns, testRepoURL)
 
 		malformed := map[string]string{
 			"not-json-at-all":                 "a plain-text message (the runner crashed without writing the claim)",
@@ -395,7 +413,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
 				fmt.Sprintf("a malformed claim (%s) must fail the Loop closed (ADR-0005)", label))
-			cond := sandboxFailedCondition(loop)
+			cond := sandboxFailedCond(loop)
 			Expect(cond).ToNot(BeNil(),
 				fmt.Sprintf("a malformed claim (%s) must surface the SandboxFailed condition", label))
 			Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
@@ -431,6 +449,13 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		r := s4Reconciler(recorder)
 		_, nn := primeReconcile(r, ns, "badplp")
 
+		// T-24 P1-2: same fixture as the oversized-claim spec — seed the
+		// baseCommit and bind the memory PVC so the RequeueAfter==0 assertion
+		// is about the fail-closed decision, not the clone read-back's or the
+		// memory re-announce window's own requeue.
+		seedLoopBaseCommit(ctx, k8sClient, "badplp", ns)
+		bindMemoryPVC(ns, testRepoURL)
+
 		invalid := map[string]string{
 			`{"observedPhase":"Reviewing","status":"success"}`: "an out-of-set phase (a typo / future phase)",
 			`{"observedPhase":"planning","status":"success"}`:  "a lower-cased phase (case-sensitive mismatch)",
@@ -451,7 +476,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must fail the Loop closed (ADR-0005)", label))
-			cond := sandboxFailedCondition(loop)
+			cond := sandboxFailedCond(loop)
 			Expect(cond).ToNot(BeNil(),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must surface the SandboxFailed condition", label))
 			Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))

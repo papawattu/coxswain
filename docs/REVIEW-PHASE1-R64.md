@@ -30,7 +30,7 @@
     - KubeArmor shows no denied exec the Loop needed.
   - This needs kind-ref's Block enforcement working again (§2.2 of #563's note), so it waits on the agent restart the owner approved on 12-03.
 
-- [ ] **I289: no Standard Agent package can do a coding task, so a standard-agent Loop cannot succeed**
+- [x] **I289: no Standard Agent package can do a coding task, so a standard-agent Loop cannot succeed** (a75a269)
 
   **Where:** `docs/PLAN-STANDARD-AGENT-RUNTIME.md:211`; the hello package `agents/standard-agent/runtime/test/fixtures/hello/`.
 

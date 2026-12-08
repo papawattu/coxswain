@@ -3527,6 +3527,21 @@ const SubvertedVerifyReason = "SubvertedVerify"
 // created (a re-run would import the same pin).
 const TestsRemovedReason = "TestsRemoved"
 
+// VerifyToolchainMismatchReason (T-32, ADR-0015) is the terminal Failed
+// reason recorded when the verify canary exited 47: a tested package's
+// go.mod (or its `toolchain` directive) requires a Go NEWER than the verify
+// image's own toolchain, decided by the canary's file-read check (the F60
+// doctrine — never a grep of go test's output). DETERMINISTIC (the F65
+// digest-pinned verify image is immutable and the go.mod is the agent's
+// committed pin, so both inputs are fixed across retries — a retry is
+// provably futile) and NON-SUBVERSION (a module that cannot load is not a
+// module that hid its tests — the I49-class misread the ADR rules out;
+// pre-T-32 this exact signature ended in SubvertedVerify, the T-29 kind run
+// r3 false positive). The condition/Event message names BOTH versions and
+// the fix (R26 I90: name the cause and the remedy). Terminal, like
+// SubvertedVerify: the Loop is Failed and no new verify Job is created.
+const VerifyToolchainMismatchReason = "VerifyToolchainMismatch"
+
 // CanarySkippedCondition is the condition Type recorded when the verify
 // canary is SKIPPED because the Loop declared a non-Go repo
 // (spec.verify.preset == "none"). The canary (D17.1) is a Go negative

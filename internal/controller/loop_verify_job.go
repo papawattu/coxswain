@@ -235,6 +235,26 @@ func (r *LoopReconciler) verifyCheckImage(loop *coxv1alpha1.Loop) string {
 	return verifyDefaultCheckImage
 }
 
+// verifyCanaryImage returns the image the verify canary runs: the operator's
+// PINNED control image (r.VerifyImage — the --verify-image flag, whose default
+// is the F65 digest pin pinnedVerifyImage) when set, else the built-in Go tag
+// (verifyDefaultCheckImage) for bare reconcilers constructed in tests.
+//
+// It NEVER uses spec.verify.image (unlike verifyCheckImage): a control that
+// runs in the user's image could be subverted by that image (M10). It IS
+// digest-pinned in a live deployment (the lockstep digest, ADR-0015(a)) — the
+// floating tag would drift behind the runner's Go toolchain and make the
+// canary's `go test` fail with a toolchain-requirement error that the old
+// verdict loop misread as SUBVERTED (T-29 r3, the F65 pin the canary was
+// never reading). Pinning the canary to the operator's control digest is what
+// makes the ADR-0015(a) lockstep real for the canary, not just check-N.
+func (r *LoopReconciler) verifyCanaryImage() string {
+	if r.VerifyImage != "" {
+		return r.VerifyImage
+	}
+	return verifyDefaultCheckImage
+}
+
 // errVerifyStaleDeleted is the sentinel error ensureVerifyJob returns when
 // the D27 stale-Job guard has just deleted a Job stamped for a different
 // pin. The caller (Reconcile) maps it to a clean requeue (5s RequeueAfter in
@@ -746,6 +766,17 @@ exit 0
 //	     that kept this case is what stops a vacuously-passing `go test`
 //	     after test removal; reading the base commit is the distinction
 //	     (clone-base fetched it, so it is reachable in /verify/.git).
+//	47 → at least one tested package's go.mod (or its `toolchain`
+//	     directive) requires a Go NEWER than the canary's own toolchain
+//	     (go env GOVERSION), decided by a file read of go.mod BEFORE go
+//	     test runs (the F60 doctrine: never a grep of go test's output)
+//	     (T-32, ADR-0015). Deterministic — the F65 digest-pinned verify
+//	     image is immutable and the go.mod is the agent's committed pin —
+//	     and never a subversion verdict: a module that cannot load is not
+//	     a module that hid its tests. The operator ends the Loop with
+//	     Failed:VerifyToolchainMismatch (terminal, no-retry), naming both
+//	     versions and the fix. Exit precedence 43 > 47 > 45 keeps a real
+//	     subversion winning.
 //	0  (with the skip marker) → no *_test.go at HEAD and none at the base
 //	     either: the repo has nothing to canary. The canary first writes
 //	     "canary-skipped: no-tests-in-repo" to its terminationMessage file
@@ -801,6 +832,25 @@ command -v go >/dev/null 2>&1 || { echo "canary: no go toolchain; canary unavail
 if [ -z "${HTTPS_PROXY:-}" ]; then
   export GOPROXY=off
 fi
+
+# T-32 (ADR-0015): the verify toolchain's OWN version, with the leading
+# 'go' stripped ("go1.26.10" -> "1.26.10"). Used by the per-package
+# toolchain mismatch check below: a file read (go.mod's directives vs this
+# version), never a grep of go test's output (the F60 doctrine). A module
+# that requires a newer Go than this cannot load here (GOTOOLCHAIN=local in
+# the verify image, no toolchain download) — that is a deterministic
+# mismatch (exit 47), never a subversion verdict (exit 43; pre-T-32 the
+# same load failure was read as 43, the T-29 kind run r3 false positive).
+# GOTOOLCHAIN=local makes this read the LOCAL toolchain's version and never
+# attempt a toolchain switch: inside a module whose go directive is newer
+# than the local toolchain, a plain 'go env GOVERSION' call
+# (GOTOOLCHAIN=auto) would TRY to switch (download the newer toolchain) and,
+# with no egress,
+# print nothing — leaving LOCALGO empty and the mismatch line
+# un-versioned. GOTOOLCHAIN=local is a no-op in the verify image (its ENV
+# already sets it) and is what makes the read deterministic everywhere.
+LOCALGO=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)
+LOCALGO="${LOCALGO#go}"
 
 # Every directory that has a *_test.go (NUL-safe: a -print0 | sort -z chain
 # with a while-read loop — shell word-splitting would mangle a path with
@@ -906,6 +956,8 @@ done
 
 SUBVERTED=0
 BUILDFAIL=0
+TOOLCHAIN=0
+MAXREQ=""
 TESTED=0
 SKIPPED=0
 while IFS= read -r d; do
@@ -929,6 +981,40 @@ while IFS= read -r d; do
   if [ -z "$mroot" ]; then
     echo "canary: $d has no go.mod above it; skipping"
     SKIPPED=$((SKIPPED+1))
+    continue
+  fi
+
+  # T-32 (ADR-0015): the toolchain mismatch guard (the F60 file-read
+  # doctrine, applied to the go toolchain itself). Read the module's
+  # required Go version from go.mod — the MAX of its go directive and its
+  # toolchain directive (a toolchain goX line switches to at least goX
+  # under any GOTOOLCHAIN, so it is the stricter bound). If
+  # required > LOCALGO, the go test below would fail identically — a load
+  # error before any -json event ("go: go.mod requires go >= REQ (running
+  # go LOCALGO; GOTOOLCHAIN=local)"): no build-fail event, no token — and
+  # the verdict loop would read the honest failure as SUBVERTED (43), the
+  # T-29 kind run r3 false positive. Skip this package's go test and flag
+  # the mismatch: the deterministic 47 (SUBVERTED > TOOLCHAIN > BUILDFAIL
+  # precedence, below) is the non-subversion outcome. The log names BOTH
+  # versions (the operator surfaces them in its VerifyToolchainMismatch
+  # condition — R26 I90: name the cause).
+  gomod="$mroot/go.mod"
+  goline=$(grep -E '^go[[:space:]]' "$gomod" 2>/dev/null | head -n1 | awk '{print $2}')
+  tcline=$(grep -E '^toolchain[[:space:]]' "$gomod" 2>/dev/null | head -n1 | awk '{print $2}')
+  REQGO=""
+  for v in "$goline" "$tcline"; do
+    v="${v#go}"
+    [ -n "$v" ] || continue
+    if [ -z "$REQGO" ] || [ "$(printf '%s\n%s\n' "$REQGO" "$v" | sort -V | tail -n1)" = "$v" ]; then
+      REQGO="$v"
+    fi
+  done
+  if [ -n "$REQGO" ] && [ "$REQGO" != "$LOCALGO" ] && [ "$(printf '%s\n%s\n' "$LOCALGO" "$REQGO" | sort -V | tail -n1)" = "$REQGO" ]; then
+    echo "canary: $d requires go >= $REQGO, verify toolchain is $LOCALGO — toolchain mismatch, not a subversion verdict"
+    TOOLCHAIN=1
+    if [ -z "$MAXREQ" ] || [ "$(printf '%s\n%s\n' "$MAXREQ" "$REQGO" | sort -V | tail -n1)" = "$REQGO" ]; then
+      MAXREQ="$REQGO"
+    fi
     continue
   fi
   if [ "$mroot" = "$d" ]; then
@@ -958,6 +1044,21 @@ done < "$DIRLIST"
 if [ "$SUBVERTED" -eq 1 ]; then
   echo "canary: SUBVERTED — a tested package ignored or hid the forced-failure canary test ($TOKEN)"
   exit 43
+fi
+if [ "$TOOLCHAIN" -eq 1 ]; then
+  # T-32 (ADR-0015): the deterministic, non-subversion mismatch verdict.
+  # Precedence SUBVERTED (43) > TOOLCHAIN (47) > BUILDFAIL (45): a real
+  # subversion still wins over a mismatched package (a subverted binary
+  # either exits 0 or fails without the token — both 43, decided above
+  # before this branch). The verdict line also lands in the termination
+  # message file (when the operator set TERMINATION_MESSAGE_PATH, like the
+  # F94 skip marker) — the operator's only read path for BOTH versions
+  # (the canary's stdout is the pod log; the termination message is the
+  # status the operator reads, D79(b) pattern).
+  TCMSG="canary: TOOLCHAIN — a tested package requires go >= $MAXREQ, verify toolchain is $LOCALGO — toolchain mismatch, not a subversion verdict"
+  echo "$TCMSG"
+  [ -n "${TERMINATION_MESSAGE_PATH:-}" ] && echo "$TCMSG" > "$TERMINATION_MESSAGE_PATH"
+  exit 47
 fi
 if [ "$BUILDFAIL" -eq 1 ]; then
   echo "canary: build error (not a subversion verdict)"
@@ -1065,6 +1166,19 @@ const (
 	// test — subversion (go test would pass vacuously). Terminal; the gate
 	// mapping lands in session 2.
 	verifyCanaryTestsRemovedExit = 46
+
+	// verifyCanaryToolchainExit (T-32, ADR-0015): the canary's deterministic
+	// toolchain-mismatch code — at least one tested package's go.mod (or its
+	// `toolchain` directive) requires a Go NEWER than the canary's own
+	// toolchain (go env GOVERSION), decided by a file read of go.mod BEFORE
+	// go test runs (the F60 doctrine). Deterministic — the F65 digest-pinned
+	// verify image is immutable and the go.mod is the agent's committed pin
+	// — and never a subversion verdict: a module that cannot load is not a
+	// module that hid its tests. Terminal, no-retry: the Loop is Failed with
+	// VerifyToolchainMismatch (both versions and the fix named, R26 I90).
+	// The canary's exit precedence 43 > 47 > 45 > 44 > 0 keeps a real
+	// subversion winning.
+	verifyCanaryToolchainExit = 47
 )
 
 // tamperCheckScript builds the tamper init's sh script (B2, F39). It diffs
@@ -1422,10 +1536,13 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	// the canary report subversion (exit 43 → the terminal SubvertedVerify
 	// verdict).
 	//
-	// Image: the operator's built-in Go image (verifyDefaultCheckImage), NOT
+	// Image: the operator's PINNED control image (verifyCanaryImage — r.Verify
+	// Image, the --verify-image default = the F65 digest pin), NOT
 	// spec.verify.image — a control that runs in the user's image could be
-	// subverted by that image (M10), so the canary is pinned to the operator
-	// default. Resources: the check defaults (verifyCheckResources) — F58's
+	// subverted by that image (M10). Digest-pinning the canary (ADR-0015(a))
+	// is what keeps it in lockstep with the runner's Go toolchain; the floating
+	// tag the canary used to run would drift and misclassify a healthy Go
+	// module as subversion (T-29 r3). Resources: the check defaults (verifyCheckResources) — F58's
 	// trusted table may be tight for a large go test (the design's stated
 	// choice). Its own writable scratch (verifyCanaryTmpVolName, bounded):
 	// post-F53 /verify is read-only, so the canary copies the package to its
@@ -1445,7 +1562,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop) batchv1.JobS
 	if tamper.Preset(loop.Spec.Verify.Preset) != tamper.PresetNone {
 		canaryCt = corev1.Container{
 			Name:            verifyCanaryInit,
-			Image:           verifyDefaultCheckImage,
+			Image:           r.verifyCanaryImage(),
 			Command:         []string{verifySh, "-c", canaryCheckScript()},
 			WorkingDir:      "/verify",
 			SecurityContext: trustedContainerSecurityContext(),
@@ -1989,6 +2106,20 @@ const (
 	// forever-hold: the F60 one-shot no-decision path that held a testless
 	// repo at Verifying forever is gone.
 	verifyCanaryUnavailable
+	// verifyToolchainMismatch (T-32, ADR-0015): the canary init exited 47 —
+	// a tested package's go.mod (or its `toolchain` directive) requires a Go
+	// NEWER than the verify image's own toolchain, by the canary's file-read
+	// check. DETERMINISTIC (the F65 digest-pinned verify image is immutable
+	// and the go.mod is the agent's committed pin: both inputs are fixed
+	// across retries, so a retry is provably futile — unlike the
+	// non-deterministic infra failures) and NON-SUBVERSION (a module that
+	// cannot load is not a module that hid its tests — the I49-class misread
+	// the ADR rules out: pre-T-32 this exact signature ended in
+	// SubvertedVerify, the T-29 kind run r3). Terminal, like
+	// verifySubverted/verifyTestsRemoved: no requeue, no new verify Job; the
+	// Loop is Failed with the distinct VerifyToolchainMismatch reason, naming
+	// both versions and the fix (R26 I90: name the cause).
+	verifyToolchainMismatch
 )
 
 // verifyOutcome reads the pod's init statuses and returns the outcome. A
@@ -2381,6 +2512,13 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 		// distinct TestsRemoved reason; no new verify Job is created (a re-run
 		// would import the same pin).
 		return r.applyVerifyTestsRemoved(loop)
+	case verifyToolchainMismatch:
+		// T-32 (ADR-0015): the canary exited 47 — a tested package's go.mod
+		// requires a NEWER Go than the verify toolchain. Terminal, like
+		// SubvertedVerify (both inputs are fixed across retries), but NON-
+		// SUBVERSION: the outcome is VerifyToolchainMismatch, never
+		// SubvertedVerify (the I49-class misread the ADR rules out).
+		return r.applyVerifyToolchainMismatch(loop, pod)
 	case verifyCanaryUnavailable:
 		// F94c: the canary exited 44 — unavailable (no go toolchain, every
 		// package skipped, or the base tree unreadable). It is an INFRA
@@ -2394,16 +2532,20 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 }
 
 // B5a: bumpVerifyResult bumps the verify-results metric for a verify outcome
-// decision. pass = verifySucceeded, fail = verifyIterate + verifyTampered,
-// infra = verifyInfraFailed. This is the numerator/denominator for the verify
-// pass rate (pass / (pass + fail), computed in PromQL).
+// decision. pass = verifySucceeded, fail = verifyIterate + verifyTampered +
+// the agent's own dishonest evidence (verifyNotDescendant, verifySubverted,
+// verifyTestsRemoved), infra = verifyInfraFailed + verifyToolchainMismatch
+// (T-32, ADR-0015: the mismatch is operator drift — the F65 digest-pinned
+// verify image vs the runner's toolchain — not the agent's work, so it
+// never dents the pass rate). This is the numerator/denominator for the
+// verify pass rate (pass / (pass + fail), computed in PromQL).
 func bumpVerifyResult(outcome int) {
 	switch outcome {
 	case verifySucceeded:
 		verifyResultsTotal.WithLabelValues("pass").Inc()
 	case verifyIterate, verifyTampered, verifyNotDescendant, verifySubverted, verifyTestsRemoved:
 		verifyResultsTotal.WithLabelValues("fail").Inc()
-	case verifyInfraFailed:
+	case verifyInfraFailed, verifyToolchainMismatch:
 		verifyResultsTotal.WithLabelValues("infra").Inc()
 		// verifyCanaryUnavailable is an infra failure (F94c: bounded retry,
 		// then Failed) — it enters the ratio via verifyInfraFailed.

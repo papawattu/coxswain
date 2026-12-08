@@ -156,6 +156,37 @@ dedicated namespace with a ResourceQuota + NetworkPolicy, completes (or is
 stopped cleanly), and leaves no orphaned resources. The owner has opted the
 goal in.
 
+### A0.2. Coxswain builds coxswain (aw remote builder)
+
+**Objective:** coxswain's own defect fixes are built by Loops that
+agent-watch dispatches for its remote builder cox-builder-1. Each task
+becomes a Loop on the homelab cluster, its plan is approved by the owner, and
+its PR goes through the normal review and merge gate.
+
+**Bootstrap limit (until the operator is upgraded with the A1 fixes):** a
+Loop's agent sandbox has 512Mi of memory and 350Mi of scratch, and each
+verify check has 1Gi of scratch. The controller package and the whole repo
+cannot be compiled inside a Loop. Those tasks' acceptance checks are
+formatting and pattern checks; CI on the PR plus the reviewer compile and
+test the change. The limits and the defects they produce are logged in
+`docs/ADOPTION-DEFECTS.md` (run 2026-12-06).
+
+**Files:**
+- `docs/ADOPTION-DEFECTS.md` — the running defect log that names each
+dispatched defect task (created by this run's A1 intake).
+- The A1-defect slices themselves — whatever `docs/ADOPTION-DEFECTS.md`
+names; no fixed file list, the defects define it.
+
+**Steps:**
+1. Dispatch the A1 defect tasks to cox-builder-1, one Loop at a time.
+2. Merge them.
+3. Upgrade the homelab operator with the A1 fixes.
+4. Re-run a task that compiles the controller inside a Loop, to confirm the
+   limits are gone.
+
+**Verification:** A fix written by cox-builder-1 is merged, and after the
+upgrade, a Loop whose checks compile `./internal/controller/` passes.
+
 ### A1. Defect→slice intake
 
 **Objective:** Every dogfood run's defects become first-class slices.

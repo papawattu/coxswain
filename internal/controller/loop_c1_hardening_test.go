@@ -160,6 +160,19 @@ var _ = Describe("C1: sandbox pod hardening + spec.agent (ADR-0006)", func() {
 		By("pointing GOTMPDIR at the workspace PVC (F13)")
 		Expect(envByName["GOTMPDIR"]).To(Equal("/workspace/.coxswain/gotmp"),
 			"GOTMPDIR must point at the .coxswain dir on the workspace PVC so go build temp files don't evict the /tmp emptyDir")
+		// T-26: the agent's HOME is the 350Mi scratch emptyDir, so Go's build
+		// and module caches would land there; building anything bigger than a
+		// small package fills it and the pod is evicted (T-22's Loop: "Usage of
+		// EmptyDir volume scratch exceeds the limit 350Mi"). The /tmp emptyDir is
+		// sized by spec.agent.tmpSizeLimit (default 1Gi), so the caches live
+		// there. A Loop-provided GOCACHE/GOMODCACHE (spec.agent.env) is appended
+		// after the operator's and wins, the same last-wins semantics GOTMPDIR has.
+		// Mutation: drop either operator env var — this assertion FAILS.
+		By("pointing GOCACHE and GOMODCACHE at the sized /tmp emptyDir (T-26)")
+		Expect(envByName["GOCACHE"]).To(Equal("/tmp/go-build"),
+			"GOCACHE must live on the tmpSizeLimit-sized /tmp, not the 350Mi scratch (HOME)")
+		Expect(envByName["GOMODCACHE"]).To(Equal("/tmp/go-mod"),
+			"GOMODCACHE must live on the tmpSizeLimit-sized /tmp, not the 350Mi scratch (HOME)")
 		for _, v := range pod.Volumes {
 			if v.Name == tmpMount.Name {
 				Expect(v.EmptyDir).NotTo(BeNil(), "/tmp must back onto an emptyDir volume")

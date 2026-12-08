@@ -167,7 +167,11 @@ spec:
                       tmpSizeLimit is the optional size limit for the agent's /tmp emptyDir
                       volume (F5, dogfood: the original 100Mi default was too small for
                       agentic work — the agent's pip/npm caches, build artifacts, and scratch
-                      files easily exceed it; the platform default is now 1Gi). When set, the
+                      files easily exceed it; the platform default is now 1Gi). Go's build
+                      and module caches live here too (T-26: the operator sets
+                      GOCACHE=/tmp/go-build and GOMODCACHE=/tmp/go-mod, because the agent's
+                      HOME is the 350Mi scratch and caches at their defaults would fill it
+                      and evict the pod). When set, the
                       operator uses this value instead of the platform default (1Gi). The
                       value must be a Kubernetes resource quantity (e.g. "500Mi", "2Gi").
                       No separate admission bound: the agent container's ephemeral-storage

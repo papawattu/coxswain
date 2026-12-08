@@ -1,9 +1,9 @@
 # ADR-0013: Verify scratch sizing (`spec.verify.tmpSizeLimit`) and eviction
 # classification
 
-**Status:** proposed, for T-20. Left uncommitted in the shared tree on purpose:
-the first T-20 builder PR carries this file (the T-1 spec-file / ADR-0012
-pattern). Do not commit from the shared tree.
+**Status:** accepted — implemented in T-20 and merged to main as squash
+b13fe75 (PR #604, 2026-12-08). The file entered the tree in the first T-20
+builder PR (the T-1 spec-file / ADR-0012 pattern).
 
 **Owner clarification (2026-12-07):** T-20 moved from the remote builder to
 builder-1 (local). The task text's "no CRD change in this fix /

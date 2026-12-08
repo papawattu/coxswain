@@ -2476,6 +2476,19 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// (The original F13 location /workspace/.gotmp was NOT inside .coxswain
 	// and the leftover dirs were committed and delivered — review #178 P1.)
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: "GOTMPDIR", Value: "/workspace/" + gotmpDir})
+	// T-26: Go's build cache and module cache default into the agent's HOME,
+	// which is the 350Mi scratch emptyDir (HOME=/scratch above) — building
+	// anything bigger than a small package fills it and the pod is evicted
+	// ("Usage of EmptyDir volume scratch exceeds the limit 350Mi", seen on
+	// T-22's Loop). The /tmp emptyDir is sized by spec.agent.tmpSizeLimit
+	// (default 1Gi, the tmpSizeLimit() below), so the caches live there.
+	// Not operator-reserved like COX_*: a Loop-provided GOCACHE/GOMODCACHE
+	// (spec.agent.env) is appended after this and wins, the same last-wins
+	// semantics GOTMPDIR has.
+	agentEnv = append(agentEnv,
+		corev1.EnvVar{Name: "GOCACHE", Value: "/tmp/go-build"},
+		corev1.EnvVar{Name: "GOMODCACHE", Value: "/tmp/go-mod"},
+	)
 	// S3 (GAP 1): the goal, set by the operator only (COX_* is I34-protected).
 	// The runner reads it as its prompt; a non-runner image ignores it.
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: loop.Spec.Goal})

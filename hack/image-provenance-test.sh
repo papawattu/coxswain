@@ -100,6 +100,12 @@ want "$T/docker.log" "-f agents/Dockerfile" "agent-images -f"
 want "$T/docker.log" "--target pi" "agent-images --target"
 want "$T/docker.log" "-t local/coxswain/agent-pi:dev" "agent-images -t"
 
+run_make usage-reader-build CONTAINER_TOOL=docker
+want "$T/docker.log" "--build-arg GIT_SHA=$SHA" "usage-reader-build passes the checkout's HEAD"
+grep -Eq -- "$CREATED_RE" "$T/docker.log" || fail "usage-reader-build: no IMAGE_CREATED build-arg"
+want "$T/docker.log" "-t local/coxswain/usage-reader:dev" "usage-reader-build -t"
+want "$T/docker.log" "hack/images/usage-reader" "usage-reader-build builds the reader image"
+
 # The two recipes that are not run here (agent-images-test needs a model
 # endpoint; kind-calico-up needs a kind cluster): check the committed lines.
 # shellcheck disable=SC2016  # the literal $(GIT_SHA) text in the Makefile is the point
@@ -109,14 +115,22 @@ grep -F -- '-t coxswain-controller:d38 -f Dockerfile' Makefile | grep -Fq -- '--
 grep -F -- '-t local/coxswain/main-model-proxy:t2' Makefile | grep -Fq -- '--build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED)' \
   || fail "agent-images-test model-proxy build line missing the provenance build-args"
 
-# Negative: outside a git checkout the guard fails loudly instead of
-# labelling the image with an empty revision ($(shell) errors are silent).
-# (Capture first: with pipefail, the expected make failure would fail the
-# `... | grep` pipeline even when grep matches.)
+# T-42: outside a git checkout (a source tarball) the build must SUCCEED with
+# the explicit `unknown` revision instead of failing at parse time (even
+# `make help` must work from a tarball).
 mkdir -p "$T/nogit"
 cp Makefile "$T/nogit/"
-nogit_out=$( cd "$T/nogit" && make -s docker-build IMG=x:1 CONTAINER_TOOL=docker 2>&1 ) || true
-grep -q "GIT_SHA is empty" <<< "$nogit_out" || fail "the empty-GIT_SHA guard did not fail outside a git checkout: $nogit_out"
+cp -r hack "$T/nogit/"
+cp Dockerfile "$T/nogit/"
+: > "$T/nogit.docker.log"
+( cd "$T/nogit" && STUB_LOG="$T/nogit.docker.log" PATH="$T/bin:$PATH" make -s docker-build IMG=x:1 CONTAINER_TOOL=docker ) >/dev/null \
+  || fail "docker-build outside a git checkout must succeed (the SHA falls back to unknown, T-42)"
+want "$T/nogit.docker.log" "--build-arg GIT_SHA=unknown" "outside a git checkout: the explicit unknown label is stamped, not an error"
+( cd "$T/nogit" && make -s help >/dev/null ) || fail "make help outside a git checkout must not fail (the parse-time guard is gone, T-42)"
+# The guard still fires for an explicitly empty GIT_SHA override (a loud
+# failure beats a silently empty label).
+empty_out=$( cd "$T/nogit" && make -s docker-build IMG=x:1 GIT_SHA= CONTAINER_TOOL=docker 2>&1 ) || true
+grep -q "GIT_SHA is empty" <<< "$empty_out" || fail "an explicitly empty GIT_SHA must still fail loudly: $empty_out"
 
 # ---- the real e2e docker-build lines (stubbed docker) ----------------------
 # Extracts each real `docker build` line (with its `\` continuations) from
@@ -171,7 +185,7 @@ done
 
 # The ARG defaults make a build without the provenance args visible
 # (label `unknown`), not silently empty.
-for f in Dockerfile cmd/egress-proxy/Dockerfile cmd/model-proxy/Dockerfile cmd/proxy-standin/Dockerfile cmd/runner/Dockerfile cmd/tool-proxy/Dockerfile; do
+for f in Dockerfile cmd/egress-proxy/Dockerfile cmd/model-proxy/Dockerfile cmd/proxy-standin/Dockerfile cmd/runner/Dockerfile cmd/tool-proxy/Dockerfile hack/images/usage-reader/Dockerfile; do
   grep -Fq -- 'ARG GIT_SHA=unknown' "$f" || fail "$f: missing the ARG GIT_SHA=unknown default"
   grep -Fq -- 'ARG IMAGE_CREATED=unknown' "$f" || fail "$f: missing the ARG IMAGE_CREATED=unknown default"
 done
@@ -260,14 +274,16 @@ py_check cmd/model-proxy/Dockerfile last
 py_check cmd/proxy-standin/Dockerfile last
 py_check cmd/tool-proxy/Dockerfile last
 py_check cmd/runner/Dockerfile last
+py_check hack/images/usage-reader/Dockerfile last
 py_check agents/Dockerfile pi,opencode,codex,claude-code,standard-agent,hermes
 
 # ---- repo scan: every repo-Dockerfile build line passes the args ----------
 # A new docker build/buildx line in the Makefile, test/ or hack/ that builds
 # a repo Dockerfile — the root Dockerfile, Dockerfile.cross, cmd/<name>/
-# Dockerfile, agents/Dockerfile, the beta build_load_record's $df param, or a
-# repo-root context — must carry the provenance build-args. Builds of other
-# contexts (the e2e probe image from test/e2e/probe, a stdin '-' context)
+# Dockerfile, agents/Dockerfile, hack/images/<name>/Dockerfile, the beta
+# build_load_record's $df param, or a repo-root context — must carry the
+# provenance build-args. Builds of other contexts (the e2e probe image from
+# test/e2e/probe, a stdin '-' context)
 # are out of scope by construction.
 repo_build_lines() {
   awk '
@@ -276,7 +292,7 @@ repo_build_lines() {
       line = $0
       while (line ~ /\\[ \t]*$/ && (getline nxt) > 0) { sub(/\\[ \t]*$/, "", line); line = line " " nxt }
       if (line ~ /docker build|docker image build|buildx build|podman build|\$\(CONTAINER_TOOL\) build/ &&
-          line ~ /-f Dockerfile(\.cross)?|-f cmd\/[^ ]+\/Dockerfile|-f agents\/Dockerfile|-f "\$df"|\(cd "\$REPO_ROOT" &&|"\$(REPO_ROOT|ROOT|PWD)"[ \t]*$|-t [^ ]+ \.[ \t]*$/)
+          line ~ /-f Dockerfile(\.cross)?|-f cmd\/[^ ]+\/Dockerfile|-f agents\/Dockerfile|-f hack\/images\/[^ ]+\/Dockerfile|-f "\$df"|\(cd "\$REPO_ROOT" &&|"\$(REPO_ROOT|ROOT|PWD)"[ \t]*$|-t [^ ]+ \.[ \t]*$/)
         print FILENAME ":" start ": " line
     }' "$@"
 }

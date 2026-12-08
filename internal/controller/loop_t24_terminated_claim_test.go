@@ -168,16 +168,10 @@ var _ = Describe("T-24: terminated agent with an absent/malformed claim fails cl
 			"the Loop fails closed (ADR-0005) so `kubectl cox retry` applies")
 		Expect(loop.Status.DesiredPhase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 
-		var cond *metav1.Condition
-		for i := range loop.Status.Conditions {
-			if loop.Status.Conditions[i].Type == sandboxInfraFailedCondition {
-				cond = &loop.Status.Conditions[i]
-				break
-			}
-		}
-		Expect(cond).ToNot(BeNil(), "the failure is surfaced as the SandboxFailed condition")
-		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		cond := findConditionFn(loop.Status.Conditions, string(coxv1alpha1.LoopPhaseFailed))
+		Expect(cond).ToNot(BeNil(), "the failure is surfaced as the Failed condition")
 		Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition)) // "SandboxFailed"
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.Message).To(ContainSubstring("claim is empty"),
 			"the message names the claim error")
 	})

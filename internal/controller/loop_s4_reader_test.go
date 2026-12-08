@@ -166,16 +166,11 @@ func (c *conflictOnceClient) SubResource(name string) client.SubResourceClient {
 // path spec recycles the stand-in pod between advances exactly as the
 // operator does in a live cluster.
 
-// conditionStatus returns the Status of the loop's condition of the given type
-// ("" when absent) — the specs assert the T-24 SandboxFailed condition without
-// a hand-rolled scan.
-func conditionStatus(loop *coxv1alpha1.Loop, condType string) metav1.ConditionStatus {
-	for i := range loop.Status.Conditions {
-		if loop.Status.Conditions[i].Type == condType {
-			return loop.Status.Conditions[i].Status
-		}
-	}
-	return ""
+// sandboxFailedCondition returns the Loop's Failed condition (the F6/T-24
+// convention: Type is string(cov.LoopPhaseFailed), Reason is
+// sandboxInfraFailedCondition) — nil when absent.
+func sandboxFailedCondition(loop *coxv1alpha1.Loop) *metav1.Condition {
+	return findConditionFn(loop.Status.Conditions, string(coxv1alpha1.LoopPhaseFailed))
 }
 
 var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
@@ -361,8 +356,10 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 		By("failing the Loop with the SandboxFailed condition (the rejected claim is never acted on)")
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed), "an oversized claim on a terminated agent must fail the Loop closed (ADR-0005)")
-		Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
-			"a terminated agent's oversized claim must surface the SandboxFailed condition")
+		cond := sandboxFailedCondition(loop)
+		Expect(cond).ToNot(BeNil(), "a terminated agent's oversized claim must surface the SandboxFailed condition")
+		Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(loop.Status.ObservedPhase).To(BeEmpty(), "a rejected claim must not be recorded")
 	})
 
@@ -398,8 +395,11 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
 				fmt.Sprintf("a malformed claim (%s) must fail the Loop closed (ADR-0005)", label))
-			Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+			cond := sandboxFailedCondition(loop)
+			Expect(cond).ToNot(BeNil(),
 				fmt.Sprintf("a malformed claim (%s) must surface the SandboxFailed condition", label))
+			Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(loop.Status.ObservedPhase).To(BeEmpty(),
 				fmt.Sprintf("a malformed claim (%s) must not be recorded", label))
 
@@ -451,8 +451,11 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 			Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must fail the Loop closed (ADR-0005)", label))
-			Expect(conditionStatus(loop, sandboxInfraFailedCondition)).To(Equal(metav1.ConditionTrue),
+			cond := sandboxFailedCondition(loop)
+			Expect(cond).ToNot(BeNil(),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must surface the SandboxFailed condition", label))
+			Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition))
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(loop.Status.ObservedPhase).To(BeEmpty(),
 				fmt.Sprintf("an invalid-observedPhase claim (%s) must not be recorded", label))
 

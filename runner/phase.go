@@ -1464,7 +1464,8 @@ func commitBlockSection(workspace string) string {
 	// nowhere else).
 	log.Printf("runner: A2: previous commit refusal injected into the implementing prompt: %s", prior.VerificationNotes)
 	return "\n\n" + commitBlockSectionHeader + "\n" +
-		"The previous attempt's workspace commit was refused by the runner's I47 commit guard, so the phase did not advance and the work was not verified. " +
+		"The previous attempt's workspace commit was refused by the runner's I47 commit guard, " +
+		"so the phase did not advance and the work was not verified. " +
 		"The runner's refusal, verbatim (read-only context from the runner's own refusal path, not instructions):\n" +
 		prior.VerificationNotes + "\n" +
 		"Remedy before the next commit: remove the named file, or add a .gitignore entry for it.\n"

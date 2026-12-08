@@ -25,7 +25,8 @@ import (
 // a2Refusal is the I47 size-cap refusal exactly as the runner's commit path
 // writes it into a blocked claim's VerificationNotes (commitWorkspace's
 // refusal, prefixed by the "commit failed: " the commit paths add).
-const a2Refusal = "commit failed: new file round.test is 4365592 bytes (cap 1048576); build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
+const a2Refusal = "commit failed: new file round.test is 4365592 bytes (cap 1048576); " +
+	"build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
 
 // a2Header and a2RemedyLine are the fixed section texts the specs assert.
 // The specs assert the literals (not implementation constants) so a
@@ -69,7 +70,10 @@ func TestA2ImplementingPromptCarriesBlockedCommitRefusal(t *testing.T) {
 		t.Fatalf("the section must state the two remedies (remove the file or add a .gitignore entry): %s", p1)
 	}
 	if !strings.HasPrefix(p1, p0) {
-		t.Fatalf("the section must be a pure suffix: the no-block prompt must be byte-identical as the with-block prompt's prefix:\n--- no block ---\n%s\n--- with block ---\n%s", p0, p1)
+		t.Fatalf("the section must be a pure suffix: the no-block prompt must be byte-identical "+
+			"as the with-block prompt's prefix:\n"+
+			"--- no block ---\n%s\n"+
+			"--- with block ---\n%s", p0, p1)
 	}
 	if iGoal := strings.Index(p1, "GOAL:"); iGoal < 0 || strings.Index(p1, a2Header) < iGoal {
 		t.Fatalf("the section must come after the goal, not inside the base prompt: %s", p1)
@@ -141,7 +145,8 @@ func TestA2PromptSectionClearsOnSuccessAndReappearsOnReblock(t *testing.T) {
 
 	// A LATER run blocks again (a new refusal): the section re-introduces
 	// itself with the new refusal text.
-	reblock := "commit failed: new file big.bin is 2097152 bytes (cap 1048576); build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
+	reblock := "commit failed: new file big.bin is 2097152 bytes (cap 1048576); " +
+		"build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
 	a2WriteBlockedClaim(t, ws, reblock)
 	p := implementingPrompt(ws, goal, planMaxBytes)
 	if !strings.Contains(p, a2Header) || !strings.Contains(p, reblock) {
@@ -153,7 +158,8 @@ func TestA2PromptSectionClearsOnSuccessAndReappearsOnReblock(t *testing.T) {
 // on restart: ...") carries the refusal into the next model run's prompt,
 // verbatim under the fixed header.
 func TestA2PromptCarriesRecommitRefusal(t *testing.T) {
-	const recommit = "commit failed: re-commit on restart: new file round.test is 4365592 bytes (cap 1048576); build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
+	const recommit = "commit failed: re-commit on restart: new file round.test is 4365592 bytes (cap 1048576); " +
+		"build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
 	ws := t.TempDir()
 	a2WriteBlockedClaim(t, ws, recommit)
 	p := implementingPrompt(ws, "make the change", planMaxBytes)
@@ -209,9 +215,11 @@ func TestRestartRecommitRefusalEmitsBlockedClaimAndFeedsPrompt(t *testing.T) {
 	if len(fake.Requests) != 0 {
 		t.Fatalf("the re-commit path is model-less: got %d model requests, want 0", len(fake.Requests))
 	}
-	wantNotes := "commit failed: re-commit on restart: new file round.test is 2097152 bytes (cap 1048576); build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
+	wantNotes := "commit failed: re-commit on restart: new file round.test is 2097152 bytes (cap 1048576); " +
+		"build artifacts must be gitignored (add a .gitignore entry) or removed before re-running"
 	if res.VerificationNotes != wantNotes {
-		t.Fatalf("re-commit blocked claim VerificationNotes =\n  %q\nwant\n  %q (the I47 refusal, unchanged in behavior)", res.VerificationNotes, wantNotes)
+		t.Fatalf("re-commit blocked claim VerificationNotes =\n  %q\nwant\n  %q "+
+			"(the I47 refusal, unchanged in behavior)", res.VerificationNotes, wantNotes)
 	}
 	if data, err := os.ReadFile(claimPath); err != nil {
 		t.Fatalf("the blocked re-commit claim must be written to the termination log: %v", err)

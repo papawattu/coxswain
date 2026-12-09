@@ -189,7 +189,7 @@ docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CR
 make agent-images AGENT_TAG=<tag>
 ```
 
-- the usage reader (I286): `docker build -t local/coxswain/usage-reader:<tag> hack/images/usage-reader` (busybox + wget; the one-shot pod the lab runs to read the proxy's operator-only `/coxswain/usage` port). Its Dockerfile predates the provenance labels, so the lab records it as `<no revision label>` (a finding, not an error).
+- the usage reader (I286): `make usage-reader-build` (or `docker build --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t local/coxswain/usage-reader:<tag> -f hack/images/usage-reader/Dockerfile hack/images/usage-reader`) — busybox + wget; the one-shot pod the lab runs to read the proxy's operator-only `/coxswain/usage` port. Its Dockerfile carries the same provenance labels as the other lab images (T-42).
 
 Every one of those builds passes `--build-arg GIT_SHA=<commit>` and `--build-arg IMAGE_CREATED=<UTC timestamp>`, so each image carries the provenance labels `org.opencontainers.image.revision` and `org.opencontainers.image.created`. The lab script records that for every image it deploys — `docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" <image>` — into `<evidence>/image-revisions.txt`, so the evidence shows which commit each deployed image actually is instead of a tag name asserting it (an image without the label is recorded as `<no revision label>`, which is a finding, not an error).
 

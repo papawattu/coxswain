@@ -111,6 +111,7 @@ import (
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 
 	"github.com/papawattu/coxswain/internal/deliverytitle"
+	"github.com/papawattu/coxswain/internal/policy"
 )
 
 // deliver Job name/label constants.
@@ -985,9 +986,9 @@ func (r *LoopReconciler) buildDeliverJob(loop *coxv1alpha1.Loop) *batchv1.Job {
 // NetworkPolicy selects on this; the Job stamps it on the pod template).
 func deliverJobLabels(loopName string) map[string]string {
 	return map[string]string{
-		managedByLabel:                partOfCoxswain,
-		"app.kubernetes.io/component": deliverComponent,
-		deliverForLabel:               loopName,
+		managedByLabel:           partOfCoxswain,
+		policy.ComponentLabelKey: deliverComponent,
+		deliverForLabel:          loopName,
 	}
 }
 

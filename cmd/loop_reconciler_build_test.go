@@ -29,7 +29,7 @@ func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
 	var cniFenceWaitBudget time.Duration
 	fs.DurationVar(&cniFenceWaitBudget, "cni-fence-wait-budget", cni.DefaultFenceWaitBudget, "")
 	var cniProbeImage, memoryStorageClass, memoryWriterImage, clusterDomain, workspaceGitImage string
-	var runnerImage, verifyImage, toolProxyImage, egressProxyImage, proxyImage string
+	var runnerImage, verifyImage, toolProxyImage, egressProxyImage, dnsForwarderImage, proxyImage string
 	var operatorNamespace, loopNodeSelector, loopTolerations string
 	fs.StringVar(&cniProbeImage, "cni-probe-image", pinnedCNIProbeImage, "")
 	fs.StringVar(&memoryStorageClass, "memory-storage-class", "", "")
@@ -40,6 +40,7 @@ func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
 	fs.StringVar(&verifyImage, "verify-image", pinnedVerifyImage, "")
 	fs.StringVar(&toolProxyImage, "tool-proxy-image", "", "")
 	fs.StringVar(&egressProxyImage, "egress-proxy-image", "", "")
+	fs.StringVar(&dnsForwarderImage, "dns-forwarder-image", "", "")
 	fs.StringVar(&proxyImage, "proxy-image", "", "")
 	fs.StringVar(&operatorNamespace, "operator-namespace", "", "")
 	fs.StringVar(&loopNodeSelector, "loop-node-selector", "", "")
@@ -86,6 +87,7 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 		"RunnerImage":        opts.RunnerImage,
 		"ToolProxyImage":     opts.ToolProxyImage,
 		"EgressProxyImage":   opts.EgressProxyImage,
+		"DNSForwarderImage":  opts.DNSForwarderImage,
 		"ProxyImage":         opts.ProxyImage,
 		"OperatorNamespace":  opts.OperatorNamespace,
 	} {
@@ -169,6 +171,24 @@ func TestBuildLoopReconcilerOptionsPlacementAndHarnesses(t *testing.T) {
 	rMem, rCPU := opts.RunnerLimits[corev1.ResourceMemory], opts.RunnerLimits[corev1.ResourceCPU]
 	if rMem.String() != "512Mi" || rCPU.String() != "250m" {
 		t.Errorf("RunnerLimits = %v; want memory=512Mi cpu=250m", opts.RunnerLimits)
+	}
+}
+
+// TestBuildLoopReconcilerOptionsDNSForwarderImage: --dns-forwarder-image must
+// map to DNSForwarderImage (I284 part 2, per-Loop DNS forwarder): a dropped
+// mapping is invisible to the default-flags test (both sides are empty), so
+// the flag is SET here and the mapping asserted directly.
+func TestBuildLoopReconcilerOptionsDNSForwarderImage(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	if err := fs.Set("dns-forwarder-image", "registry.local/coxswain:tag"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if got, want := opts.DNSForwarderImage, "registry.local/coxswain:tag"; got != want {
+		t.Errorf("DNSForwarderImage = %q; want %q", got, want)
 	}
 }
 

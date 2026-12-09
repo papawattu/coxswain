@@ -276,19 +276,32 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 	})
 
 	It("F93b: changing the flags re-places the SAME Loop's sandbox template; clearing the flags clears the placement", func() {
+		// The flag change is applied on a LATER reconcile, not the one that
+		// carries the new flags: the forwarder pod's spec carries the C2
+		// placement too (loop_dns_forwarder.go), so a flag change changes the
+		// pod's spec hash and the forwarder is hash-recreated (the pod spec is
+		// immutable). The sandbox's DNS gate (I284 part 2 / D146) holds the
+		// sandbox update until the forwarder pod is owned and Ready again, so
+		// the first reconcile after the flag change recreates the forwarder
+		// and requeues; the next reconcile (forwarder Ready) applies the new
+		// placement to the SAME sandbox template (set AND clear — F93).
 		name := "c2f93"
 		r := c2Reconciler(c2SelectorA, []corev1.Toleration{c2Toleration})
 		c2Loop(name)
 		reconcile(r, name)
 		carryPlacement(c2GetSandbox(name).Spec.PodTemplate.Spec, c2SelectorA, []corev1.Toleration{c2Toleration})
 
-		By("the flags change (the operator restarted with new flags): the SAME Loop's template follows")
+		By("the flags change (the operator restarted with new flags): the SAME Loop's template follows (one reconcile later — the forwarder is recreated for the new placement and the DNS gate holds until it is Ready)")
 		r2 := c2Reconciler(c2SelectorB, nil)
+		reconcile(r2, name)
+		d61WaitForwarderReady(ctx, ns, name)
 		reconcile(r2, name)
 		carryPlacement(c2GetSandbox(name).Spec.PodTemplate.Spec, c2SelectorB, []corev1.Toleration{})
 
 		By("the flags are cleared: the placement is CLEARED (the F93 defect: the mutate froze the template at creation — it only ever SET fields, never cleared them)")
 		r3 := c2Reconciler(nil, nil)
+		reconcile(r3, name)
+		d61WaitForwarderReady(ctx, ns, name)
 		reconcile(r3, name)
 		carryPlacement(c2GetSandbox(name).Spec.PodTemplate.Spec, map[string]string{}, []corev1.Toleration{})
 	})

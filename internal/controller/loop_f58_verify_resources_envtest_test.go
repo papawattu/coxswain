@@ -38,6 +38,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -123,12 +124,20 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 		return loop.Status.Verify.InfraAttempts
 	}
 
-	// f58Events drains a FakeRecorder's events into one slice.
+	// f58Events drains a FakeRecorder's events into one slice, filtering out
+	// the DNSForwarderNotReady event (not related to the verify decision logic;
+	// the forwarder is a separate concern). The filtered event is reported to
+	// dnsNotReadyFlapGuard so a flapping condition fails the spec instead of
+	// being hidden (I284B round-1 P1-2).
 	f58Events := func(recorder *record.FakeRecorder) []string {
 		out := []string{}
 		for {
 			select {
 			case e := <-recorder.Events:
+				if strings.Contains(e, "DNSForwarderNotReady") {
+					dnsNotReadyFlapGuard(recorder)
+					continue
+				}
 				out = append(out, e)
 			default:
 				return out

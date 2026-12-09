@@ -2039,6 +2039,17 @@ const (
 	ReasonSubversionPatternInDiff = "SubversionPatternInDiff" // True
 	ReasonNoSubversionPattern     = "NoSubversionPattern"     // False
 	ReasonScanUnavailable         = "ScanUnavailable"         // Unknown
+	// DNSForwarderNotReadyCondition (I284 part 2 / D146 (a)) is True while the
+	// Loop's DNS forwarder pod (coxswain-dns-<loop>) is not Ready: the sandbox
+	// and the verify Job resolve through it (their dnsPolicy is None + dnsConfig
+	// names the forwarder Service), so an absent or starting forwarder means
+	// the agent's code cannot resolve anything (the forwarder is the ONLY DNS
+	// route; the netpol fence blocks the direct kube-dns route). It follows the
+	// ModelProxyNotReady pattern (F84): surfaced as a condition + one Warning
+	// Event on the transition, cleared (False/Ready) once the pod is Ready.
+	// Surfacing only: the hold itself (the sandbox Suspended while the forwarder
+	// is not Ready) is unchanged.
+	DNSForwarderNotReadyCondition = "DNSForwarderNotReady"
 )
 
 // SecretsUsable condition reasons (the named values on the condition).

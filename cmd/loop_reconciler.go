@@ -80,6 +80,11 @@ type newLoopReconcilerOptions struct {
 	// EgressProxyImage is the egress proxy sidecar image
 	// (--egress-proxy-image; empty = the reconciler's dev stand-in).
 	EgressProxyImage string
+	// DNSForwarderImage is the per-Loop DNS forwarder pods' image
+	// (--dns-forwarder-image; empty = the reconciler's dev stand-in. A released
+	// install passes the operator image — the forwarder runs the dns-forwarder
+	// binary the operator image carries).
+	DNSForwarderImage string
 	// ProxyImage is the model proxy pods' image (--proxy-image; empty =
 	// the reconciler's coxswain-proxy:metering).
 	ProxyImage string
@@ -134,6 +139,7 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		VerifyImage:         o.VerifyImage,
 		ToolProxyImage:      o.ToolProxyImage,
 		EgressProxyImage:    o.EgressProxyImage,
+		DNSForwarderImage:   o.DNSForwarderImage,
 		// P2b (ADR-0009): the metering model proxy image (default empty ->
 		// the reconciler's coxswain-proxy:metering) and the operator's
 		// namespace (the proxy pod's usage-port ingress source).
@@ -265,6 +271,7 @@ func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, err
 		VerifyImage:            stringFlag("verify-image"),
 		ToolProxyImage:         stringFlag("tool-proxy-image"),
 		EgressProxyImage:       stringFlag("egress-proxy-image"),
+		DNSForwarderImage:      stringFlag("dns-forwarder-image"),
 		ProxyImage:             stringFlag("proxy-image"),
 		OperatorNamespace:      stringFlag("operator-namespace"),
 		// C2 + D101: the Loop node-placement flags (parsed above; empty =

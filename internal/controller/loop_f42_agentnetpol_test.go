@@ -126,7 +126,11 @@ func TestF42NetPolFailureConditionIsPersisted(t *testing.T) {
 		WithStatusSubresource(&coxv1alpha1.Loop{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*networkingv1.NetworkPolicy); ok {
+				// I284 part 2: fail ONLY the agent netpol (the spec under
+				// test). The forwarder's OWN netpol (the forwarder's fence) is a
+				// separate resource and must create; the forwarder pod + Service
+				// also create here (the fake client never schedules pods).
+				if np, ok := obj.(*networkingv1.NetworkPolicy); ok && np.Name == loop.Name+"-agent-netpol" {
 					return errors.New("forbidden")
 				}
 				return cl.Create(ctx, obj, opts...)

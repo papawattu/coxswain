@@ -197,6 +197,88 @@ func TestParseLineToolProxy(t *testing.T) {
 	}
 }
 
+func TestParseLineDNSForwarder(t *testing.T) {
+	line := `{"time":"2026-10-26T10:00:00Z","loop":"l1","namespace":"ns1","source":"dns-forwarder",` +
+		`"action":"query","target":"api.example.com.","detail":"qtype=A rcode=NOERROR answers=1.2.3.4"}`
+	al, ok := ParseLine([]byte(line))
+	if !ok {
+		t.Fatalf("a dns-forwarder record must decode")
+	}
+	if al.Blocked || al.Verdict() != "allowed" {
+		t.Errorf("the forwarder RECORDS (it never blocks): blocked=%v verdict=%q", al.Blocked, al.Verdict())
+	}
+	if al.Loop != "l1" || al.LoopNamespace != "ns1" {
+		t.Errorf("loop = %s/%s, want ns1/l1: the forwarder record already knows its Loop", al.LoopNamespace, al.Loop)
+	}
+	if al.Target != "api.example.com." {
+		t.Errorf("target = %q", al.Target)
+	}
+	if al.Source != SourceDNSForwarder {
+		t.Errorf("source = %q", al.Source)
+	}
+	if al.Action != "query" {
+		t.Errorf("action = %q, want query", al.Action)
+	}
+}
+
+// TestParseLineDNSForwarderRealOutput parses the forwarder's REAL output
+// (internal/alerts/testdata/dns-forwarder.log, copied byte for byte from the
+// T-47 kind capture .samples/t47-dns-e68f90e/20-forwarder-log.txt lines
+// 4,5,6,7,11,15 — the forwarder binary's own stdout for loop samples/i284b-t47b
+// at head e68f90e; not hand-written or stub-called) and verifies each line
+// decodes as a dns-forwarder alert — the spec the note requires: the relay
+// parses the forwarder's real output as testdata. Regenerated from the new
+// run because the a649ea5-era testdata predated the coalescer's `from=`
+// client-address segment, which the real binary emits on every line.
+func TestParseLineDNSForwarderRealOutput(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "dns-forwarder.log"))
+	if err != nil {
+		t.Fatalf("read the real forwarder output testdata: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("testdata has %d lines, want 6 (20-forwarder-log.txt:4,5,6,7,11,15)", len(lines))
+	}
+	for i, line := range lines {
+		al, ok := ParseLine([]byte(line))
+		if !ok {
+			t.Fatalf("line %d must decode as a dns-forwarder alert: %s", i+1, line)
+		}
+		if al.Source != SourceDNSForwarder {
+			t.Fatalf("line %d source = %q, want dns-forwarder", i+1, al.Source)
+		}
+		if al.Action != "query" {
+			t.Fatalf("line %d action = %q, want query", i+1, al.Action)
+		}
+		if al.Blocked {
+			t.Fatalf("line %d: the forwarder never blocks", i+1)
+		}
+		if al.Loop != "i284b-t47b" || al.LoopNamespace != "samples" {
+			t.Fatalf("line %d loop = %s/%s, want samples/i284b-t47b", i+1, al.LoopNamespace, al.Loop)
+		}
+		// The real output answers with the cluster's real IPs (10.108.164.234 /
+		// 10.107.220.150), distinct per name — not a single stubbed 10.99.0.1.
+		if !strings.Contains(al.Detail, "qtype=") || !strings.Contains(al.Detail, "rcode=NOERROR") {
+			t.Fatalf("line %d detail must carry the qtype and rcode: %q", i+1, al.Detail)
+		}
+		// The coalescer stamps the querying client address on every real line
+		// (coalesce.go: `detail += " from=" + p.tuple.From`); a line without it
+		// is not the binary's real output.
+		if !strings.Contains(al.Detail, " from=") {
+			t.Fatalf("line %d detail must carry the client address (from=): %q", i+1, al.Detail)
+		}
+	}
+	// The A record for the proxy service carries the real answer (the kind
+	// run's actual endpoint IP, byte for byte from the evidence).
+	proxyA, ok := ParseLine([]byte(lines[0]))
+	if !ok {
+		t.Fatalf("the proxy A line must decode: %s", lines[0])
+	}
+	if !strings.Contains(proxyA.Detail, "answers=10.108.164.234") {
+		t.Fatalf("the proxy A line must carry the real answer, got %q", proxyA.Detail)
+	}
+}
+
 func TestParseLineRejectsWhatItCannotUse(t *testing.T) {
 	cases := map[string]string{
 		"empty":            "",

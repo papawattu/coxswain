@@ -62,6 +62,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/policy"
 	"github.com/papawattu/coxswain/pkg/memkey"
 )
 
@@ -706,8 +707,8 @@ func (r *LoopReconciler) ensureMemoryWriterServiceAccount(ctx context.Context, n
 			Name:      memoryWriterServiceAccountName,
 			Namespace: namespace,
 			Labels: map[string]string{
-				labelPartOf:                   partOfCoxswain,
-				"app.kubernetes.io/component": "memory-writer",
+				labelPartOf:              partOfCoxswain,
+				policy.ComponentLabelKey: "memory-writer",
 			},
 		},
 		AutomountServiceAccountToken: &noAutomount,

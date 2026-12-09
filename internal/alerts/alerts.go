@@ -75,6 +75,11 @@ const (
 	SourceKubeArmor = "kubearmor"
 	SourceEgress    = "egress-proxy"
 	SourceToolProxy = "tool-proxy"
+	// SourceDNSForwarder is the per-Loop DNS forwarder (I284 part 2 / D146 (a)):
+	// it RECORDS every DNS query the agent's code makes (name + answer) and
+	// forwards it to the cluster DNS. It never blocks (no verdict field) —
+	// enforcement stays with KubeArmor + the netpol fence.
+	SourceDNSForwarder = "dns-forwarder"
 )
 
 // Health is the relay's assessment of the stream(s) feeding one Loop. Only
@@ -233,7 +238,10 @@ func looksLikeAudit(line []byte) bool {
 	return strings.Contains(trimmed, `"Operation"`) ||
 		strings.Contains(trimmed, `"operation"`) ||
 		strings.Contains(trimmed, `"verdict"`) ||
-		strings.Contains(trimmed, `"tool"`)
+		strings.Contains(trimmed, `"tool"`) ||
+		// The DNS forwarder (I284 part 2) has no verdict/tool/Operation key:
+		// its discriminator is the source value.
+		strings.Contains(trimmed, SourceDNSForwarder)
 }
 
 // ParseLine decodes one log line from any of the audit sources. It is a
@@ -264,6 +272,11 @@ func ParseLine(line []byte) (Alert, bool) {
 	// minus verdict, with a tool/status pair instead.
 	case has(raw, "tool"), has(raw, "status"):
 		return parseToolProxy(raw)
+	// The DNS-forwarder record (internal/dnsforwarder.AuditRecord): the Q4
+	// envelope minus verdict and without a tool/status pair. Its discriminator
+	// is the source value (it carries no Operation/verdict/tool/status key).
+	case str(raw, "source") == SourceDNSForwarder:
+		return parseDNSForwarder(raw)
 	}
 	return Alert{}, false
 }
@@ -363,6 +376,31 @@ func toolProxyDetail(raw map[string]json.RawMessage, status int) string {
 		detail += ", policy=" + policy
 	}
 	return detail
+}
+
+// parseDNSForwarder decodes a DNS-forwarder audit record (internal/dnsforwarder).
+// It RECORDS a DNS query (name + answer); it never blocks, so Blocked is always
+// false (the forwarder carries no verdict — enforcement stays with KubeArmor +
+// the netpol fence).
+func parseDNSForwarder(raw map[string]json.RawMessage) (Alert, bool) {
+	ts, ok := parseTime(str(raw, "time"))
+	if !ok {
+		return Alert{}, false
+	}
+	al := Alert{
+		Time:          ts,
+		Action:        str(raw, "action"),
+		Operation:     "DNS",
+		Loop:          str(raw, "loop"),
+		LoopNamespace: str(raw, "namespace"),
+		Namespace:     str(raw, "namespace"),
+		Target:        str(raw, "target"),
+		Source:        firstNonEmpty(str(raw, "source"), SourceDNSForwarder),
+		Detail:        str(raw, "detail"),
+	}
+	// RECORDS, never blocks: no verdict field, so Blocked is false.
+	al.Blocked = false
+	return al, true
 }
 
 // kubeArmorTime reads the alert's own clock: UpdatedTime (RFC3339Nano) when

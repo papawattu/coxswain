@@ -25,16 +25,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/papawattu/coxswain/runner/testhelper"
 )
 
 // claimPathDir points claimWritePath at a DIRECTORY so os.WriteFile fails
 // deterministically (EISDIR) — the "unwritable termination log" fixture.
-func claimPathDir(t *testing.T) (string, func()) {
+// claimPathDir points claimWritePath at the returned DIRECTORY. t.TempDir()
+// cleans it up after the test.
+func claimPathDir(t *testing.T) string {
 	t.Helper()
 	p := t.TempDir()
 	old := claimWritePath
 	claimWritePath = p
-	return p, func() { claimWritePath = old }
+	t.Cleanup(func() { claimWritePath = old })
+	return p
 }
 
 // TestWriteClaimHappyWriteReturnsNil (T-44 AC1): a writable target writes the
@@ -126,16 +131,18 @@ func TestVerifyClaimReadback(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid strict claim round-trips", want, false},
-		{"valid claim with extra claim fields", `{"observedPhase":"Planning","status":"success","iteration":1,"planAttempt":0,"lessonsAvailable":false}`, false},
+		{"valid claim with extra claim fields",
+			`{"observedPhase":"Planning","status":"success","iteration":1,"planAttempt":0,"lessonsAvailable":false}`, false},
 		{"empty file is a failed write", "", true},
 		{"truncated JSON is a failed write", `{"observedPhase":"Planning","status":"suc`, true},
 		{"non-object JSON (a bare string) is a failed write", `"not an object"`, true},
 		{"non-object JSON (an array) is a failed write", `["not","an","object"]`, true},
-		{"status mismatch (round-trip broken) is a failed write", `{"observedPhase":"Planning","status":"blocked"}`, true},
-		{"observedPhase mismatch (round-trip broken) is a failed write", `{"observedPhase":"Implementing","status":"success"}`, true},
+		{"status mismatch (round-trip broken) is a failed write",
+			`{"observedPhase":"Planning","status":"blocked"}`, true},
+		{"observedPhase mismatch (round-trip broken) is a failed write",
+			`{"observedPhase":"Implementing","status":"success"}`, true},
 	}
 	for _, tc := range cases {
-		tc := tc
 		p := write("case-"+tc.name[:1]+".json", tc.content)
 		err := verifyClaimReadback(p, "success", "Planning")
 		if tc.wantErr && err == nil {
@@ -152,6 +159,27 @@ func TestVerifyClaimReadback(t *testing.T) {
 	}
 }
 
+// runPhaseWithUnwritableClaim (T-44) runs PhaseRun with claimWritePath at a
+// directory (the deterministic EISDIR failure) and returns the result plus
+// the fake model (so the test can assert the model-call count). prior, when
+// non-zero, is planted as the workspace result.json (the stored COMPLETED
+// claim a restart re-emits).
+func runPhaseWithUnwritableClaim(t *testing.T, ws string, prior *Result, phase string) (Result, *testhelper.FakeModel) {
+	t.Helper()
+	fake := s4FakeModel()
+	defer fake.Close()
+	claimPathDir(t)
+	writeDesiredPhase(t, ws, phase)
+	if prior != nil {
+		if err := writeResult(filepath.Join(ws, resultDirName, resultFileName), *prior); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := make(chan any)
+	return PhaseRun(PhaseConfig{Workspace: ws, Goal: "g", BaseURL: fake.URL, Model: "m",
+		PollInterval: 5 * time.Millisecond}, stop), fake
+}
+
 // TestPhaseRunFailedClaimWriteBlocksFreshRun (T-44 AC2): a fresh run whose
 // phase completes but whose claim write fails (claimWritePath at an
 // unwritable path) must return status=blocked naming the claim-write
@@ -160,19 +188,12 @@ func TestVerifyClaimReadback(t *testing.T) {
 // (first) with the completed status — it is the self-heal source the
 // restart-safety path re-emits.
 func TestPhaseRunFailedClaimWriteBlocksFreshRun(t *testing.T) {
-	fake := s4FakeModel()
-	defer fake.Close()
-	claimDir, cleanup := claimPathDir(t) // claimWritePath = a directory (EISDIR)
-	defer cleanup()
-
 	ws := t.TempDir()
-	writeDesiredPhase(t, ws, PhasePlanning)
-	stop := make(chan any)
-	res := PhaseRun(PhaseConfig{Workspace: ws, Goal: "g", BaseURL: fake.URL, Model: "m",
-		PollInterval: 5 * time.Millisecond}, stop)
+	res, _ := runPhaseWithUnwritableClaim(t, ws, nil, PhasePlanning)
 
 	if res.Status != statusBlocked {
-		t.Fatalf("fresh run with a failed claim write: status = %q, want %q (the run must not exit 0 with an empty termination message)", res.Status, statusBlocked)
+		t.Fatalf("fresh run with a failed claim write: status = %q, want %q (must not exit 0 with an empty "+
+			"termination message)", res.Status, statusBlocked)
 	}
 	if !strings.Contains(res.VerificationNotes, "claim write failed") {
 		t.Fatalf("VerificationNotes = %q, want it to name the claim-write failure", res.VerificationNotes)
@@ -188,7 +209,8 @@ func TestPhaseRunFailedClaimWriteBlocksFreshRun(t *testing.T) {
 		t.Fatalf("result.json is not JSON: %v", err)
 	}
 	if m["status"] != statusSuccess {
-		t.Fatalf("result.json status = %v, want %q (the self-heal source is the completed claim; the blocked status rides only the return)", m["status"], statusSuccess)
+		t.Fatalf("result.json status = %v, want %q (the self-heal source is the completed claim; the blocked status "+
+			"rides only the return)", m["status"], statusSuccess)
 	}
 	if m["observedPhase"] != PhasePlanning {
 		t.Fatalf("result.json observedPhase = %v, want %q", m["observedPhase"], PhasePlanning)
@@ -199,7 +221,6 @@ func TestPhaseRunFailedClaimWriteBlocksFreshRun(t *testing.T) {
 	if res.Status != "blocked" {
 		t.Fatalf("main.go's contract maps status %q to a non-1 exit; the status must be blocked", res.Status)
 	}
-	_ = claimDir
 }
 
 // TestPhaseRunFailedClaimWriteBlocksReEmit (T-44 AC3, the normal re-emit
@@ -208,22 +229,11 @@ func TestPhaseRunFailedClaimWriteBlocksFreshRun(t *testing.T) {
 // silent exit 0, and still make NO model call (the re-emit is the delivery,
 // not the work).
 func TestPhaseRunFailedClaimWriteBlocksReEmit(t *testing.T) {
-	fake := s4FakeModel()
-	defer fake.Close()
-	claimDir, cleanup := claimPathDir(t)
-	defer cleanup()
-
 	ws := t.TempDir()
-	writeDesiredPhase(t, ws, PhasePlanning)
 	// Plant a COMPLETED prior claim for the current phase (a first run that
 	// completed and the container restarted).
 	prior := Result{Status: statusSuccess, ObservedPhase: PhasePlanning, Summary: "prior"}
-	if err := writeResult(filepath.Join(ws, resultDirName, resultFileName), prior); err != nil {
-		t.Fatal(err)
-	}
-	stop := make(chan any)
-	res := PhaseRun(PhaseConfig{Workspace: ws, Goal: "g", BaseURL: fake.URL, Model: "m",
-		PollInterval: 5 * time.Millisecond}, stop)
+	res, fake := runPhaseWithUnwritableClaim(t, ws, &prior, PhasePlanning)
 
 	if res.Status != statusBlocked {
 		t.Fatalf("re-emit with a failed claim write: status = %q, want %q (no silent exit 0)", res.Status, statusBlocked)
@@ -232,9 +242,9 @@ func TestPhaseRunFailedClaimWriteBlocksReEmit(t *testing.T) {
 		t.Fatalf("VerificationNotes = %q, want it to name the claim-write failure", res.VerificationNotes)
 	}
 	if len(fake.Requests) != 0 {
-		t.Fatalf("re-emit made %d model calls, want 0 (the prior claim is complete; only the delivery failed)", len(fake.Requests))
+		t.Fatalf("re-emit made %d model calls, want 0 (the prior claim is complete; only the delivery failed)",
+			len(fake.Requests))
 	}
-	_ = claimDir
 }
 
 // TestPhaseRunFailedClaimWriteBlocksReEmitReCommit (T-44 AC3, the re-commit
@@ -245,29 +255,18 @@ func TestPhaseRunFailedClaimWriteBlocksReEmit(t *testing.T) {
 // as a blocked status naming the claim-write failure — the second re-emit
 // call site carries the same guarantee as the first.
 func TestPhaseRunFailedClaimWriteBlocksReEmitReCommit(t *testing.T) {
-	fake := s4FakeModel()
-	defer fake.Close()
-	claimDir, cleanup := claimPathDir(t)
-	defer cleanup()
-
 	ws := t.TempDir() // NOT a git repo: commitWorkspace fails (no evidence)
-	writeDesiredPhase(t, ws, PhaseImplementing)
 	prior := Result{Status: statusSuccess, ObservedPhase: PhaseImplementing, Summary: "no headCommit"}
-	if err := writeResult(filepath.Join(ws, resultDirName, resultFileName), prior); err != nil {
-		t.Fatal(err)
-	}
-	stop := make(chan any)
-	res := PhaseRun(PhaseConfig{Workspace: ws, Goal: "g", BaseURL: fake.URL, Model: "m",
-		PollInterval: 5 * time.Millisecond}, stop)
+	res, fake := runPhaseWithUnwritableClaim(t, ws, &prior, PhaseImplementing)
 
 	if res.Status != statusBlocked {
 		t.Fatalf("re-commit re-emit with a failed claim write: status = %q, want %q", res.Status, statusBlocked)
 	}
 	if !strings.Contains(res.VerificationNotes, "claim write failed") {
-		t.Fatalf("VerificationNotes = %q, want the claim-write failure (the commit failure's note is replaced by the delivery failure, which is the operator-visible channel)", res.VerificationNotes)
+		t.Fatalf("VerificationNotes = %q, want the claim-write failure (the commit failure's note is replaced by "+
+			"the delivery failure, the operator-visible channel)", res.VerificationNotes)
 	}
 	if len(fake.Requests) != 0 {
 		t.Fatalf("re-emit made %d model calls, want 0", len(fake.Requests))
 	}
-	_ = claimDir
 }

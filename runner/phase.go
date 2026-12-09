@@ -389,12 +389,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
 				res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-				if err := writeClaim(claimPath, res); err != nil {
-					// T-44: a re-emit whose delivery failed must not exit 0
-					// silently (the operator's only read channel is the claim).
-					res.Status = statusBlocked
-					res.VerificationNotes = claimWriteFailedNote(err)
-				}
+				writeClaimOrBlock(claimPath, &res)
 				return res
 			}
 		}
@@ -402,14 +397,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// on the workspace volume (the operator's gate reads it from
 		// status.progress). Set it BEFORE the writeClaim call.
 		res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-		if err := writeClaim(claimPath, res); err != nil {
-			// T-44: a re-emit whose delivery failed must not exit 0 silently
-			// (the operator's only read channel is the claim; the exit-1 +
-			// kubelet restart re-tries the delivery, and result.json is still
-			// the self-heal source).
-			res.Status = statusBlocked
-			res.VerificationNotes = claimWriteFailedNote(err)
-		}
+		writeClaimOrBlock(claimPath, &res)
 		return res
 	}
 
@@ -527,13 +515,10 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		res.Status = statusBlocked
 		res.VerificationNotes = fmt.Sprintf("write result: %v", err)
 	}
-	if err := writeClaim(claimPath, res); err != nil {
-		// T-44: the phase work is complete (or was already blocked) but the
-		// delivery failed — the run must exit 1 (the blocked status under
-		// main.go's contract), not 0 with an empty termination message.
-		res.Status = statusBlocked
-		res.VerificationNotes = claimWriteFailedNote(err)
-	}
+	// T-44: the phase work is complete (or was already blocked); a failed
+	// claim write is a blocked run (exit 1 under main.go's contract), not a
+	// silent exit 0 with an empty termination message.
+	writeClaimOrBlock(claimPath, &res)
 	return res
 }
 
@@ -928,7 +913,22 @@ func verifyClaimReadback(path, wantStatus, wantPhase string) error {
 // claim write failed: it names the failure (why the run is blocked) and
 // points at the self-heal source (the PVC result.json the restart re-emits).
 func claimWriteFailedNote(err error) string {
-	return fmt.Sprintf("claim write failed: %v; the phase work completed — the full claim is on the workspace result.json", err)
+	return "claim write failed: " + err.Error() +
+		"; the phase work completed — the full claim is on the workspace result.json"
+}
+
+// writeClaimOrBlock (T-44) is the terminating paths' claim write: it writes
+// the claim, and if the delivery fails it BLOCKS the result in place — a
+// failed claim write is a failed delivery, and a terminating path must not
+// exit 0 with an empty termination message (cmd/main.go maps blocked ->
+// exit 1; the failed write is named in VerificationNotes, and the workspace
+// result.json remains the self-heal source). The re-emit and fresh-run call
+// sites all share this one guarantee.
+func writeClaimOrBlock(claimPath string, res *Result) {
+	if err := writeClaim(claimPath, *res); err != nil {
+		res.Status = statusBlocked
+		res.VerificationNotes = claimWriteFailedNote(err)
+	}
 }
 
 // commitWorkspace (S5a, B3; I47) commits the workspace repo's uncommitted

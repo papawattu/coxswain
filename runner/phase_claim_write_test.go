@@ -20,6 +20,7 @@ package runner
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,8 +143,8 @@ func TestVerifyClaimReadback(t *testing.T) {
 		{"observedPhase mismatch (round-trip broken) is a failed write",
 			`{"observedPhase":"Implementing","status":"success"}`, true},
 	}
-	for _, tc := range cases {
-		p := write("case-"+tc.name[:1]+".json", tc.content)
+	for i, tc := range cases {
+		p := write(fmt.Sprintf("case-%d.json", i), tc.content)
 		err := verifyClaimReadback(p, "success", "Planning")
 		if tc.wantErr && err == nil {
 			t.Errorf("%s: verifyClaimReadback = nil error, want non-nil (content: %s)", tc.name, tc.content)

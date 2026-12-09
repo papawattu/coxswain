@@ -15,6 +15,7 @@
 ## Testing
 
 - **[EVIL-AGENT-E2E.md](EVIL-AGENT-E2E.md)** — Running the evil-agent e2e: what its probes prove, what the harness needs (and what is not in the repo yet), the verdict words, where the evidence goes, and the known gaps from the post-merge review.
+- **[EVIDENCE-CAPTURES.md](EVIDENCE-CAPTURES.md)** — The raw evidence capture header convention (`# sha:` / `# NOTE`): how a saved log or `kubectl` output carries its provenance, the `.samples/` file layout, and how evidence claims cite it.
 
 ## Design (ADR)
 

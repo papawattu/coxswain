@@ -492,7 +492,9 @@ func TestWriteClaimCarriesIteration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "claim.json")
 	res := Result{Status: statusSuccess, ObservedPhase: PhaseImplementing,
 		HeadCommit: "abc", Iteration: 2}
-	writeClaim(path, res)
+	if err := writeClaim(path, res); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -572,8 +574,10 @@ func TestWriteClaimCarriesLessonsAvailable(t *testing.T) {
 	// which would make the operator's strict-JSON parse of the field fall
 	// through to the zero value (false) and skip every write).
 	path := filepath.Join(t.TempDir(), "claim.json")
-	writeClaim(path, Result{Status: statusSuccess, ObservedPhase: PhaseImplementing,
-		HeadCommit: "abc"})
+	if err := writeClaim(path, Result{Status: statusSuccess, ObservedPhase: PhaseImplementing,
+		HeadCommit: "abc"}); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -644,7 +648,9 @@ func TestWriteClaimCarriesPlanMismatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "claim.json")
 	res := Result{Status: statusBlocked, ObservedPhase: PhaseImplementing,
 		PlanMismatch: true, VerificationNotes: "PlanMismatch: hash A does not match approved hash B"}
-	writeClaim(path, res)
+	if err := writeClaim(path, res); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

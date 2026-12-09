@@ -98,7 +98,7 @@ func TestEntrypointHonoursPlanMaxBytes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".coxswain", "desired-phase"), []byte("Planning"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin)
+	cmd := exec.Command(bin, "-termination-log", filepath.Join(t.TempDir(), "claim.json"))
 	cmd.Env = append(os.Environ(), "COX_GOAL=g", "COX_MODEL_BASE_URL="+srv.URL,
 		"COX_WORKSPACE="+ws, "COX_PLAN_MAX_BYTES=2048")
 	if err := cmd.Start(); err != nil {

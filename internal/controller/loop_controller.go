@@ -3534,7 +3534,7 @@ func (r *LoopReconciler) syncBaseCommitAtEntry(ctx context.Context, loop *coxv1a
 // A read error is returned to the caller (fail the pass and requeue) rather
 // than silently writing a possibly-stale status.
 //
-// I284 round-3 (D146 (a)): the stored object at rv 5027 genuinely lost
+// Round 3 of the #572 review: the stored object at rv 5027 genuinely lost
 // baseCommit between a pinned read and a later status write, but the writer
 // that cleared it is UNKNOWN — the incident's timeline does not fit the
 // operator's graft sites (the Loop was phase Failed; F93a returns early on a

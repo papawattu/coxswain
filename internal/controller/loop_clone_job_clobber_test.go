@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// I284 / D146 (a), round 3 / D146 (a): the stored Loop at rv 5027 genuinely
+// The stored Loop at rv 5027 genuinely
 // lost status.baseCommit between a pinned read (rv 3722, baseCommit set) and
 // a later status write. The reviewer's round-3 finding (I76) is that the
 // writer that cleared it is UNKNOWN — the incident's timeline does not fit the
@@ -58,7 +58,7 @@ import (
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 )
 
-var _ = Describe("I284: the baseCommit clear is rejected by the API (round 3, D146 (a))", func() {
+var _ = Describe("the baseCommit clear is rejected by the API (round 3)", func() {
 	ctx := context.Background()
 
 	const pinnedSHA = "b4b202dc5a4c0f820e965505f9f9a8d91b7b1fbe"
@@ -147,7 +147,7 @@ var _ = Describe("I284: the baseCommit clear is rejected by the API (round 3, D1
 
 		// A JSON-patch remove drops the key from the incoming status. The
 		// field-level rule is evaluated only for keys present in the payload,
-		// so only the status-level rule can catch this (I284 round 2): the
+		// so only the status-level rule can catch this (added in round 2): the
 		// apiserver must refuse the removal and the stored SHA must survive.
 		fk := getLoop()
 		err := k8sClient.Status().Patch(ctx, fk, client.RawPatch(types.JSONPatchType,

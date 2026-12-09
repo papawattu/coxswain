@@ -1133,7 +1133,7 @@ type CheckpointStatus struct {
 
 // LoopStatus defines the observed state of a Loop.
 //
-// baseCommit is immutable once set (ADR-0005 D10, I284): the field-level
+// baseCommit is immutable once set (ADR-0005 D10): the field-level
 // transition rule on status.baseCommit is evaluated only when the key is
 // present in the incoming payload, so removing the key (a JSON-patch `remove`
 // or a merge-patch `null`) would bypass it. This status-level rule covers the

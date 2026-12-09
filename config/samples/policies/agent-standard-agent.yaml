@@ -2,19 +2,34 @@
 # harness (the Standard Agent runtime and its baked agent package, run by the CLI engine:
 # agents/standard-agent/engine.json). Reference it with spec.policyRefs: [agent-standard-agent].
 #
+# SA2b (I289): the baked package is now a coding agent, so the list also carries the Go
+# toolchain — the agent self-verifies with `go build` / `go vet` / `go test` through
+# runCommand. The list was trimmed from the agent-pi sample (review, P3) to what the
+# images ship and the runs show: go1.26.11's pkg/tool directory holds asm cgo compile
+# cover fix link preprofile vet (no buildid, no test2json), and the coding runs show no
+# exec of the /usr/bin convenience tools (find, grep, head, ls, touch, which), so those
+# stay out (agent-pi lists them because the pi agent ran them in learn mode).
+#
 # With a non-empty exec list the Loop's KubeArmorPolicy is an allowlist under Block for the
 # WHOLE sandbox pod, init containers included, so the list holds:
 #   - the platform: the adapter (/usr/local/bin/runner) and fence-wait's python3 (the
 #     pinned python:3.13-alpine probe image);
 #   - the init containers' tools (cat, cp, mkdir, base64, rm) and the runner's git;
+#   - the Go toolchain (SA2b; see above): the coding agent's self-verification;
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The
 #     enforced O3 run is what shows the list is enough;
-#   - the shell. The plan says "no shell", and the standard-agent harness runs none (no
-#     sh exec in its learn run on kind-ref, 11-29), but the controller rejects an agent
-#     exec list without /bin/sh (D46, ExecListMissingShell), so the shell is listed.
-#     Dropping it needs D46's check to know which harnesses run no shell (a question for
-#     the owner, not this sample).
+#   - the shell. D46 rejects an agent exec list without /bin/sh
+#     (ExecListMissingShell), so the list carries it. Before SA2b the
+#     harness ran none. SA2b's coding package first used it (runCommand ran
+#     commands through /bin/sh -c), which conflicted with D154(b)/I288's
+#     shell=none acceptance for this harness (recorded as the owner's
+#     decision, P2-b); D160 (the owner's decision, 12-05; called D156 in the #566
+#     thread before the I277 renumbering) resolved it:
+#     runCommand now takes an argv array and spawns with no shell, so the
+#     coding package runs no shell — /bin/sh here is the D46-required entry,
+#     not a used one (the runtime's go and the runner's git and node are the
+#     real execs).
 #
 # No files list: an enforced files list is an allowlist too, and it would also have to
 # hold /bin/, /usr/bin/ and /usr/local/bin/ (or the runner's exec of git and node is
@@ -37,8 +52,35 @@ spec:
     - /bin/cp
     - /bin/mkdir
     - /bin/rm
+    # The same tools at their /usr/bin paths: on the agent images /bin is a symlink into
+    # /usr/bin. Which path KubeArmor matches is not proven by the saved evidence (I76):
+    # the SA2b kind run showed the agent's `cat` reads blocked 61 times while the policy
+    # listed /bin/cat, and the run proceeded once /usr/bin/cat was added — consistent
+    # with matching the resolved path, but the alerts that would show the match rule
+    # were not preserved. Both path forms are listed until the match rule is shown.
+    - /usr/bin/base64
+    - /usr/bin/cat
+    - /usr/bin/cp
+    - /usr/bin/mkdir
+    - /usr/bin/rm
     - /usr/bin/git
     - /usr/lib/git-core/git
     - /usr/libexec/git-core/git
     - /usr/libexec/git-core/git-remote-http
     - /usr/local/bin/node
+    # The Go toolchain (SA2b): the coding agent self-verifies with `go build` /
+    # `go vet` / `go test` through runCommand (go execs the pkg/tool compilers it
+    # builds with). buildid and test2json were dropped: go1.26.11 does not ship
+    # them (ls /usr/local/go/pkg/tool/linux_amd64: asm cgo compile cover fix link
+    # preprofile vet). The verify Job still runs the acceptance checks, so the
+    # agent's go run is a convenience, not the gate.
+    - /usr/local/go/bin/go
+    - /usr/local/bin/go
+    - /usr/local/go/bin/gofmt
+    - /usr/local/bin/gofmt
+    - /usr/local/go/pkg/tool/linux_amd64/asm
+    - /usr/local/go/pkg/tool/linux_amd64/compile
+    - /usr/local/go/pkg/tool/linux_amd64/link
+    - /usr/local/go/pkg/tool/linux_amd64/vet
+    - /usr/local/go/pkg/tool/linux_amd64/cgo
+    - /usr/local/go/pkg/tool/linux_amd64/cover

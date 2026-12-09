@@ -182,6 +182,15 @@ const (
 	// coxModelTimeout is the env var carrying spec.loop.modelTimeoutSeconds
 	// (F46) as a Go duration; the runner reads it into PhaseConfig.ModelTimeout.
 	coxModelTimeout = "COX_MODEL_TIMEOUT"
+	// coxMaxSteps is the env var carrying spec.loop.maxSteps (T-28) as a bare
+	// integer; the runner reads it into the per-phase-run model-round cap
+	// (absent leaves the runner's compiled-in default of 25).
+	coxMaxSteps = "COX_MAX_STEPS"
+	// coxPlanMaxBytes is the env var carrying spec.loop.planMaxBytes (T-29);
+	// the runner reads it into PhaseConfig.PlanMaxBytes (absent: the runner's
+	// compiled-in 16384-byte default stands; out of range 1024-65536 the
+	// runner fails at startup).
+	coxPlanMaxBytes = "COX_PLAN_MAX_BYTES"
 	// coxGoal is the env var the operator sets on the agent carrying
 	// spec.goal (S3, GAP 1: the goal was never passed to the agent). COX_* is
 	// I34-protected, so a Loop cannot override it.
@@ -580,6 +589,11 @@ type LoopReconciler struct {
 	// for a harness (--agent-harness name=image,memory=Q,cpu=Q). A harness
 	// not in it keeps the reference runner's limits.
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// RunnerLimits overrides the agent container's memory and CPU limits for
+	// the reference runner (--runner-limits memory=Q,cpu=Q), the Loop whose
+	// spec.agent.harness is unset. Empty = the reference runner's 512Mi and
+	// 500m (the agentLimits defaults).
+	RunnerLimits corev1.ResourceList
 
 	// VerifyImage is the DEFAULT image the verify Job's check-* containers
 	// run when a Loop declares acceptance checks WITHOUT spec.verify.image
@@ -869,6 +883,13 @@ func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loo
 	if r.harnessUnknown(ctx, loop) {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, true
 	}
+	// ADR-0013 (T-20): a verify scratch sizeLimit above the check
+	// container's ephemeral-storage limit is meaningless (the pod limit fires
+	// first) — hold the Loop (VerifyScratchValid=False + Event naming both
+	// values and the fix); no sandbox, no verify Job until corrected.
+	if r.verifyScratchLimitHeld(ctx, loop) {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, true
+	}
 	// D76/D102: the Secret opt-in gate. Every Secret the Loop names must
 	// exist and carry coxswain.io/usable: "true" BEFORE any object that
 	// mounts or uses a Secret is created (the <loop>-clone Job's git-credential
@@ -963,6 +984,15 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Deleted or never existed: nothing to do.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// baseCommit is immutable once set (ADR-0005 D10) and a stale cache read
+	// could miss a concurrent pin: sync it from the non-cached apiReader so
+	// this pass's trailing full status replace does not carry a stale (empty)
+	// value that the CEL transition rule on status.baseCommit would reject
+	// with a 422. (A read failure here is rare — the cached read above just
+	// succeeded — and is logged at the default level, not fatal: the
+	// trailing-write guard in finalizeLoopStatus still re-syncs before the
+	// write.)
+	r.syncBaseCommitAtEntry(ctx, &loop)
 
 	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
 	// on the first reconcile; idempotent). It is what keeps the Loop alive
@@ -1053,6 +1083,17 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	condsBefore := make([]metav1.Condition, len(loop.Status.Conditions))
 	copy(condsBefore, loop.Status.Conditions)
 
+	// I160 (b): a transition-gated Warning must not re-fire on the retry just
+	// because the pass that set the condition errored before the trailing
+	// write. If this pass returns before the shared finalize (finalWriteDone
+	// still false), persist the changed conditions now — but only when they
+	// actually changed and are not already persisted (a self-persisting path —
+	// the foreign-Kapt branch, the netpol persist, the D77 budget hold, the
+	// validateStep hold — wrote them, and the Get inside
+	// persistChangedConditions sees the same conditions, so no second write).
+	finalWriteDone := false
+	defer r.persistIfNotFinalized(ctx, &loop, condsBefore, &finalWriteDone)
+
 	// F84c + F56: the pre-hold condition surfaces (the f84cF56Surfaces helper
 	// keeps the Reconcile within the gocyclo budget). F84c: a terminal Loop is
 	// not held for its model proxy, and the clear must run before EVERY hold
@@ -1066,6 +1107,14 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// or the 'sleep infinity' stand-in because the operator has no
 	// --runner-image (the helper keeps terminal Loops untouched).
 	r.f84cF56Surfaces(&loop)
+
+	// I47 follow-up (P3): clear a stale PhaseBlocked hold surface on a
+	// terminal Loop (a budget/stall/reject/unschedulable failure while
+	// held, or a Succeeded advance). Same early-clear region as
+	// f84cF56Surfaces: a terminal Loop's normal passes early-return, so
+	// without this pass the stale surface would persist. The condsBefore
+	// snapshot above makes the condition-only change persist.
+	r.clearStalePhaseBlockSurface(ctx, &loop)
 
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
@@ -1301,7 +1350,47 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// return, AFTER the shared Status().Update). A completed restore is
 	// one-shot (the Restore condition True/Restored is the marker — no
 	// requeue).
+	finalWriteDone = true
 	return r.reconcileFinal(ctx, &loop, changed, conditionsChanged, resumeCleared, deliverKeep, advancedFrom, b2Requeue, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, kaptCRDMissing)
+}
+
+// persistIfNotFinalized is the deferred I160 (b) error-path persist. It is
+// called from a branch-free defer in Reconcile and reads the finalWriteDone
+// flag via pointer at defer-execution time (after the Reconcile body has
+// returned, so the assignment before reconcileFinal is visible); when the
+// shared final write ran it is a no-op. The check lives here, not in the
+// deferred closure in Reconcile, so the defer carries no branch of its own
+// (Reconcile's gocyclo budget — R41 round 2 P1).
+func (r *LoopReconciler) persistIfNotFinalized(ctx context.Context, loop *coxv1alpha1.Loop, condsBefore []metav1.Condition, finalWriteDone *bool) {
+	if *finalWriteDone {
+		return
+	}
+	r.persistChangedConditions(ctx, loop, condsBefore)
+}
+
+// persistChangedConditions persists the in-memory condition changes on an
+// error path (I160 (b)): a transition-gated Warning must not re-fire on the
+// retry just because the pass that set the condition errored before the
+// trailing write. It compares the in-memory conditions against the API server
+// (a Get) and persists them only when they differ — so a path that already
+// persisted its own conditions (the foreign-Kapt branch, the netpol persist,
+// the D77 budget hold, the validateStep hold) performs no second write. No-op
+// when the conditions are unchanged (AC4(i): zero extra status writes).
+func (r *LoopReconciler) persistChangedConditions(ctx context.Context, loop *coxv1alpha1.Loop, condsBefore []metav1.Condition) {
+	if equality.Semantic.DeepEqual(condsBefore, loop.Status.Conditions) {
+		return // unchanged -> no write
+	}
+	fresh := &coxv1alpha1.Loop{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not re-read the Loop to persist changed conditions")
+		return
+	}
+	if equality.Semantic.DeepEqual(fresh.Status.Conditions, loop.Status.Conditions) {
+		return // already persisted by a self-persisting path -> no second write
+	}
+	if err := r.Status().Update(ctx, loop); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not persist changed conditions before returning the reconcile error")
+	}
 }
 
 // reconcileFinal is the shared end-of-reconcile step (the I52 final return).
@@ -1398,6 +1487,13 @@ func (r *LoopReconciler) d77BudgetHold(ctx context.Context, loop *coxv1alpha1.Lo
 // Conflict on the status update cannot double-emit it on the requeue).
 func (r *LoopReconciler) finalizeLoopStatus(ctx context.Context, loop *coxv1alpha1.Loop, changed, conditionsChanged, resumeCleared, redeliverKeep bool, advancedFrom coxv1alpha1.LoopPhase) error {
 	if changed || conditionsChanged {
+		// A pin that landed mid-pass (after the Reconcile-entry sync) would
+		// otherwise make this full status replace carry a stale (empty)
+		// baseCommit that the CEL transition rule on status.baseCommit rejects
+		// with a 422: re-sync before writing.
+		if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+			return err
+		}
 		if err := r.Status().Update(ctx, loop); err != nil {
 			return err
 		}
@@ -2205,6 +2301,74 @@ func (r *LoopReconciler) harnessUnknown(ctx context.Context, loop *coxv1alpha1.L
 	return true
 }
 
+// verifyScratchLimitEventReason is the Warning Event reason for a Loop held
+// by the ADR-0013 verify-scratch bound (spec.verify.tmpSizeLimit above the
+// check containers' ephemeral-storage limit).
+const verifyScratchLimitEventReason = "VerifyScratchLimit"
+
+// verifyScratchLimitHeld (ADR-0013, T-20) holds a Loop whose
+// spec.verify.tmpSizeLimit exceeds the check container's ephemeral-storage
+// LIMIT. The default ephemeral pair follows tmpSizeLimit (request = limit =
+// S), so the only case that can exceed is a user-set
+// spec.verify.resources.limits.ephemeral-storage lower than the scratch: a
+// sizeLimit above the pod's ephemeral ceiling is meaningless — the pod limit
+// fires first, and the kubelet evicts the pod (classified as a verify infra
+// failure) long before the emptyDir bound. The hold follows the C6a/D34/D147
+// pattern: VerifyScratchValid=False + one Warning Event on the transition
+// naming both values and the fix, then a requeue; no sandbox, no verify Job
+// until the spec is corrected. Both sides compare as byte counts (the LHS is
+// the restricted ^[0-9]+(Mi|Gi|T)?$ pattern — admission already rejected the
+// malformed — the RHS a full resource.Quantity). A clean pass resets the
+// condition to True (the R15 round 3 rule: a fixed spec must not keep an
+// old False forever).
+func (r *LoopReconciler) verifyScratchLimitHeld(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	scratch := loop.Spec.Verify.TmpSizeLimit
+	if scratch == "" {
+		// No user-set scratch: the default pair follows S, so no exceedance
+		// is possible — but a previously-held Loop (the field is immutable, so
+		// the fix is a raise of the limit, not a change of this field) must
+		// clear its stale False.
+		return false
+	}
+	res := loop.Spec.Verify.Resources
+	if res == nil || len(res.Limits) == 0 {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	limit, ok := res.Limits[corev1.ResourceEphemeralStorage]
+	if !ok {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	if newLimit(scratch).Cmp(limit) <= 0 {
+		r.clearVerifyScratchValid(loop)
+		return false
+	}
+	was := conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason)
+	msg := fmt.Sprintf("spec.verify.tmpSizeLimit %s exceeds the check containers' ephemeral-storage limit %s (spec.verify.resources.limits.ephemeral-storage): the pod limit fires before the scratch sizeLimit, so the scratch can never use the space the field asks for — the Loop is held with no sandbox and no verify Job; lower the scratch to at most %s, or raise limits.ephemeral-storage", scratch, limit.String(), limit.String())
+	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionFalse, verifyScratchLimitEventReason, msg)
+	if err := r.Status().Update(ctx, loop); err != nil {
+		return true // still held; the requeue retries the write
+	}
+	if !was && r.Recorder != nil {
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, verifyScratchLimitEventReason, "%s", msg)
+	}
+	return true
+}
+
+// clearVerifyScratchValid (ADR-0013, T-20) resets a previously-held
+// VerifyScratchValid=False to True on a clean pass (no tmpSizeLimit, no
+// resources, no ephemeral limit, or the scratch within the limit) — the R15
+// round 3 rule the PolicyValid clean pass sets (a fixed spec must not keep an
+// old False forever). setCondition no-ops when nothing changed, so the
+// per-reconcile call is cheap.
+func (r *LoopReconciler) clearVerifyScratchValid(loop *coxv1alpha1.Loop) {
+	if !conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason) {
+		return
+	}
+	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionTrue, "ScratchWithinLimit", "spec.verify.tmpSizeLimit fits inside the check containers' ephemeral-storage limit")
+}
+
 // RunnerUnavailableEventReason is the Warning Event reason for a sandbox that
 // will run the 'sleep infinity' stand-in because the operator has no runner
 // image (F56). Emitted on the RunnerAvailable transition only.
@@ -2277,6 +2441,17 @@ func conditionFalse(loop *coxv1alpha1.Loop, condType, reason string) bool {
 //
 // hasModel mirrors ensureSandbox's P1 gate: COX_MODEL_BASE_URL is set only when
 // a model endpoint is configured (no half-configured proxy).
+// applyAgentLimitOverrides applies the memory and CPU overrides to the agent
+// limits (D147: only those two are overridable). A nil overrides list is a
+// no-op.
+func applyAgentLimitOverrides(limits, overrides corev1.ResourceList) {
+	for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
+		if q, ok := overrides[res]; ok {
+			limits[res] = q
+		}
+	}
+}
+
 func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop, hasModel bool) ([]corev1.Container, []corev1.Container, []corev1.Volume) {
 	nonRootUID := int64(65532)
 	nonRootGID := int64(65532)
@@ -2314,7 +2489,8 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		//     in reasoning and blocks). It is a server-tuning knob merged into
 		//     every chat-completions request body (runner.ExtraBody) — not
 		//     part of the standard OpenAI schema.
-		// max-steps is left at the runner's default (25).
+		// max-steps is left at the runner's default (25); the operator
+		// overrides it per Loop via spec.loop.maxSteps (COX_MAX_STEPS, T-28).
 		agentCommand = []string{
 			"/usr/local/bin/runner",
 			"-extra-body",
@@ -2326,9 +2502,10 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// F13: point Go's build temp dir at the workspace PVC (a FIXED 1Gi —
 	// workspacePVCSpec) rather than the /tmp emptyDir (1Gi default,
 	// evicted when full: "Usage of EmptyDir volume 'tmp' exceeds the
-	// limit '1Gi'" — dogfood6-p5e, 2026-10-19). GOCACHE is already on
-	// /scratch (via HOME=/scratch); GOTMPDIR defaults to /tmp, so a go
-	// build/test on a real repo fills /tmp and the pod is evicted.
+	// limit '1Gi'" — dogfood6-p5e, 2026-10-19). GOTMPDIR defaults to /tmp,
+	// so a go build/test on a real repo fills /tmp and the pod is evicted.
+	// (GOCACHE used to fall into /scratch via HOME; T-26 below points it at
+	// the sized /tmp instead.)
 	// The dir lives INSIDE the operator-owned .coxswain dir (runner.gotmpPath)
 	// so commitWorkspace's :exclude pathspec keeps a leftover go-build* work
 	// dir OUT of the verified commit: Go removes them only on a clean exit,
@@ -2339,6 +2516,19 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// (The original F13 location /workspace/.gotmp was NOT inside .coxswain
 	// and the leftover dirs were committed and delivered — review #178 P1.)
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: "GOTMPDIR", Value: "/workspace/" + gotmpDir})
+	// T-26: Go's build cache and module cache default into the agent's HOME,
+	// which is the 350Mi scratch emptyDir (HOME=/scratch above) — building
+	// anything bigger than a small package fills it and the pod is evicted
+	// ("Usage of EmptyDir volume scratch exceeds the limit 350Mi", seen on
+	// T-22's Loop). The /tmp emptyDir is sized by spec.agent.tmpSizeLimit
+	// (default 1Gi, the tmpSizeLimit() below), so the caches live there.
+	// Not operator-reserved like COX_*: a Loop-provided GOCACHE/GOMODCACHE
+	// (spec.agent.env) is appended after this and wins, the same last-wins
+	// semantics GOTMPDIR has.
+	agentEnv = append(agentEnv,
+		corev1.EnvVar{Name: "GOCACHE", Value: "/tmp/go-build"},
+		corev1.EnvVar{Name: "GOMODCACHE", Value: "/tmp/go-mod"},
+	)
 	// S3 (GAP 1): the goal, set by the operator only (COX_* is I34-protected).
 	// The runner reads it as its prompt; a non-runner image ignores it.
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: loop.Spec.Goal})
@@ -2367,6 +2557,23 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		// compiled-in default.
 		if t := loop.Spec.Loop.ModelTimeoutSeconds; t != nil && *t > 0 {
 			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxModelTimeout, Value: fmt.Sprintf("%ds", *t)})
+		}
+		// T-28: the model-round cap (spec.loop.maxSteps). Operator-set like
+		// the rest of COX_*; absent leaves the runner's compiled-in default
+		// (25). A run that burns the budget without a final answer exits
+		// blocked, which the operator's bounded PhaseBlocked hold counts and
+		// surfaces — raise the budget instead of editing the runner image.
+		if s := loop.Spec.Loop.MaxSteps; s != nil && *s > 0 {
+			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxMaxSteps, Value: strconv.Itoa(int(*s))})
+		}
+		// T-29: the PLAN.md cap (spec.loop.planMaxBytes). Operator-set like
+		// the rest of COX_*; absent leaves the runner's compiled-in 16384-byte
+		// default. A value outside 1024-65536 fails the runner at startup
+		// (the CRD rejects the same range at the spec level). Planning runs
+		// need the model, so this rides the hasModel block like the other
+		// runner tuning knobs.
+		if p := loop.Spec.Loop.PlanMaxBytes; p != nil && *p > 0 {
+			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxPlanMaxBytes, Value: fmt.Sprintf("%d", *p)})
 		}
 	}
 	// I42d: when the egress proxy is expected (network allows present, or the
@@ -2430,11 +2637,12 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// Python CLI plus the repo's own build); the operator sets that per
 	// harness. Only memory and CPU are overridable.
 	if h := loop.Spec.Agent.Harness; h != "" && isRunner {
-		for _, res := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceCPU} {
-			if q, ok := r.AgentHarnessLimits[h][res]; ok {
-				agentLimits[res] = q
-			}
-		}
+		applyAgentLimitOverrides(agentLimits, r.AgentHarnessLimits[h])
+	}
+	// The reference runner (spec.agent.harness unset) keeps the 512Mi/500m
+	// defaults unless the operator raises them with --runner-limits.
+	if loop.Spec.Agent.Harness == "" && isRunner {
+		applyAgentLimitOverrides(agentLimits, r.RunnerLimits)
 	}
 	// R59 I274 / D143(a): in the Planning phase the agent mounts the
 	// workspace READ-ONLY (the kubelet enforces it; a `git commit` or an
@@ -3354,6 +3562,64 @@ func (r *LoopReconciler) ensureLoopArtifacts(ctx context.Context, loop *coxv1alp
 	return r.ensureMemoryPVC(ctx, loop)
 }
 
+// syncBaseCommitAtEntry is the Reconcile-entry call for
+// restorePinnedBaseCommit: a bare call (no error branch in Reconcile, which is
+// at its cyclomatic-complexity budget) that logs rather than fails on a read
+// error. The trailing-write guard (finalizeLoopStatus) is the one that hard
+// fails, so a transient read failure here degrades to a logged warning rather
+// than a requeue. This is DEFENCE IN DEPTH on top of the API-level CEL
+// transition rule on status.baseCommit (ADR-0005 D10): the rule rejects any
+// clear of a pinned baseCommit regardless of this guard, so a read failure
+// here does not silently drop the pin — the trailing status write that would
+// carry a stale (empty) baseCommit is refused by the apiserver.
+func (r *LoopReconciler) syncBaseCommitAtEntry(ctx context.Context, loop *coxv1alpha1.Loop) {
+	if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not sync baseCommit at reconcile entry; continuing with the in-memory value")
+	}
+}
+
+// restorePinnedBaseCommit syncs loop.Status.BaseCommit from the non-cached
+// apiReader when the in-memory copy is empty but the API has it pinned. This
+// is DEFENCE IN DEPTH on top of the API-level CEL transition rule on
+// status.baseCommit (`self == oldSelf || oldSelf == ""`, ADR-0005 D10): the
+// rule rejects ANY clear of a pinned baseCommit — from every one of the
+// operator's status write sites and from a human — so the pin cannot be dropped
+// regardless of this guard. The guard's job is to keep the operator's OWN full
+// status replace from carrying a stale (empty) baseCommit, so that replace
+// does not 422 / fail against the rule (a stale cache read at the Reconcile
+// entry would otherwise write back the stale value and the pass would error).
+// baseCommit is immutable once set (ADR-0005 D10), so the only correct
+// reconciliation is "if the API has it, the in-memory copy must have it too".
+// A read error is returned to the caller (fail the pass and requeue) rather
+// than silently writing a possibly-stale status.
+//
+// Round 3 of the #572 review: the stored object at rv 5027 genuinely lost
+// baseCommit between a pinned read and a later status write, but the writer
+// that cleared it is UNKNOWN — the incident's timeline does not fit the
+// operator's graft sites (the Loop was phase Failed; F93a returns early on a
+// terminal phase; the only quiet marker is from 05:58). This guard and the
+// CEL rule are defence in depth against the HAZARD (a full status replace
+// carrying a stale status with a current resourceVersion), not a fix for a
+// shown writer.
+//
+// A repo-less Loop (spec.workspace.repo == "") never gets a baseCommit, so the
+// uncached apiReader re-read is skipped (no wasted GET on every reconcile).
+func (r *LoopReconciler) restorePinnedBaseCommit(ctx context.Context, loop *coxv1alpha1.Loop) error {
+	if loop.Status.BaseCommit != "" || r.apiReader == nil || loop.Spec.Workspace.Repo == "" {
+		return nil
+	}
+	fresh := &coxv1alpha1.Loop{}
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		return fmt.Errorf("re-read Loop for the baseCommit clobber guard: %w", err)
+	}
+	if fresh.Status.BaseCommit != "" {
+		logf.FromContext(ctx).Info("restoring pinned baseCommit into this pass's status to avoid clobbering it",
+			"loop", loop.Name, "baseCommit", fresh.Status.BaseCommit)
+		loop.Status.BaseCommit = fresh.Status.BaseCommit
+	}
+	return nil
+}
+
 // recordBaseCommitFromClone records status.baseCommit from the clone Job pod's
 // container termination message (the S3 baseCommit pattern; ADR-0005 D10
 // immutable once set). I284 / D146 (a): the clone moved out of the sandbox pod
@@ -3475,6 +3741,21 @@ const SubvertedVerifyReason = "SubvertedVerify"
 // dishonest, so no acceptance check is trustworthy and no new verify Job is
 // created (a re-run would import the same pin).
 const TestsRemovedReason = "TestsRemoved"
+
+// VerifyToolchainMismatchReason (T-32, ADR-0015) is the terminal Failed
+// reason recorded when the verify canary exited 47: a tested package's
+// go.mod (or its `toolchain` directive) requires a Go NEWER than the verify
+// image's own toolchain, decided by the canary's file-read check (the F60
+// doctrine — never a grep of go test's output). DETERMINISTIC (the F65
+// digest-pinned verify image is immutable and the go.mod is the agent's
+// committed pin, so both inputs are fixed across retries — a retry is
+// provably futile) and NON-SUBVERSION (a module that cannot load is not a
+// module that hid its tests — the I49-class misread the ADR rules out;
+// pre-T-32 this exact signature ended in SubvertedVerify, the T-29 kind run
+// r3 false positive). The condition/Event message names BOTH versions and
+// the fix (R26 I90: name the cause and the remedy). Terminal, like
+// SubvertedVerify: the Loop is Failed and no new verify Job is created.
+const VerifyToolchainMismatchReason = "VerifyToolchainMismatch"
 
 // CanarySkippedCondition is the condition Type recorded when the verify
 // canary is SKIPPED because the Loop declared a non-Go repo
@@ -4596,13 +4877,17 @@ func (r *LoopReconciler) egressProxyAllows(ctx context.Context, loop *coxv1alpha
 		networkAllows = append(networkAllows, host)
 		hasAllows = true
 	}
-	// S6: the deliver Job's git push + provider API traverse the proxy for an
-	// external repo host (github.com, ...). The SNI allowlist must carry the
-	// repo host AND api.github.com for a GitHub delivery (deliverEgressProxy
-	// Hosts); an in-cluster repo adds no host (the direct repo-peer rule). A
-	// deliver host implies the proxy is needed even when the AgentPolicy
-	// declares no network allows (hasAllows).
-	for _, host := range r.deliverEgressProxyHosts(loop) {
+	// S6 (deliver hosts): the deliver Job's git push + provider API traverse the
+	// proxy for an external repo host (github.com, ...). The SNI allowlist must
+	// carry the repo host AND api.github.com for a GitHub delivery
+	// (deliverAllowlistHosts); an in-cluster repo adds no host (the direct
+	// repo-peer rule). A deliver host implies the proxy is needed even when the
+	// AgentPolicy declares no network allows (hasAllows). ADR-0014 part 1:
+	// these hosts are PHASE-INDEPENDENT (delivered-by-configuration, not
+	// deliveryExpected) so the allowlist — and the proxy pod's spec-hash — is
+	// stable across the Verifying -> Succeeded flip (no pod recreation churn
+	// under the deliver Job; the T-21 finding).
+	for _, host := range r.deliverAllowlistHosts(loop) {
 		if host != "" {
 			networkAllows = append(networkAllows, host)
 			hasAllows = true
@@ -4610,7 +4895,7 @@ func (r *LoopReconciler) egressProxyAllows(ctx context.Context, loop *coxv1alpha
 	}
 	// Dedupe the allowlist (order-preserving): the verify + deliver + workspace
 	// init hosts can overlap for the same repo (verifyProxyHost and
-	// deliverEgressProxyHosts both carry github.com:443 for a github.com
+	// deliverAllowlistHosts both carry github.com:443 for a github.com
 	// PullRequest delivery). A duplicate host would change the proxy pod's
 	// EGRESS_POLICY_JSON env and spec-hash, churning the pod (spec drift ->
 	// delete + recreate) and breaking the S6 "allowlist is exactly {...}" spec

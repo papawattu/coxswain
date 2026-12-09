@@ -1,15 +1,17 @@
 // D76/D102 (R45 review, PR #380 P2): the LoopReconciler construction lives
 // here (not inline in main) so main's flag-to-reconciler wiring is covered by
-// a test. main builds newLoopReconcilerOptions from the parsed flags, then
-// calls newLoopReconciler, which maps every option onto the reconciler. A
-// missed or wrong wiring (e.g. SecretOptInRequired no longer fed from
-// --secret-opt-in) fails TestNewLoopReconcilerWiresSecretOptIn (
-// loop_reconciler_test.go), which builds the reconciler from DEFAULT flags
-// through the same path main uses.
+// a test. main builds newLoopReconcilerOptions from the parsed flags through
+// buildLoopReconcilerOptions (R46 I207 M7b: the flag->options mapping is this
+// non-test helper, executed by its cmd test on a scratch FlagSet), then calls
+// newLoopReconciler, which maps every option onto the reconciler. A missed or
+// wrong wiring (e.g. SecretOptInRequired no longer fed from --secret-opt-in)
+// fails a cmd test, not a production install.
 package main
 
 import (
+	"flag"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/papawattu/coxswain/internal/alerts"
@@ -66,6 +68,10 @@ type newLoopReconcilerOptions struct {
 	// AgentHarnessLimits overrides the agent container's limits per harness
 	// (--agent-harness …,memory=Q,cpu=Q).
 	AgentHarnessLimits map[string]corev1.ResourceList
+	// RunnerLimits overrides the agent container's memory and CPU limits for
+	// the reference runner (spec.agent.harness unset) (--runner-limits
+	// memory=Q,cpu=Q). Empty = the reference runner's 512Mi and 500m.
+	RunnerLimits corev1.ResourceList
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
@@ -129,6 +135,7 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		RunnerImage:         o.RunnerImage,
 		AgentHarnesses:      o.AgentHarnesses,
 		AgentHarnessLimits:  o.AgentHarnessLimits,
+		RunnerLimits:        o.RunnerLimits,
 		VerifyImage:         o.VerifyImage,
 		ToolProxyImage:      o.ToolProxyImage,
 		EgressProxyImage:    o.EgressProxyImage,
@@ -183,4 +190,93 @@ func validateNewLoopReconcilerOptions(o newLoopReconcilerOptions) error {
 				"--memory-writer-image=<registry>/coxswain-controller:<tag>")
 	}
 	return nil
+}
+
+// buildLoopReconcilerOptions is main's flag->options wiring (R46 I207, M7b):
+// it reads the registered operator flags off the given FlagSet and maps them
+// onto the newLoopReconcilerOptions literal. main() calls it on flag.CommandLine
+// at startup; TestBuildLoopReconcilerOptions (loop_reconciler_build_test.go)
+// calls it on a scratch FlagSet, so the REAL mapping is executed by the test —
+// a dropped or mistyped mapping of ANY flag (not just SecretOptInRequired)
+// fails the test, not a production install. The placement flags parse through
+// the same functions main used to call (loop_placement_flag.go), so a
+// malformed token still fails startup with the token named (C2 + D101).
+func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, error) {
+	stringFlag := func(name string) string {
+		f := fs.Lookup(name)
+		if f == nil {
+			return ""
+		}
+		return f.Value.String()
+	}
+	boolFlag := func(name string) bool {
+		f := fs.Lookup(name)
+		if f == nil {
+			return false
+		}
+		b, err := strconv.ParseBool(f.Value.String())
+		if err != nil {
+			return false
+		}
+		return b
+	}
+	durationFlag := func(name string) time.Duration {
+		f := fs.Lookup(name)
+		if f == nil {
+			return 0
+		}
+		d, err := time.ParseDuration(f.Value.String())
+		if err != nil {
+			return 0
+		}
+		return d
+	}
+	nodeSelector, err := parseLoopNodeSelector(stringFlag("loop-node-selector"))
+	if err != nil {
+		return newLoopReconcilerOptions{}, fmt.Errorf("--loop-node-selector: %w", err)
+	}
+	tolerations, err := parseLoopTolerations(stringFlag("loop-tolerations"))
+	if err != nil {
+		return newLoopReconcilerOptions{}, fmt.Errorf("--loop-tolerations: %w", err)
+	}
+	// The repeatable --agent-harness and non-repeatable --runner-limits flags
+	// carry their PARSED values on the flag.Value itself (main registers the
+	// same types), so the mapping reads them straight off the FlagSet.
+	agentHarnesses := newAgentHarnessFlag()
+	if f := fs.Lookup("agent-harness"); f != nil {
+		if h, ok := f.Value.(*agentHarnessFlag); ok {
+			agentHarnesses = h
+		}
+	}
+	runnerLimits := newRunnerLimitsFlag()
+	if f := fs.Lookup("runner-limits"); f != nil {
+		if h, ok := f.Value.(*runnerLimitsFlag); ok {
+			runnerLimits = h
+		}
+	}
+	return newLoopReconcilerOptions{
+		SecretOptInRequired:    boolFlag("secret-opt-in"),
+		AllowUnenforced:        boolFlag("allow-unenforced"),
+		AllowUnenforcedNetwork: boolFlag("allow-unenforced-network"),
+		FenceWaitImage:         stringFlag("cni-probe-image"),
+		FenceWaitBudget:        durationFlag("cni-fence-wait-budget"),
+		MemoryStorageClass:     stringFlag("memory-storage-class"),
+		MemoryWriterImage:      stringFlag("memory-writer-image"),
+		ClusterDomain:          stringFlag("cluster-domain"),
+		WorkspaceGitImage:      stringFlag("workspace-git-image"),
+		RunnerImage:            stringFlag("runner-image"),
+		AgentHarnesses:         agentHarnesses.images,
+		AgentHarnessLimits:     agentHarnesses.limits,
+		RunnerLimits:           runnerLimits.limits,
+		VerifyImage:            stringFlag("verify-image"),
+		ToolProxyImage:         stringFlag("tool-proxy-image"),
+		EgressProxyImage:       stringFlag("egress-proxy-image"),
+		DNSForwarderImage:      stringFlag("dns-forwarder-image"),
+		ProxyImage:             stringFlag("proxy-image"),
+		OperatorNamespace:      stringFlag("operator-namespace"),
+		// C2 + D101: the Loop node-placement flags (parsed above; empty =
+		// no placement, today's behaviour).
+		LoopNodeSelector: nodeSelector,
+		LoopTolerations:  tolerations,
+	}, nil
 }

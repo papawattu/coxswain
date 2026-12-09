@@ -12,7 +12,8 @@ import "flag"
 
 // registerSecretOptInFlag registers --secret-opt-in on the given FlagSet. It
 // is the single source of truth for the flag's name and default: main
-// registers it on flag.CommandLine (wiring *optIn into the reconciler's
+// registers it on flag.CommandLine (buildLoopReconcilerOptions, main.go's
+// flag->options wiring, feeds the flag value into the reconciler's
 // SecretOptInRequired field), and the test registers it on a scratch
 // FlagSet to assert the parsed default is true — a flag dropped from main or
 // a flipped default fails TestSecretOptInDefaultIsFailClosed.

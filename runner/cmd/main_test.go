@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,6 +88,83 @@ func TestEntrypointHonoursModelTimeout(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("no second model request within 10s: COX_MODEL_TIMEOUT=1s was not applied (default is 120s)")
+}
+
+// TestParseCOXMaxSteps (T-28): a positive number of model rounds; 0 (use
+// the runner default) for absent, invalid or non-positive input.
+func TestParseCOXMaxSteps(t *testing.T) {
+	for in, want := range map[string]int{
+		"":      0,
+		"100":   100,
+		" 25 ":  25,
+		"0":     0,
+		"-3":    0,
+		"bogus": 0,
+		"1e3":   0,
+	} {
+		if got := parseCOXMaxSteps(in); got != want {
+			t.Errorf("parseCOXMaxSteps(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+// TestEntrypointHonoursMaxSteps (T-28): the built runner binary, given
+// COX_MAX_STEPS=1 and a model that keeps tool-calling, makes exactly ONE
+// model request and exits 1 (blocked, "maxSteps reached without a final
+// answer"). With the env ignored the default is 25 and the runner would
+// make 25 requests before blocking.
+func TestEntrypointHonoursMaxSteps(t *testing.T) {
+	var mu sync.Mutex
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		// Always a tool call: the model never gives a final answer, so the
+		// run ends at the step cap, not at a plain answer.
+		if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"",
+			"tool_calls":[{"id":"c1","type":"function",
+			"function":{"name":"shell","arguments":"{\"command\":\"echo 1\"}"}}]}}}]}`); err != nil {
+			t.Errorf("write model response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	bin := filepath.Join(t.TempDir(), "runner")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coxswain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".coxswain", "desired-phase"), []byte("Planning"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(), "COX_GOAL=g", "COX_MODEL_BASE_URL="+srv.URL,
+		"COX_WORKSPACE="+ws, "COX_MAX_STEPS=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	doneErr := make(chan error, 1)
+	go func() { doneErr <- cmd.Wait() }()
+	select {
+	case err := <-doneErr:
+		if err == nil || !cmd.ProcessState.Exited() || cmd.ProcessState.ExitCode() != 1 {
+			t.Fatalf("runner exited %v; want exit 1 (blocked at the 1-step cap)", err)
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("runner did not exit within 30s with a 1-step cap")
+	}
+	mu.Lock()
+	got := requests
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("model requests = %d, want 1 (COX_MAX_STEPS=1)", got)
+	}
 }
 
 // Agent adapters: an image without an engine spec is the reference runner

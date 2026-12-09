@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/papawattu/coxswain/internal/cni"
@@ -77,6 +78,15 @@ func tamperGateDecision(pod *corev1.Pod) *verifyDecision {
 		return &verifyDecision{outcome: verifyNoDecision, requeue: true, container: verifyTamperInit, exitCode: 0}
 	}
 	switch {
+	case podEvicted(pod) && status.State.Terminated.ExitCode != 0:
+		// ADR-0013 (v2): a non-zero tamper exit on an evicted pod is the
+		// kubelet's kill, not a protected-path diff — an infra failure. It
+		// must be checked before the code/reason branches: verifyTampered is
+		// terminal and would blame the agent for the node's disk. A terminated
+		// 0 keeps passing (fall-through to the clean branch below — a
+		// completed clean result is real; the pod's later death does not
+		// falsify it).
+		return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: verifyTamperInit, exitCode: status.State.Terminated.ExitCode}
 	case status.State.Terminated.ExitCode == tamperGitErrorExit:
 		// F39: the script's own git diff failed (an infrastructure fault),
 		// not that the agent changed a protected path. It fails closed as an
@@ -129,6 +139,14 @@ func artifactGateDecision(pod *corev1.Pod) *verifyDecision {
 		return &verifyDecision{outcome: verifyNoDecision, requeue: true, container: verifyArtifactInit, exitCode: 0}
 	}
 	if status.State.Terminated.ExitCode != 0 {
+		if podEvicted(pod) {
+			// ADR-0013 (v2): a non-zero artifact exit on an evicted pod is the
+			// kubelet's kill, not a check verdict — an infra failure, not an
+			// iteration (verifyIterate would send the agent back over the same
+			// work for a node disk breach). Checked before the iterate branch;
+			// a terminated 0 keeps passing (fall-through below).
+			return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: verifyArtifactInit, exitCode: status.State.Terminated.ExitCode}
+		}
 		return &verifyDecision{outcome: verifyIterate, requeue: false, container: verifyArtifactInit, exitCode: status.State.Terminated.ExitCode}
 	}
 	// Clean (exit 0): the gate passes — no decision from this gate.
@@ -187,6 +205,20 @@ func canaryGateDecision(pod *corev1.Pod) (*verifyDecision, bool) {
 		// no check can be trusted. No retry: a re-run would import the same
 		// pin.
 		return &verifyDecision{outcome: verifyTestsRemoved, requeue: false, container: verifyCanaryInit, exitCode: canary.code}, false
+	case verifyCanaryToolchainExit:
+		// T-32 (ADR-0015): the canary's file-read check (go.mod's required Go
+		// version vs the canary's own go env GOVERSION, BEFORE go test runs)
+		// found a module that requires a NEWER Go than the verify toolchain
+		// — the load would fail identically on every retry. TERMINAL, like
+		// 43/46 (the F65 digest-pinned verify image is immutable and the
+		// go.mod is the agent's committed pin: both inputs are fixed across
+		// retries, so a retry is provably futile — unlike the non-
+		// deterministic 44/45 infra paths), and NON-SUBVERSION: a module
+		// that cannot load is not a module that hid its tests (pre-T-32 this
+		// exact signature ended in SubvertedVerify, the T-29 kind run r3
+		// false positive). The Loop is Failed with the distinct
+		// VerifyToolchainMismatch reason, naming both versions and the fix.
+		return &verifyDecision{outcome: verifyToolchainMismatch, requeue: false, container: verifyCanaryInit, exitCode: canary.code}, false
 	case verifyCanaryUnavailableExit:
 		// F94c: the canary is unavailable (no go toolchain, every package
 		// skipped, or the base commit's tree unreadable — the script fails
@@ -236,6 +268,20 @@ func canaryGateDecision(pod *corev1.Pod) (*verifyDecision, bool) {
 	}
 }
 
+// podEvicted reports whether the kubelet evicted the pod (status.reason =
+// "Evicted"). Both an emptyDir sizeLimit breach (the scratch bound) and a
+// node-pressure eviction set the same reason, and both are infra: the run is
+// incomplete and the operator's answer for a scratch-bound one is the
+// tmpSizeLimit spec field, not a blamed container. The pod's own
+// status.message carries the kubelet's account (the evicted volume and its
+// limit) when it matters, and no message parsing is needed for the decision
+// (ADR-0013: the reason is the complete signal). The vendored API has no
+// corev1.PodReasonEvicted constant, so the literal is used (the F58 eviction
+// specs use the same).
+func podEvicted(pod *corev1.Pod) bool {
+	return pod != nil && pod.Status.Reason == "Evicted"
+}
+
 // checkGateDecision reads the check inits' gate decision from the pod's init
 // statuses (check-0 .. check-<checkCount-1). A terminated check with a
 // non-zero exit is an ITERATE with the check's own name and exit code. An
@@ -269,6 +315,21 @@ func checkGateDecision(pod *corev1.Pod, checkCount int) *verifyDecision {
 			return &verifyDecision{outcome: verifyNoDecision, requeue: true}
 		}
 		code, oom := check.code, check.oom
+		// ADR-0013 (T-20): the pod-level eviction is decided BEFORE the exit
+		// code is interpreted — an evicted pod's run is INCOMPLETE, so a
+		// terminated check is an infra failure however it exited: 137 (the
+		// kubelet's kill), 1 (the script died mid-write), or even 0 (the check
+		// finished, but the verdict is not — a later check never ran). It goes
+		// to verifyInfraFailed (bounded infra retry, then
+		// Failed:VerifyInfraFailed) with the check's own name and code so the
+		// message can carry the pod's eviction message and the
+		// spec.verify.tmpSizeLimit pointer — never as a blamed failing check.
+		// A check still Running on an evicted pod is untouched (the
+		// !check.terminated arm above): in-progress stays a no-decision
+		// requeue (I49; F58's evicted-pod-while-Running spec).
+		if podEvicted(pod) {
+			return &verifyDecision{outcome: verifyInfraFailed, requeue: false, container: name, exitCode: code}
+		}
 		// F58: an OOM-killed check is the kubelet killing the container at
 		// its memory limit, not the agent's work failing — the same
 		// fail-closed-but-not-blamed rule F83c applies to the tamper init.
@@ -424,6 +485,56 @@ func (r *LoopReconciler) applyVerifyTestsRemoved(loop *coxv1alpha1.Loop) (bool, 
 	return false, false
 }
 
+// applyVerifyToolchainMismatch is the applyVerifyOutcome
+// verifyToolchainMismatch case (T-32, ADR-0015): the canary exited 47 — a
+// tested package's go.mod (or its `toolchain` directive) requires a Go
+// NEWER than the verify image's own toolchain, by the canary's file-read
+// check (a FILE read, the F60 doctrine — never a grep of go test's output).
+// Terminal, like applyVerifySubverted (the F65 digest-pinned verify image is
+// immutable and the go.mod is the agent's committed pin: both inputs are
+// fixed across retries, so a retry is provably futile) and NON-SUBVERSION
+// (a module that cannot load is not a module that hid its tests — the
+// I49-class misread the ADR rules out). Fail the Loop with the distinct
+// VerifyToolchainMismatch reason, naming BOTH versions (extracted from the
+// canary's termination message, which the canary writes like the F94 skip
+// marker / the tamper diffhash — D79(b); a static fallback when the message
+// is unreadable — the verdict is never downgraded) and the fix (R26 I90:
+// name the cause and the remedy).
+func (r *LoopReconciler) applyVerifyToolchainMismatch(loop *coxv1alpha1.Loop, pod *corev1.Pod) (bool, bool) {
+	if loop.Status.Phase == coxv1alpha1.LoopPhaseVerifying {
+		versions := "the canary's termination message carried no versions (unreadable)"
+		if pod != nil {
+			if m := verifyToolchainMismatchRe.FindStringSubmatch(readVerifyCanary(pod).message); m != nil {
+				versions = fmt.Sprintf("go >= %s required, verify toolchain is %s", m[1], m[2])
+			}
+		}
+		setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
+			VerifyToolchainMismatchReason,
+			fmt.Sprintf("the verify canary found a Go toolchain mismatch (%s): the module's go.mod requires a newer Go than the digest-pinned verify toolchain — toolchain mismatch, not a subversion verdict. Fix: raise the pinned verify image to the required version, align the runner's toolchain, or lower the module's go directive", versions))
+		loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
+		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseFailed
+		// B5a: terminal transition — bump the completion counter and clear the
+		// active gauge.
+		bumpLoopCompletion("failed", "toolchain_mismatch")
+		if r.Recorder != nil {
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, VerifyToolchainMismatchReason,
+				"the verify canary found a Go toolchain mismatch (%s), not subversion; failing the Loop", versions)
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// verifyToolchainMismatchRe extracts the two versions from the canary's
+// exit-47 termination line ("... requires go >= REQ, verify toolchain is
+// LOCALGO — ..."): group 1 is the required version, group 2 the verify
+// toolchain's version. The canary's echo lines are operator-generated (the
+// agent's code cannot rewrite the canary script's output — its probes run
+// INSIDE the go test -json capture, not the container's stream), so the
+// message is trusted input; a mangled message degrades to the static
+// fallback in applyVerifyToolchainMismatch (the verdict is the exit CODE).
+var verifyToolchainMismatchRe = regexp.MustCompile(`requires go >= ([0-9]+(?:\.[0-9]+)*), verify toolchain is ([0-9]+(?:\.[0-9]+)*)`)
+
 // applyVerifyIterate is the applyVerifyOutcome verifyIterate case: a failing
 // acceptance check sends the Loop BACK (the stall gate is evaluated first,
 // BEFORE the budget/maxIterations cap — stall wins: a capped loop that is
@@ -574,8 +685,9 @@ func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alph
 // for its own concern ONLY; verifyOutcome / applyVerifyOutcome call them in
 // the same order as before and return what they return.
 
-// trustedInitDecision walks the trusted inits (clone-base, import-agent) —
-// the inits that run BEFORE the evidence inits — and returns their decision.
+// trustedInitDecision walks the trusted inits (fence-wait, clone-base,
+// import-agent) — the inits that run BEFORE the evidence inits — and returns
+// their decision.
 // A terminated non-zero trusted init is an infra failure naming the failed
 // container (I65: the checks never ran, so the failure says nothing about
 // the agent's work). The import-agent's verifyNotDescendantExit (F43) is

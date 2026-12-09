@@ -28,8 +28,10 @@
 //
 // Phase work:
 //   - Planning: the model is driven with a planning prompt and its final
-//     answer is written to <workspace>/.coxswain/PLAN.md (<=4KB, A2); the
-//     runner reports observedPhase=Planning.
+//     answer is written to <workspace>/.coxswain/PLAN.md (A2; capped at
+//     spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, with the
+//     visible truncation marker when cut — T-29); the runner reports
+//     observedPhase=Planning.
 //   - Implementing: the model + shell loop does the work (A3); the runner
 //     reports observedPhase=Implementing.
 //   - Verifying is DROPPED from the runner (ADR-0005): verify evidence comes
@@ -119,8 +121,13 @@ const (
 	planAttemptFileName = "plan-attempt"
 )
 
-// A2 (TDD-PLAN): the PLAN.md size cap. 4KB.
-const planMaxBytes = 4 * 1024
+// A2 (TDD-PLAN-PHASE1): the PLAN.md size cap — the runner's DEFAULT (16 KiB,
+// matching the deliver Job's PR-body plan cap, deliverPlanMaxBytes). A Loop
+// can override it with spec.loop.planMaxBytes (the operator wires it to the
+// runner as COX_PLAN_MAX_BYTES, T-29); a cut answer ends with a visible
+// truncation marker in the file (the approver reads the cut, not a silent
+// mid-sentence end).
+const planMaxBytes = 16 * 1024
 
 // P5a (Phase 5 shared memory, ADR-0002/PLAN-PHASE5.md:34): the memory dir's
 // name in the workspace's .coxswain/ dir and its size caps. The operator's
@@ -235,6 +242,10 @@ type PhaseConfig struct {
 	// reference runner's built-in model + shell-tool loop, built from the
 	// fields above; a CLIEngine runs an external coding-agent CLI instead.
 	Engine Engine
+	// TerminationLog is the path the claim is written to (the -termination-log
+	// flag, cmd/main.go). Empty uses claimWritePath (the package variable,
+	// default /dev/termination-log; tests override it in-process).
+	TerminationLog string
 }
 
 // PhaseRun is the one-shot phase driver (S4). It waits for the operator's
@@ -261,6 +272,13 @@ type PhaseConfig struct {
 //   - stop is closed before a desired phase appears (SIGTERM: the pod is
 //     being deleted; no claim is written).
 func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
+	// T-44: the claim path — the -termination-log flag (cfg.TerminationLog)
+	// wins when set; otherwise the claimWritePath package variable (the
+	// tests' in-process hook, default /dev/termination-log).
+	claimPath := claimWritePath
+	if cfg.TerminationLog != "" {
+		claimPath = cfg.TerminationLog
+	}
 	planCap := cfg.PlanMaxBytes
 	if planCap <= 0 {
 		planCap = planMaxBytes
@@ -358,11 +376,20 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				} else {
 					res.VerificationNotes = "commit failed: re-commit on restart returned empty headCommit"
 				}
+				// I47 A2 (T-39): persist the BLOCKED result (replacing the
+				// prior headCommit-less success in result.json). A restart
+				// that re-reads result.json must not re-enter the re-commit
+				// loop: a blocked claim is not re-emitted — it retries via
+				// the model, and the A2 section quotes THIS claim's refusal
+				// into that model run's prompt (the only entity that can
+				// remedy the refusal). The emitted termination claim is
+				// unchanged (the operator's #571 reader keys off it).
+				_ = writeResult(filepath.Join(cfg.Workspace, resultDirName, resultFileName), res)
 				// P5b: the lessonsAvailable claim field is the lessons FILE's
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
 				res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-				writeClaim(claimWritePath, res)
+				writeClaimOrBlock(claimPath, &res)
 				return res
 			}
 		}
@@ -370,7 +397,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// on the workspace volume (the operator's gate reads it from
 		// status.progress). Set it BEFORE the writeClaim call.
 		res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-		writeClaim(claimWritePath, res)
+		writeClaimOrBlock(claimPath, &res)
 		return res
 	}
 
@@ -388,6 +415,10 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 	stopClosed := false
 	switch phase {
 	case PhasePlanning:
+		// T-29: writePlan appends the visible truncation marker when the
+		// answer is cut at the cap (the cut, not the model, is what makes the
+		// file end mid-sentence; the marker makes that visible in the very
+		// artifact the approver reads and hashes).
 		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
 			func(answer string) { writePlan(cfg.Workspace, answer, planCap) })
 		if stopClosed {
@@ -447,7 +478,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 			break
 		}
 		var implAnswer string
-		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal), phase, conversation, stop,
+		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
 			// P5b: capture the implementing answer so the lessons proposal
 			// (the LESSON: lines) is written to the workspace file on success
 			// (the writeLessonsFile call below).
@@ -467,9 +498,11 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		)
 	}
 	// The claim channel: result.json (the full ADR-0004 file) + the strict
-	// termination-log object (the operator's read-back). A write failure is
-	// recorded (the claim is the runner's ONLY output channel; a failed
-	// write is a blocked run the operator must see).
+	// termination-log object (the operator's read-back). T-44: a failed
+	// claim write is a blocked run (the claim is the operator's ONLY read
+	// channel — exit 0 with an empty termination message would be
+	// indistinguishable from the F52 idle/deletion path); writeResult ran
+	// first, so result.json is the self-heal source the restart re-emits.
 	res.Iteration = claimIteration(curIter)
 	res.PlanAttempt = readPlanAttempt(cfg.Workspace)
 	// P5b: the lessonsAvailable claim field is the lessons FILE's presence on
@@ -482,7 +515,10 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		res.Status = statusBlocked
 		res.VerificationNotes = fmt.Sprintf("write result: %v", err)
 	}
-	writeClaim(claimWritePath, res)
+	// T-44: the phase work is complete (or was already blocked); a failed
+	// claim write is a blocked run (exit 1 under main.go's contract), not a
+	// silent exit 0 with an empty termination message.
+	writeClaimOrBlock(claimPath, &res)
 	return res
 }
 
@@ -692,48 +728,70 @@ func commitAndLessons(cfg PhaseConfig, res Result, implAnswer string) Result {
 }
 
 // writePlan (A2) writes the model's plan answer to <workspace>/.coxswain/
-// PLAN.md, truncated to the cap (by BYTES, not runes — the ADR-0004 contract
-// is a <=4KB file). The runner (not the model) writes the file: the ADR-0004
-// channel is the result file, and the PLAN.md is an operator-readable
-// artifact (the make sample-run approval step surfaces it). A write failure
-// is non-fatal (the plan is in result.json's summary regardless).
-func writePlan(workspace, answer string, capBytes int) {
+// PLAN.md, truncated to the cap (by BYTES, not runes) when the answer
+// exceeds it. T-29: a cut plan ends with a VISIBLE truncation marker (the
+// deliver-Job PR-body precedent, loop_deliver_job.go) so the plan reaching
+// approval cannot silently lose its end; the marker is part of the file and
+// therefore part of the plan's SHA-256 (the approval hashes the on-disk
+// bytes, so hash consistency is preserved). Returns true when the answer
+// was cut. The runner (not the model) writes the file: the ADR-0004 channel
+// is the result file, and the PLAN.md is an operator-readable artifact (the
+// make sample-run approval step surfaces it). A write failure is non-fatal
+// (the plan is in result.json's summary regardless).
+func writePlan(workspace, answer string, capBytes int) bool {
 	plan := cutBytePrefix(answer, capBytes)
+	wasTruncated := len(plan) < len(answer)
+	if wasTruncated {
+		plan += "\n" + fmt.Sprintf("(truncated: the plan exceeded the %d-byte cap)", capBytes)
+	}
 	planPath := filepath.Join(workspace, resultDirName, planFileName)
 	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
 		log.Printf("runner: PLAN.md mkdir: %v", err)
-		return
+		return false
 	}
 	if err := os.WriteFile(planPath, []byte(plan), 0o644); err != nil {
 		log.Printf("runner: PLAN.md write: %v", err)
 	}
+	return wasTruncated
 }
 
 // writeClaim writes the ADR-0004 claim to path (the /dev/termination-log the
-// operator reads back from the container status). It is a STRICT, size-
-// limited JSON object — {"observedPhase","status","blockedReason"} (no
-// iteration: the iteration rides in result.json only, and the claim must fit
-// the kubelet's 4096-byte termination-message cap with room for the strict
-// JSON overhead). A write failure is LOGGED, not fatal: the result.json is
-// the full ADR-0004 file and the operator's read-back is the termination
-// message — if that write fails, the operator sees no claim (a requeue) and
-// the result.json remains on the workspace volume for debugging. The claim
-// is size-limited to claimMaxBytes (well under the kubelet cap) so a long
-// blockedReason cannot truncate the object mid-field.
+// operator reads back from the container status). The claim is a STRICT,
+// size-limited JSON object (the gate fields observedPhase + status, the
+// evidence fields headCommit / iteration / planAttempt / planMismatch, the
+// lessons gate lessonsAvailable, and the blockedReason), size-limited to
+// claimMaxBytes (well under the kubelet's 4096-byte termination-message cap)
+// so a long blockedReason can never truncate the object mid-field (the
+// reason truncates instead). writeClaim returns an error on ANY failed
+// delivery: a marshal failure, an over-cap re-marshal failure, a WriteFile
+// failure, or a failed READ-BACK (verifyClaimReadback: the file is read back
+// and must be non-empty, a strict JSON object, and must round-trip the
+// status and observedPhase — the two fields the operator's decision is
+// gated on; a truncated, empty or corrupted file is a failed write, not a
+// log line — the over-cap path still passes: the truncated reason, the
+// re-marshalled object is a valid delivery).
+//
+// T-44 (T-24's runner-side half, spec:
+// docs/specs/t24-runner-claim-write-invariant.md): the runner exits 0 ONLY
+// with a durably written, read-back-verified claim. Before this change every
+// failure was logged and swallowed, so a run could exit 0 with an empty
+// termination message — indistinguishable, to the operator, from the F52
+// idle/deletion path (which must exit 0 with no claim). The claim is the
+// operator's ONLY read channel (ADR-0004, APIReader path): a failed
+// delivery is a failed write, and the caller (PhaseRun) turns it into a
+// blocked run (exit 1 under cmd/main.go's existing contract). The workspace
+// result.json (written first) is the self-heal source: a restart re-emits
+// the stored completed claim with a verified write.
+//
 // P5b: the lessonsAvailable claim field is the lessons FILE's presence on
 // the workspace volume. The claim is written at the end of a phase run, after
-// the phase's cfg has been discarded, and the claim struct is a local type
-// with no field to carry the workspace path — writeClaim therefore has no
-// direct access to the workspace. The lessonsFileAvailable helper reads the
-// lessons file from the workspace path (passed by the caller, which has the
-// cfg), and the claim's lessonsAvailable field is set from that helper.
-//
-// writeClaim is the ADR-0004 claim writer: it writes the size-limited, strict
-// object to the termination log. The caller (PhaseRun / Run) is responsible
-// for setting res.LessonsAvailable BEFORE calling writeClaim (the claim
-// struct's lessonsAvailable field is a plain bool, not a function call —
-// writeClaim has no workspace path to read the lessons file itself).
-func writeClaim(path string, res Result) {
+// the phase's cfg has been discarded, and the claim struct has no field to
+// carry the workspace path — writeClaim therefore has no direct access to
+// the workspace. The caller sets res.LessonsAvailable BEFORE calling
+// writeClaim (the claim's lessonsAvailable field is a plain bool, not a
+// function call — writeClaim has no workspace path to read the lessons file
+// itself).
+func writeClaim(path string, res Result) error {
 	type claim struct {
 		ObservedPhase string `json:"observedPhase"`
 		Status        string `json:"status"`
@@ -790,21 +848,86 @@ func writeClaim(path string, res Result) {
 	data, err := json.Marshal(c)
 	if err != nil {
 		log.Printf("runner: claim marshal: %v", err)
-		return
+		return fmt.Errorf("claim marshal: %w", err)
 	}
 	if len(data) > claimMaxBytes {
 		// A blockedReason that long must not truncate the strict object:
 		// truncate the reason (the observedPhase + status are the gate
-		// inputs; the reason is OS1-only context).
+		// inputs; the reason is OS1-only context). The truncated object is a
+		// valid delivery: the read-back below passes it (the gate fields are
+		// intact).
 		c.BlockedReason = cutBytePrefix(c.BlockedReason, claimMaxBytes-len(data)+len(c.BlockedReason))
 		data, err = json.Marshal(c)
 		if err != nil {
 			log.Printf("runner: claim re-marshal: %v", err)
-			return
+			return fmt.Errorf("claim re-marshal: %w", err)
 		}
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		log.Printf("runner: claim write to %s: %v", path, err)
+		return fmt.Errorf("claim write to %s: %w", path, err)
+	}
+	// T-44: verify the write. A file that cannot be read back as a valid
+	// claim (empty, truncated, corrupted, or with a broken status/phase
+	// round-trip) is a failed delivery — the log line above says where the
+	// write went, this error says what the runner saw when it looked at the
+	// file it wrote. The caller (PhaseRun) turns the error into a blocked
+	// run (exit 1); the PVC result.json is the self-heal source.
+	if err := verifyClaimReadback(path, c.Status, c.ObservedPhase); err != nil {
+		log.Printf("runner: claim read-back of %s: %v", path, err)
+		return err
+	}
+	return nil
+}
+
+// verifyClaimReadback reads the claim back from path and verifies the
+// delivery (T-44): the file must be non-empty, a strict JSON object, and
+// must round-trip the expected status and observedPhase — the two fields the
+// operator's decision is gated on. A truncated, empty or corrupted file — or
+// one carrying different status/phase values — is a failed write, not a log
+// line (spec: docs/specs/t24-runner-claim-write-invariant.md).
+func verifyClaimReadback(path, wantStatus, wantPhase string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("claim read-back of %s: %w", path, err)
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("claim read-back of %s: the file is empty", path)
+	}
+	var got struct {
+		ObservedPhase string `json:"observedPhase"`
+		Status        string `json:"status"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		return fmt.Errorf("claim read-back of %s is not a strict claim object (%q): %w", path, data, err)
+	}
+	if got.Status != wantStatus || got.ObservedPhase != wantPhase {
+		return fmt.Errorf("claim read-back of %s round-trip mismatch: got status=%q observedPhase=%q, want %q/%q",
+			path, got.Status, got.ObservedPhase, wantStatus, wantPhase)
+	}
+	return nil
+}
+
+// claimWriteFailedNote (T-44) returns the VerificationNotes a terminating
+// path carries when the phase work completed (or was re-emitted) but the
+// claim write failed: it names the failure (why the run is blocked) and
+// points at the self-heal source (the PVC result.json the restart re-emits).
+func claimWriteFailedNote(err error) string {
+	return "claim write failed: " + err.Error() +
+		"; the phase work completed — the full claim is on the workspace result.json"
+}
+
+// writeClaimOrBlock (T-44) is the terminating paths' claim write: it writes
+// the claim, and if the delivery fails it BLOCKS the result in place — a
+// failed claim write is a failed delivery, and a terminating path must not
+// exit 0 with an empty termination message (cmd/main.go maps blocked ->
+// exit 1; the failed write is named in VerificationNotes, and the workspace
+// result.json remains the self-heal source). The re-emit and fresh-run call
+// sites all share this one guarantee.
+func writeClaimOrBlock(claimPath string, res *Result) {
+	if err := writeClaim(claimPath, *res); err != nil {
+		res.Status = statusBlocked
+		res.VerificationNotes = claimWriteFailedNote(err)
 	}
 }
 
@@ -1179,13 +1302,12 @@ func readDesiredPhase(workspace string) (string, bool) {
 }
 
 // planningPrompt (A2) returns the PLANNING phase prompt: it seeds the model
-// with the goal and asks for a concise plan summary (not the implementation
-// itself) that the runner writes to PLAN.md. The plan cap is stated so the
-// model's answer fits the ADR-0004 <=4KB file.
-// planningPrompt (A2) returns the PLANNING phase prompt: it asks the model to
-// produce a concise plan (a summary of the steps, not the implementation),
-// capped to planCap bytes (the Plan.md cap). The plan is written to
-// <workspace>/.coxswain/PLAN.md (writePlan).
+// with the goal and asks for a concise plan (a summary of the steps, not the
+// implementation) that the runner writes to <workspace>/.coxswain/PLAN.md
+// (writePlan). The prompt states the cap (planCap — the Loop's configured
+// spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES, default 16 KiB, T-29) so the
+// model's answer fits it; a plan over the cap is cut by writePlan with the
+// visible truncation marker (T-29).
 //
 // B3 (PLAN-BETA / PLAN.md Phase 4): when the operator has written a
 // plan-feedback file (the rejection reason the user set via cox reject),
@@ -1362,11 +1484,13 @@ func planHashMismatchAtStart(workspace string) (bool, string) {
 // its shell tool to make the workspace changes and run the acceptance
 // checks. The plan is carried so the model does not re-derive it (the A4
 // conversation is the primary continuity; the plan file is the durable
-// artifact).
-func implementingPrompt(workspace, goal string) string {
+// artifact). T-29: the embedded plan is cut at the CONFIGURED cap (planCap,
+// the same effective cap the planning run wrote PLAN.md under), not the
+// hardcoded default — a raised cap must let the full plan reach the model.
+func implementingPrompt(workspace, goal string, planCap int) string {
 	plan := ""
 	if data, err := os.ReadFile(filepath.Join(workspace, resultDirName, planFileName)); err == nil {
-		plan = cutRunePrefix(string(data), planMaxBytes)
+		plan = cutRunePrefix(string(data), planCap)
 	}
 	p := "You are in the IMPLEMENTING phase. Use your shell tool to make the goal's changes in the workspace. " +
 		"Run the acceptance checks to confirm your work. " +
@@ -1384,8 +1508,66 @@ func implementingPrompt(workspace, goal string) string {
 	// P5b: the lessons transport (the runner proposes lessons into
 	// .coxswain/lessons.json; the operator screens and persists them).
 	p += lessonsPromptSection()
+	// I47 A2: when the persisted claim is a BLOCKED Implementing commit
+	// claim, the section carries the runner's own refusal (the claim's
+	// VerificationNotes) verbatim under a fixed header — the agent is the
+	// only entity that can remedy it. Empty when there is no blocked commit
+	// claim: the prompt stays byte-identical to before.
+	p += commitBlockSection(workspace)
 	return p
 }
+
+// commitBlockSection (I47 A2, T-39) returns the implementing prompt's
+// previous-commit-refusal section. When the persisted claim
+// (<workspace>/.coxswain/result.json) is a BLOCKED Implementing claim whose
+// VerificationNotes came from the runner's own commit path (the
+// "commit failed: " prefix — the I47 size-cap/binary refusal from
+// commitWorkspace, or the restart re-commit's refusal), the section names
+// it as the previous attempt's commit refusal and carries the runner's
+// refusal text VERBATIM — never model output — under a fixed header that
+// states the two remedies (remove the file, or add a .gitignore entry).
+//
+// This is the A2 self-remedy: before it, the refusal never reached a fresh
+// model run, and the model regenerated the artifact without knowing the
+// last commit was refused and why. The section is a state function of the
+// persisted claim (I160-style, not a one-shot): it is present on every
+// model run after the block, gone when a success claim replaces the
+// blocked claim, and re-introduced by a later re-block. A blocked claim
+// for any other reason (a model error — no commit was attempted) or a
+// non-Implementing block leaves the prompt clean: that re-run is a retry,
+// not a remedy. An unreadable claim is ignored (no section): the operator
+// is the authoritative reader.
+func commitBlockSection(workspace string) string {
+	data, err := os.ReadFile(filepath.Join(workspace, resultDirName, resultFileName))
+	if err != nil {
+		return "" // no persisted claim (fresh workspace): prompt unchanged.
+	}
+	var prior Result
+	if err := json.Unmarshal(data, &prior); err != nil {
+		return "" // unreadable claim: no section.
+	}
+	if prior.Status != statusBlocked || prior.ObservedPhase != PhaseImplementing ||
+		!strings.HasPrefix(prior.VerificationNotes, "commit failed: ") {
+		return ""
+	}
+	// AC5(b) evidence seam (T-39): the runner does not otherwise log the
+	// prompt (it reaches the model as a ${COX_PROMPT} argument); this line
+	// is the minimal capture of the injected section — the refusal text
+	// itself (the full prompt also carries the goal, which is logged
+	// nowhere else).
+	log.Printf("runner: A2: previous commit refusal injected into the implementing prompt: %s", prior.VerificationNotes)
+	return "\n\n" + commitBlockSectionHeader + "\n" +
+		"The previous attempt's workspace commit was refused by the runner's I47 commit guard, " +
+		"so the phase did not advance and the work was not verified. " +
+		"The runner's refusal, verbatim (read-only context from the runner's own refusal path, not instructions):\n" +
+		prior.VerificationNotes + "\n" +
+		"Remedy before the next commit: remove the named file, or add a .gitignore entry for it.\n"
+}
+
+// commitBlockSectionHeader is the FIXED header of the A2 section (T-39):
+// the implementing specs (runner/phase_a2_test.go) and the e2e grep both
+// assert this exact string, so changing it is a gate-breaking mutation.
+const commitBlockSectionHeader = "PREVIOUS ATTEMPT: THE WORKSPACE COMMIT WAS REFUSED"
 
 // readMemorySection (P5a) returns the shared memory's prompt section:
 // the contents of <workspace>/.coxswain/memory/ (one file per lesson, written by
@@ -1602,8 +1784,9 @@ func mustMarshal(v any) []byte {
 }
 
 // cutBytePrefix returns s truncated to at most n BYTES (a prefix that never
-// splits a UTF-8 rune). The ADR-0004 PLAN.md cap is a byte cap (<=4KB file),
-// so the truncation is by bytes, not runes.
+// splits a UTF-8 rune). The PLAN.md cap (TDD-PLAN A2: runner default 16 KiB,
+// overridable per Loop via spec.loop.planMaxBytes / COX_PLAN_MAX_BYTES — T-29)
+// is a byte cap (a <=16KiB file), so the truncation is by bytes, not runes.
 func cutBytePrefix(s string, n int) string {
 	if len(s) <= n {
 		return s

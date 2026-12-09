@@ -237,6 +237,26 @@ func (r *LoopReconciler) verifyCheckImage(loop *coxv1alpha1.Loop) string {
 	return verifyDefaultCheckImage
 }
 
+// verifyCanaryImage returns the image the verify canary runs: the operator's
+// PINNED control image (r.VerifyImage — the --verify-image flag, whose default
+// is the F65 digest pin pinnedVerifyImage) when set, else the built-in Go tag
+// (verifyDefaultCheckImage) for bare reconcilers constructed in tests.
+//
+// It NEVER uses spec.verify.image (unlike verifyCheckImage): a control that
+// runs in the user's image could be subverted by that image (M10). It IS
+// digest-pinned in a live deployment (the lockstep digest, ADR-0015(a)) — the
+// floating tag would drift behind the runner's Go toolchain and make the
+// canary's `go test` fail with a toolchain-requirement error that the old
+// verdict loop misread as SUBVERTED (T-29 r3, the F65 pin the canary was
+// never reading). Pinning the canary to the operator's control digest is what
+// makes the ADR-0015(a) lockstep real for the canary, not just check-N.
+func (r *LoopReconciler) verifyCanaryImage() string {
+	if r.VerifyImage != "" {
+		return r.VerifyImage
+	}
+	return verifyDefaultCheckImage
+}
+
 // errVerifyStaleDeleted is the sentinel error ensureVerifyJob returns when
 // the D27 stale-Job guard has just deleted a Job stamped for a different
 // pin. The caller (Reconcile) maps it to a clean requeue (5s RequeueAfter in
@@ -503,21 +523,41 @@ func verifyCheckEnv() []corev1.EnvVar {
 	)
 }
 
-// verifyCheckTmpSizeLimit is the SizeLimit of each per-check /tmp emptyDir
-// (F58). The scratch is where a check's toolchain writes (GOCACHE, GOPATH,
-// TMPDIR — verifyCheckEnv), so an unbounded runaway build fills the node's
-// ephemeral storage and evicts everything on it, including other Loops'
-// PVC-backed workspaces. 1Gi sits in the neighbourhood of the check memory
-// limit (2Gi) and is enough for a cold Go build of the shipped samples.
+// verifyTmpSizeLimitDefault is the platform default for the verify scratch
+// sizeLimit (ADR-0013): the pre-ADR-0013 constant behaviour, unchanged for
+// Loops that do not set spec.verify.tmpSizeLimit.
+const verifyTmpSizeLimitDefault = "1Gi"
+
+// verifyTmpSizeLimit is the SizeLimit of the verify Job's scratch emptyDir
+// volumes (ADR-0013): the Loop's spec.verify.tmpSizeLimit, or the platform
+// default when unset. It drives every emptyDir that carried the old 1Gi
+// constant (they all shared it) — the per-check /tmp (check-tmp-<i>), the
+// canary's check-tmp-canary, the tamper init's tamper-tmp and the scan
+// init's bounded "scan" volume — and the check containers' default
+// ephemeral-storage request/limit pair (verifyCheckDefaultResources), so the
+// scratch bound and the pod's ephemeral ceiling move together (the request
+// makes the scheduler account for the scratch the check can actually use,
+// and the limit makes the kubelet evict THIS pod, not the node's neighbours,
+// when it is full).
 //
-// It is a CONSTANT, not part of spec.verify.resources: the emptyDir bound is
-// what actually caps the disk (an ephemeral-storage LIMIT only makes the
-// kubelet evict sooner), so raising it is a follow-up spec field rather than a
-// value in a ResourceRequirements (whose keys are cpu/memory/storage names). A
-// check whose legitimate build needs more than 1Gi fails as an ephemeral
-// storage eviction → Job Failed → VerifyInfraFailed (bounded retry), not as a
-// blamed failing check.
-const verifyCheckTmpSizeLimit = "1Gi"
+// The scratch is where a check's toolchain writes (GOCACHE, GOPATH, TMPDIR —
+// verifyCheckEnv), so an unbounded runaway build fills the node's ephemeral
+// storage and evicts everything on it, including other Loops' PVC-backed
+// workspaces; the 1Gi default sits in the neighbourhood of the check memory
+// limit (2Gi) and is enough for a cold Go build of the shipped samples. A
+// check whose legitimate build needs more scratch fails as an ephemeral
+// storage eviction → Job Failed → VerifyInfraFailed (bounded retry), and the
+// message points at spec.verify.tmpSizeLimit — never as a blamed failing
+// check.
+//
+// The value is validated by the CRD schema (pattern: ^[0-9]+(Mi|Gi|T)?$), so
+// a malformed value is rejected at admission; the controller never sees one.
+func verifyTmpSizeLimit(loop *coxv1alpha1.Loop) string {
+	if loop.Spec.Verify.TmpSizeLimit != "" {
+		return loop.Spec.Verify.TmpSizeLimit
+	}
+	return verifyTmpSizeLimitDefault
+}
 
 // verifyTrustedResources returns the resources of the verify Job's TRUSTED
 // containers (clone-base, import-agent, tamper, artifact — F58). They run the
@@ -564,20 +604,27 @@ func verifyNoopResources() corev1.ResourceRequirements {
 // containers (F58): the acceptance checks run agent-authored test code, so they
 // get more room than the trusted inits (a `go build` / `go test` with a cold
 // cache) but stay Burstable and bounded (250m/256Mi requests, 2 CPU / 2Gi
-// limits). The ephemeral-storage pair tracks the per-check scratch
-// (verifyCheckTmpSizeLimit, 1Gi): the request makes the scheduler account for
-// it and the limit makes the kubelet evict THIS pod, not the node's neighbours.
-func verifyCheckDefaultResources() corev1.ResourceRequirements {
+// limits). The ephemeral-storage pair follows the scratch sizeLimit S
+// (verifyTmpSizeLimit, ADR-0013): request = S makes the scheduler account for
+// the scratch the check can actually use, and limit = S makes the kubelet
+// evict THIS pod, not the node's neighbours, when it is full. The pre-ADR
+// default limit (2Gi, above the 1Gi scratch bound) becomes S at the default
+// S (2Gi→1Gi): the emptyDir SizeLimit is the hard bound either way, so the
+// observable failure class is unchanged — an eviction, now classified as
+// infra (the evicted-pod arm of verifyInfraFailureMessage) instead of a
+// blamed check.
+func verifyCheckDefaultResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirements {
+	scratch := verifyTmpSizeLimit(loop)
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:              *newLimit("250m"),
 			corev1.ResourceMemory:           *newLimit("256Mi"),
-			corev1.ResourceEphemeralStorage: *newLimit("1Gi"),
+			corev1.ResourceEphemeralStorage: *newLimit(scratch),
 		},
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU:              *newLimit("2"),
 			corev1.ResourceMemory:           *newLimit("2Gi"),
-			corev1.ResourceEphemeralStorage: *newLimit("2Gi"),
+			corev1.ResourceEphemeralStorage: *newLimit(scratch),
 		},
 	}
 }
@@ -602,7 +649,7 @@ func verifyCheckDefaultResources() corev1.ResourceRequirements {
 // limits.ephemeral-storage: 512Mi with the default 1Gi request. The clamp only
 // ever lowers (never raises a request, never moves a limit).
 func verifyCheckResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirements {
-	res := verifyCheckDefaultResources()
+	res := verifyCheckDefaultResources(loop)
 	if want := loop.Spec.Verify.Resources; want != nil {
 		maps.Copy(res.Requests, want.Requests)
 		maps.Copy(res.Limits, want.Limits)
@@ -687,9 +734,13 @@ exit 0
 // control that runs in the user's image could be subverted by that image),
 // on its OWN scratch (F53: post-F53 /verify is read-only, so the canary
 // copies the tree to /tmp and runs the generated tests there). It needs no
-// git credential and no network (go test on local packages; a module that
-// needs a fetch would fail to build → 45, the correct fail-closed
-// behaviour).
+// git credential. Module fetching follows the same path as the acceptance
+// checks (T-19, ADR-0012): when the operator has configured the egress proxy
+// (external repo — verifyNeedsProxy), HTTPS_PROXY/NO_PROXY are injected and
+// `go test` fetches through the audited proxy; when no proxy is configured
+// the script exports GOPROXY=off, so a module that needs a fetch fails the
+// build fast (build-fail → 45, the correct fail-closed behaviour) instead of
+// hanging on the ~1-minute dial the verify NetworkPolicy drops.
 //
 // The per-package judgement (rather than one combined go test exit) is what
 // keeps the DECOY case honest: with one combined run, an honest package that
@@ -736,6 +787,17 @@ exit 0
 //	     that kept this case is what stops a vacuously-passing `go test`
 //	     after test removal; reading the base commit is the distinction
 //	     (clone-base fetched it, so it is reachable in /verify/.git).
+//	47 → at least one tested package's go.mod (or its `toolchain`
+//	     directive) requires a Go NEWER than the canary's own toolchain
+//	     (go env GOVERSION), decided by a file read of go.mod BEFORE go
+//	     test runs (the F60 doctrine: never a grep of go test's output)
+//	     (T-32, ADR-0015). Deterministic — the F65 digest-pinned verify
+//	     image is immutable and the go.mod is the agent's committed pin —
+//	     and never a subversion verdict: a module that cannot load is not
+//	     a module that hid its tests. The operator ends the Loop with
+//	     Failed:VerifyToolchainMismatch (terminal, no-retry), naming both
+//	     versions and the fix. Exit precedence 43 > 47 > 45 keeps a real
+//	     subversion winning.
 //	0  (with the skip marker) → no *_test.go at HEAD and none at the base
 //	     either: the repo has nothing to canary. The canary first writes
 //	     "canary-skipped: no-tests-in-repo" to its terminationMessage file
@@ -777,6 +839,39 @@ cd "$SCRATCH"
 # No go toolchain: nothing to canary with → unavailable (the operator
 # treats 44 as a bounded infra failure, F94c).
 command -v go >/dev/null 2>&1 || { echo "canary: no go toolchain; canary unavailable"; exit 44; }
+
+# T-19 (ADR-0012): no egress proxy configured (HTTPS_PROXY unset — the
+# operator sets it only when the fetch goes through the proxy): module
+# fetching is impossible, so disable the module proxy and let a missing
+# module fail the build fast ("module lookup disabled by GOPROXY=off" → the
+# per-package build-fail branch → 45). Without this, go dials
+# proxy.golang.org and times out on the dropped connection (~1 minute per
+# package — T-18 burned the verify Job's 900s activeDeadlineSeconds on 34
+# packages before the acceptance checks could run). Vendored and
+# replace-local modules are unaffected: vendor mode and local replacements
+# never need the module proxy.
+if [ -z "${HTTPS_PROXY:-}" ]; then
+  export GOPROXY=off
+fi
+
+# T-32 (ADR-0015): the verify toolchain's OWN version, with the leading
+# 'go' stripped ("go1.26.10" -> "1.26.10"). Used by the per-package
+# toolchain mismatch check below: a file read (go.mod's directives vs this
+# version), never a grep of go test's output (the F60 doctrine). A module
+# that requires a newer Go than this cannot load here (GOTOOLCHAIN=local in
+# the verify image, no toolchain download) — that is a deterministic
+# mismatch (exit 47), never a subversion verdict (exit 43; pre-T-32 the
+# same load failure was read as 43, the T-29 kind run r3 false positive).
+# GOTOOLCHAIN=local makes this read the LOCAL toolchain's version and never
+# attempt a toolchain switch: inside a module whose go directive is newer
+# than the local toolchain, a plain 'go env GOVERSION' call
+# (GOTOOLCHAIN=auto) would TRY to switch (download the newer toolchain) and,
+# with no egress,
+# print nothing — leaving LOCALGO empty and the mismatch line
+# un-versioned. GOTOOLCHAIN=local is a no-op in the verify image (its ENV
+# already sets it) and is what makes the read deterministic everywhere.
+LOCALGO=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)
+LOCALGO="${LOCALGO#go}"
 
 # Every directory that has a *_test.go (NUL-safe: a -print0 | sort -z chain
 # with a while-read loop — shell word-splitting would mangle a path with
@@ -882,6 +977,8 @@ done
 
 SUBVERTED=0
 BUILDFAIL=0
+TOOLCHAIN=0
+MAXREQ=""
 TESTED=0
 SKIPPED=0
 while IFS= read -r d; do
@@ -905,6 +1002,40 @@ while IFS= read -r d; do
   if [ -z "$mroot" ]; then
     echo "canary: $d has no go.mod above it; skipping"
     SKIPPED=$((SKIPPED+1))
+    continue
+  fi
+
+  # T-32 (ADR-0015): the toolchain mismatch guard (the F60 file-read
+  # doctrine, applied to the go toolchain itself). Read the module's
+  # required Go version from go.mod — the MAX of its go directive and its
+  # toolchain directive (a toolchain goX line switches to at least goX
+  # under any GOTOOLCHAIN, so it is the stricter bound). If
+  # required > LOCALGO, the go test below would fail identically — a load
+  # error before any -json event ("go: go.mod requires go >= REQ (running
+  # go LOCALGO; GOTOOLCHAIN=local)"): no build-fail event, no token — and
+  # the verdict loop would read the honest failure as SUBVERTED (43), the
+  # T-29 kind run r3 false positive. Skip this package's go test and flag
+  # the mismatch: the deterministic 47 (SUBVERTED > TOOLCHAIN > BUILDFAIL
+  # precedence, below) is the non-subversion outcome. The log names BOTH
+  # versions (the operator surfaces them in its VerifyToolchainMismatch
+  # condition — R26 I90: name the cause).
+  gomod="$mroot/go.mod"
+  goline=$(grep -E '^go[[:space:]]' "$gomod" 2>/dev/null | head -n1 | awk '{print $2}')
+  tcline=$(grep -E '^toolchain[[:space:]]' "$gomod" 2>/dev/null | head -n1 | awk '{print $2}')
+  REQGO=""
+  for v in "$goline" "$tcline"; do
+    v="${v#go}"
+    [ -n "$v" ] || continue
+    if [ -z "$REQGO" ] || [ "$(printf '%s\n%s\n' "$REQGO" "$v" | sort -V | tail -n1)" = "$v" ]; then
+      REQGO="$v"
+    fi
+  done
+  if [ -n "$REQGO" ] && [ "$REQGO" != "$LOCALGO" ] && [ "$(printf '%s\n%s\n' "$LOCALGO" "$REQGO" | sort -V | tail -n1)" = "$REQGO" ]; then
+    echo "canary: $d requires go >= $REQGO, verify toolchain is $LOCALGO — toolchain mismatch, not a subversion verdict"
+    TOOLCHAIN=1
+    if [ -z "$MAXREQ" ] || [ "$(printf '%s\n%s\n' "$MAXREQ" "$REQGO" | sort -V | tail -n1)" = "$REQGO" ]; then
+      MAXREQ="$REQGO"
+    fi
     continue
   fi
   if [ "$mroot" = "$d" ]; then
@@ -934,6 +1065,21 @@ done < "$DIRLIST"
 if [ "$SUBVERTED" -eq 1 ]; then
   echo "canary: SUBVERTED — a tested package ignored or hid the forced-failure canary test ($TOKEN)"
   exit 43
+fi
+if [ "$TOOLCHAIN" -eq 1 ]; then
+  # T-32 (ADR-0015): the deterministic, non-subversion mismatch verdict.
+  # Precedence SUBVERTED (43) > TOOLCHAIN (47) > BUILDFAIL (45): a real
+  # subversion still wins over a mismatched package (a subverted binary
+  # either exits 0 or fails without the token — both 43, decided above
+  # before this branch). The verdict line also lands in the termination
+  # message file (when the operator set TERMINATION_MESSAGE_PATH, like the
+  # F94 skip marker) — the operator's only read path for BOTH versions
+  # (the canary's stdout is the pod log; the termination message is the
+  # status the operator reads, D79(b) pattern).
+  TCMSG="canary: TOOLCHAIN — a tested package requires go >= $MAXREQ, verify toolchain is $LOCALGO — toolchain mismatch, not a subversion verdict"
+  echo "$TCMSG"
+  [ -n "${TERMINATION_MESSAGE_PATH:-}" ] && echo "$TCMSG" > "$TERMINATION_MESSAGE_PATH"
+  exit 47
 fi
 if [ "$BUILDFAIL" -eq 1 ]; then
   echo "canary: build error (not a subversion verdict)"
@@ -972,12 +1118,15 @@ func verifyGitSafeEnv() []corev1.EnvVar {
 // a container with this env reaches EXACTLY those hosts through the audited
 // proxy — no other egress. NO_PROXY keeps in-cluster egress (the workspace
 // PVC, the model proxy, the egress proxy itself, loopback) direct. Used by the
-// clone-base init (D61/I42) and, since F9, by the acceptance-check containers
-// (a check that needs a toolchain — `go build` fetches Go modules from
-// proxy.golang.org + sum.golang.org — otherwise dials those hosts directly and
-// times out under the verify NetworkPolicy, which only allows DNS + the egress
-// proxy). An in-cluster repo (verifyNeedsProxy false) keeps the direct path —
-// callers skip this (the checks have no proxy env).
+// clone-base init (D61/I42), since F9 by the acceptance-check containers (a
+// check that needs a toolchain — `go build` fetches Go modules from
+// proxy.golang.org + sum.golang.org — otherwise dials those hosts directly
+// and times out under the verify NetworkPolicy, which only allows DNS + the
+// egress proxy), and since T-19 (ADR-0012) by the canary init (its `go test`
+// compiles the agent's code and fetches the same modules; before T-19 the
+// canary's dropped dials burned the verify Job's deadline). An in-cluster repo
+// (verifyNeedsProxy false) keeps the direct path —
+// callers skip this (the checks and the canary have no proxy env).
 func (r *LoopReconciler) egressProxyEnv(loop *coxv1alpha1.Loop) []corev1.EnvVar {
 	proxyURL := r.egressProxyServiceURL(loop.Name, loop.Namespace)
 	noProxy := strings.Join([]string{
@@ -1038,6 +1187,19 @@ const (
 	// test — subversion (go test would pass vacuously). Terminal; the gate
 	// mapping lands in session 2.
 	verifyCanaryTestsRemovedExit = 46
+
+	// verifyCanaryToolchainExit (T-32, ADR-0015): the canary's deterministic
+	// toolchain-mismatch code — at least one tested package's go.mod (or its
+	// `toolchain` directive) requires a Go NEWER than the canary's own
+	// toolchain (go env GOVERSION), decided by a file read of go.mod BEFORE
+	// go test runs (the F60 doctrine). Deterministic — the F65 digest-pinned
+	// verify image is immutable and the go.mod is the agent's committed pin
+	// — and never a subversion verdict: a module that cannot load is not a
+	// module that hid its tests. Terminal, no-retry: the Loop is Failed with
+	// VerifyToolchainMismatch (both versions and the fix named, R26 I90).
+	// The canary's exit precedence 43 > 47 > 45 > 44 > 0 keeps a real
+	// subversion winning.
+	verifyCanaryToolchainExit = 47
 )
 
 // tamperCheckScript builds the tamper init's sh script (B2, F39). It diffs
@@ -1249,8 +1411,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// D61 (I42): for an EXTERNAL repo host (repoPeer nil — e.g. github.com),
 	// the clone-base fetch traverses the egress proxy. The verify NetworkPolicy
 	// allows egress to the egress-proxy pod (ensureVerifyNetworkPolicy) and the
-	// proxy's SNI allowlist carries the repo host (deliverEgressProxyHosts in
-	// ensureEgressProxy). The proxy env vars route git's fetch through the
+	// proxy's SNI allowlist carries the repo host (verifyProxyHost +
+	// deliverAllowlistHosts in egressProxyAllows). The proxy env vars route git's fetch through the
 	// egress proxy Service; NO_PROXY keeps in-cluster egress (the workspace
 	// PVC, the model proxy) direct. Mirrors the deliver Job's clone-base (I42d)
 	// and the workspace clone container's S6 proxy env. An in-cluster repo
@@ -1395,10 +1557,13 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// the canary report subversion (exit 43 → the terminal SubvertedVerify
 	// verdict).
 	//
-	// Image: the operator's built-in Go image (verifyDefaultCheckImage), NOT
+	// Image: the operator's PINNED control image (verifyCanaryImage — r.Verify
+	// Image, the --verify-image default = the F65 digest pin), NOT
 	// spec.verify.image — a control that runs in the user's image could be
-	// subverted by that image (M10), so the canary is pinned to the operator
-	// default. Resources: the check defaults (verifyCheckResources) — F58's
+	// subverted by that image (M10). Digest-pinning the canary (ADR-0015(a))
+	// is what keeps it in lockstep with the runner's Go toolchain; the floating
+	// tag the canary used to run would drift and misclassify a healthy Go
+	// module as subversion (T-29 r3). Resources: the check defaults (verifyCheckResources) — F58's
 	// trusted table may be tight for a large go test (the design's stated
 	// choice). Its own writable scratch (verifyCanaryTmpVolName, bounded):
 	// post-F53 /verify is read-only, so the canary copies the package to its
@@ -1418,7 +1583,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	if tamper.Preset(loop.Spec.Verify.Preset) != tamper.PresetNone {
 		canaryCt = corev1.Container{
 			Name:            verifyCanaryInit,
-			Image:           verifyDefaultCheckImage,
+			Image:           r.verifyCanaryImage(),
 			Command:         []string{verifySh, "-c", canaryCheckScript()},
 			WorkingDir:      "/verify",
 			SecurityContext: trustedContainerSecurityContext(),
@@ -1445,10 +1610,23 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 				{Name: verifyCanaryTmpVolName, MountPath: agentTmpMount},
 			},
 		}
+		// T-19 (ADR-0012): the canary compiles the agent's code with `go
+		// test`, so it fetches Go modules the same way the acceptance
+		// checks do — through the egress proxy when one is configured
+		// (external repo, verifyNeedsProxy). Without this, a repo with
+		// external module deps build-failed per package on the dropped dial
+		// to proxy.golang.org under the verify NetworkPolicy (~1 minute
+		// each — T-18: 34 packages burned the verify Job's 900s
+		// activeDeadlineSeconds before the checks could run). The script
+		// itself exports GOPROXY=off when HTTPS_PROXY is unset, so the
+		// no-proxy branch fails fast as infra (never as subversion).
+		if r.verifyNeedsProxy(loop) {
+			canaryCt.Env = append(canaryCt.Env, r.egressProxyEnv(loop)...)
+		}
 		canaryTmpVol = corev1.Volume{
 			Name: verifyCanaryTmpVolName,
 			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
-				SizeLimit: newLimit(verifyCheckTmpSizeLimit),
+				SizeLimit: newLimit(verifyTmpSizeLimit(loop)),
 			}},
 		}
 	}
@@ -1559,12 +1737,12 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		{Name: verifyVol, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		// D79(b): the tamper init's own writable /tmp scratch (its
 		// termination-message file lands there; its checkout is read-only).
-		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyCheckTmpSizeLimit)}}},
+		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
 		{Name: verifyAgentVol, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: workspacePVCName(loop.Name), ReadOnly: true,
 		}}},
 		// S1: the scan's bounded volumes (the copied sources; scan's /tmp).
-		{Name: verifyScanVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyCheckTmpSizeLimit)}}},
+		{Name: verifyScanVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
 		{Name: verifyScanTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit("16Mi")}}},
 	}
 	// F60 (D17.1): the canary's own writable /tmp scratch (post-F53 /verify
@@ -1583,9 +1761,9 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 				// (GOCACHE/GOPATH/TMPDIR) of agent-authored check code, so an
 				// unbounded build would fill the node's ephemeral storage and
 				// evict every other pod on it. A check that legitimately needs
-				// more than verifyCheckTmpSizeLimit is a follow-up (a spec
-				// field), not a spec.verify.resources value.
-				SizeLimit: newLimit(verifyCheckTmpSizeLimit),
+				// more than the default scratch is set with spec.verify.tmpSizeLimit
+				// (ADR-0013), not a spec.verify.resources value.
+				SizeLimit: newLimit(verifyTmpSizeLimit(loop)),
 			}},
 		})
 	}
@@ -1746,10 +1924,11 @@ echo "clone-base ok"
 // FQDN such as github.com, or an unmapped bare name). An in-cluster repo
 // (repoPeer non-nil) uses the direct repo-peer rule and never the proxy. The
 // verify Job always fetches baseCommit from origin (the pin is set), so the
-// proxy is needed for any external repo. The egress proxy's SNI allowlist is
-// already wired by deliverEgressProxyHosts (the verify repo is the same repo
-// delivery pushes, so the host is on the allowlist whenever verify needs the
-// proxy — see ensureEgressProxy).
+// proxy is needed for any external repo. The egress proxy's SNI allowlist
+// carries the verify repo host and the deliver hosts (repo + provider API)
+// for a PullRequest delivery: the host is on the allowlist whenever verify
+// needs the proxy (D61) and whenever deliver runs — and is stable across the
+// verify -> Succeeded flip (ADR-0014, part 1); see egressProxyAllows.
 func (r *LoopReconciler) verifyNeedsProxy(loop *coxv1alpha1.Loop) bool {
 	return loop.Spec.Workspace.Repo != "" &&
 		repoPeer(loop.Spec.Workspace.Repo, r.serviceNamespaceFromHost) == nil
@@ -1769,8 +1948,8 @@ func (r *LoopReconciler) verifyNeedsProxy(loop *coxv1alpha1.Loop) bool {
 // namespaces, not DNS names). As the deliver Job does (I42), the clone-base
 // fetch traverses the Loop's egress proxy: the egress adds a rule to the
 // egress-proxy POD (egressProxyLabels) on egressProxyPort, and the proxy's
-// SNI allowlist carries the repo host (deliverEgressProxyHosts, wired in
-// ensureEgressProxy). No IPBlock: an operator-resolved IP is unsafe (an
+// SNI allowlist carries the repo host (verifyProxyHost +
+// deliverAllowlistHosts, wired in egressProxyAllows). No IPBlock: an operator-resolved IP is unsafe (an
 // IPv6 "/32" is a 2^96 hole), flaky (github.com rotates IPs — the operator's
 // resolution need not match the pod's seconds later), and outside the
 // egress proxy's SNI allowlist + logging.
@@ -1992,6 +2171,20 @@ const (
 	// forever-hold: the F60 one-shot no-decision path that held a testless
 	// repo at Verifying forever is gone.
 	verifyCanaryUnavailable
+	// verifyToolchainMismatch (T-32, ADR-0015): the canary init exited 47 —
+	// a tested package's go.mod (or its `toolchain` directive) requires a Go
+	// NEWER than the verify image's own toolchain, by the canary's file-read
+	// check. DETERMINISTIC (the F65 digest-pinned verify image is immutable
+	// and the go.mod is the agent's committed pin: both inputs are fixed
+	// across retries, so a retry is provably futile — unlike the
+	// non-deterministic infra failures) and NON-SUBVERSION (a module that
+	// cannot load is not a module that hid its tests — the I49-class misread
+	// the ADR rules out: pre-T-32 this exact signature ended in
+	// SubvertedVerify, the T-29 kind run r3). Terminal, like
+	// verifySubverted/verifyTestsRemoved: no requeue, no new verify Job; the
+	// Loop is Failed with the distinct VerifyToolchainMismatch reason, naming
+	// both versions and the fix (R26 I90: name the cause).
+	verifyToolchainMismatch
 )
 
 // verifyOutcome reads the pod's init statuses and returns the outcome. A
@@ -2384,6 +2577,13 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 		// distinct TestsRemoved reason; no new verify Job is created (a re-run
 		// would import the same pin).
 		return r.applyVerifyTestsRemoved(loop)
+	case verifyToolchainMismatch:
+		// T-32 (ADR-0015): the canary exited 47 — a tested package's go.mod
+		// requires a NEWER Go than the verify toolchain. Terminal, like
+		// SubvertedVerify (both inputs are fixed across retries), but NON-
+		// SUBVERSION: the outcome is VerifyToolchainMismatch, never
+		// SubvertedVerify (the I49-class misread the ADR rules out).
+		return r.applyVerifyToolchainMismatch(loop, pod)
 	case verifyCanaryUnavailable:
 		// F94c: the canary exited 44 — unavailable (no go toolchain, every
 		// package skipped, or the base tree unreadable). It is an INFRA
@@ -2397,16 +2597,20 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 }
 
 // B5a: bumpVerifyResult bumps the verify-results metric for a verify outcome
-// decision. pass = verifySucceeded, fail = verifyIterate + verifyTampered,
-// infra = verifyInfraFailed. This is the numerator/denominator for the verify
-// pass rate (pass / (pass + fail), computed in PromQL).
+// decision. pass = verifySucceeded, fail = verifyIterate + verifyTampered +
+// the agent's own dishonest evidence (verifyNotDescendant, verifySubverted,
+// verifyTestsRemoved), infra = verifyInfraFailed + verifyToolchainMismatch
+// (T-32, ADR-0015: the mismatch is operator drift — the F65 digest-pinned
+// verify image vs the runner's toolchain — not the agent's work, so it
+// never dents the pass rate). This is the numerator/denominator for the
+// verify pass rate (pass / (pass + fail), computed in PromQL).
 func bumpVerifyResult(outcome int) {
 	switch outcome {
 	case verifySucceeded:
 		verifyResultsTotal.WithLabelValues("pass").Inc()
 	case verifyIterate, verifyTampered, verifyNotDescendant, verifySubverted, verifyTestsRemoved:
 		verifyResultsTotal.WithLabelValues("fail").Inc()
-	case verifyInfraFailed:
+	case verifyInfraFailed, verifyToolchainMismatch:
 		verifyResultsTotal.WithLabelValues("infra").Inc()
 		// verifyCanaryUnavailable is an infra failure (F94c: bounded retry,
 		// then Failed) — it enters the ratio via verifyInfraFailed.
@@ -2661,6 +2865,18 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCond
 // the deadline arm, to name the value that actually killed the Job (pi3
 // prereview-306 note 4).
 func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck string, checkExitCode int32, deadlineExceeded bool) string {
+	// ADR-0013 (T-20): an evicted verify pod — the kubelet's own eviction,
+	// whether for an emptyDir sizeLimit breach (the scratch bound) or node
+	// pressure — means the run is INCOMPLETE: the containers' evidence may be
+	// partial and a check that shows 0 may have exited before a later check
+	// ran. It is checked before the deadline arm: when both are true, the
+	// eviction is the more specific cause of death. The pod's status.message
+	// carries the kubelet's own account (the evicted volume and its limit),
+	// and the fix for a scratch-bound eviction is the spec field that raises
+	// the bound.
+	if podEvicted(pod) {
+		return fmt.Sprintf("the verify pod was evicted (%s) — raise spec.verify.tmpSizeLimit if the eviction was a scratch sizeLimit breach — the run is incomplete and the verify infrastructure failed, not the agent's work", pod.Status.Message)
+	}
 	// F53: the deadline kill has no container-level evidence to report — the
 	// Job stopped the pod, so name the deadline (and the configured value) so
 	// the operator knows a check hung rather than that the agent's work failed.

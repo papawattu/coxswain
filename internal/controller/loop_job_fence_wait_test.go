@@ -129,6 +129,12 @@ func TestVerifyOutcomeFenceWait(t *testing.T) {
 	if outcome, requeue, _, _, _ := verifyOutcome(pod(running), 1, false, false); outcome != verifyNoDecision || !requeue {
 		t.Errorf("running fence-wait = (%d, %v), want no decision + requeue", outcome, requeue)
 	}
+	// I283: a Waiting fence-wait is also in progress: no decision, requeue —
+	// even when the Job condition is already Failed (a backoff-retry is in
+	// flight for a Never-restart Job the pod is still settling).
+	if outcome, requeue, _, _, _ := verifyOutcome(pod(waiting), 1, true, false); outcome != verifyNoDecision || !requeue {
+		t.Errorf("waiting fence-wait = (%d, %v), want no decision + requeue", outcome, requeue)
+	}
 }
 
 // afterFenceWait asserts a Job pod's initContainers[0] is fence-wait and

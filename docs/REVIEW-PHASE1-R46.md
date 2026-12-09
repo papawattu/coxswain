@@ -235,7 +235,7 @@ AGENTS I68).
   owner and its verdict is CNIEnforced or a named ProbeUnavailable with a measurable host-network
   target; no FAIL line in the scripts reports an UNRESOLVED row as REACHABLE.
 
-- [ ] **I207: the #380 M7b main.go wiring mutation is an accepted, unfixed gap; the D88 grep rule from #376 was breached by #377 within the same window**
+- [x] **I207: the #380 M7b main.go wiring mutation is an accepted, unfixed gap; the D88 grep rule from #376 was breached by #377 within the same window** (cde19a0)
 
   **Where:** log 11-01 12:45Z: "#380: M7a caught, M7b (main.go:458) not caught but accepted (the
   kind proof covers main; follow-up for R46)." Log 11-01 08:10Z: "#377 review: … Posted Verdict

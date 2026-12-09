@@ -67,7 +67,7 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
   **Acceptance:** per D146. Either way, `ADR-0007:649-651` states what is actually true.
 
-- [ ] **I285: the eBPF audit did not record the runner's connections to the model proxy**
+- [x] **I285: the eBPF audit did not record the runner's connections to the model proxy** (`1314913`)
 
   **Where:** the activity audit's eBPF source. ADR-0007 Q4 (`:92-96`) and `CONTEXT.md:129` say it records "network connects — allowed and blocked".
 
@@ -102,7 +102,7 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
 ## P3
 
-- [ ] **I286: the model proxy's per-request audit has not been seen on kind**
+- [x] **I286: the model proxy's per-request audit has not been seen on kind** (`c5519b5` — kind run t2-279cc49 on devbox local kind `coxswain`, 2026-12-06; evidence in PR from branch aw/qa/T-2)
 
   **Where:** `internal/proxy/proxy.go:255-277` (one JSON line per request, on the proxy's stdout); `.samples/r5/r5-lab.sh`.
 

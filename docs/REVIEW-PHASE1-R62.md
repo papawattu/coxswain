@@ -82,7 +82,7 @@ Both runs give the same result. Each line below is from `fence-summary.txt` in t
 
 ## P3
 
-- [ ] **I283: #522's two carried P3s**
+- [x] **I283: #522's two carried P3s** (72977b1)
 
   **Where:** `internal/controller/loop_verify_outcome_gates.go:577`; `internal/controller/loop_job_fence_wait_test.go:113-131`.
 

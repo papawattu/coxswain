@@ -138,7 +138,7 @@ on `kind-coxswain`) say so explicitly. Every citation in this draft is audited i
   **Acceptance:** `awk '/^## Known issues still open/,0' docs/RELEASE-NOTES-next.md | grep -n 'F71\|F81'`
   prints nothing, and `git log --oneline -1 05ca5bf` still shows the pruning precedent.
 
-- [ ] **I167: the fourth `loop-*` sample is not in the samples kustomization**
+- [x] **I167: the fourth `loop-*` sample is not in the samples kustomization** (f571eb9)
 
   **Where:** `config/samples/kustomization.yaml:3-8` lists `coxswain_v1alpha1_loop.yaml` (`:3`),
   `loop-fix-failing-test.yaml` (`:4`), `loop-implement-missing-endpoint.yaml` (`:5`),

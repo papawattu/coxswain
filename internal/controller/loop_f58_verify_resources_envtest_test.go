@@ -196,7 +196,8 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceCPU, ct.Name)).To(Equal("2"))
 		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceMemory, ct.Name)).To(Equal("2Gi"))
 		ExpectWithOffset(1, f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("1Gi"))
-		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("2Gi"))
+		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("1Gi"),
+			"the default ephemeral pair follows the scratch: request = limit = the 1Gi default tmpSizeLimit (ADR-0013; the pre-ADR limit was 2Gi)")
 	}
 
 	// f58PlantPod creates the verify Job's pod with the given init statuses, so
@@ -353,7 +354,8 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceCPU, want)).To(Equal("2"))
 			Expect(f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, want)).To(Equal("1Gi"),
 				"a knob that sets no ephemeral-storage key keeps the operator's scratch accounting")
-			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, want)).To(Equal("2Gi"))
+			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, want)).To(Equal("1Gi"),
+				"the default limit follows the scratch (no tmpSizeLimit set: 1Gi)")
 		}
 		// The trusted inits are NOT moved by the knob.
 		for _, want := range []string{verifyCloneBaseInit, verifyImportAgentInit, verifyTamperInit, verifyArtifactInit} {
@@ -376,9 +378,11 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 
 	It("lowers a request that the Loop's own lower limit would leave above it, so the Job is never invalid", func() {
 		// The foot-gun (E2): each name merges independently, so LOWERING one limit
-		// kept the operator's HIGHER default request (256Mi memory, 1Gi
-		// ephemeral-storage) and built a container with request > limit. The API
-		// server rejects that at Job create and ensureVerifyJob's error only
+		// kept the operator's HIGHER default request (256Mi memory, and the
+		// scratch-default ephemeral-storage request — here 512Mi, with
+		// tmpSizeLimit set to the limit so the ADR-0013 bound hold does not
+		// fire) and built a container with request > limit. The API server
+		// rejects that at Job create and ensureVerifyJob's error only
 		// requeues: no Event, no condition, the Loop sits in Verifying looking
 		// stuck. The operator now lowers the request to the limit.
 		//
@@ -388,11 +392,16 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 			name     string
 			resource corev1.ResourceName
 			value    string
+			// tmp pins spec.verify.tmpSizeLimit for the case (the ADR-0013
+			// bound: an ephemeral limit below the effective scratch would hold
+			// the Loop in validateStep, so the ephemeral case sets it at the
+			// limit).
+			tmp string
 		}{
-			{"memory", corev1.ResourceMemory, "128Mi"},
+			{"memory", corev1.ResourceMemory, "128Mi", ""},
 			// The field doc advertises a lower ephemeral-storage limit, so it is
 			// the case a user is most likely to type.
-			{"ephemeralstorage", corev1.ResourceEphemeralStorage, "512Mi"},
+			{"ephemeralstorage", corev1.ResourceEphemeralStorage, "512Mi", "512Mi"},
 		}
 		for _, tc := range cases {
 			ns := f58Ns("f58-clamp-" + tc.name)
@@ -402,6 +411,9 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 			f58NewLoop(ns, name, func(spec *coxv1alpha1.LoopSpec) {
 				spec.Verify.Resources = &corev1.ResourceRequirements{
 					Limits: corev1.ResourceList{tc.resource: limit},
+				}
+				if tc.tmp != "" {
+					spec.Verify.TmpSizeLimit = tc.tmp
 				}
 			})
 			job := f58GetJob(ns, f58DriveToVerifying(f58Reconciler(nil), ns, name))

@@ -966,8 +966,21 @@ spec:
                   baseCommit is the SHA resolved from spec.workspace.ref at Loop start and
                   pinned for the Loop's life (ADR-0005 D10). It is one of the two operator-
                   pinned SHAs the TamperedVerify glob diff compares; the agent has no write
-                  path to it. Immutable once set.
+                  path to it. Immutable once set: a clear (set to empty) or a change is
+                  rejected by the field-level transition rule below, and a key removal is
+                  rejected by the status-level rule on the enclosing status object — so a
+                  clear from any status writer, including a human `kubectl edit`, is
+                  refused with a 422 Invalid instead of silently dropping the pinned SHA.
+                  oldSelf is the stored value, so `self == oldSelf` (no change) and
+                  `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value ->
+                  a different value (including empty) is rejected. The operator's
+                  in-process guard (restorePinnedBaseCommit) is defence in depth on top of
+                  these rules.
                 type: string
+                x-kubernetes-validations:
+                - message: baseCommit is immutable once set (a clear would drop the
+                    pinned SHA, ADR-0005 D10)
+                  rule: self == oldSelf || oldSelf == ''
               budget:
                 description: |-
                   budget is the operator's record of the Loop's accumulated budget
@@ -1850,6 +1863,10 @@ spec:
                     type: string
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: baseCommit cannot be removed once set
+              rule: '!has(oldSelf.baseCommit) || size(oldSelf.baseCommit) == 0 ||
+                (has(self.baseCommit) && self.baseCommit == oldSelf.baseCommit)'
         required:
         - spec
         type: object

@@ -961,6 +961,15 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Deleted or never existed: nothing to do.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// baseCommit is immutable once set (ADR-0005 D10) and a stale cache read
+	// could miss a concurrent pin: sync it from the non-cached apiReader so
+	// this pass's trailing full status replace does not carry a stale (empty)
+	// value that the CEL transition rule on status.baseCommit would reject
+	// with a 422. (A read failure here is rare — the cached read above just
+	// succeeded — and is logged at the default level, not fatal: the
+	// trailing-write guard in finalizeLoopStatus still re-syncs before the
+	// write.)
+	r.syncBaseCommitAtEntry(ctx, &loop)
 
 	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
 	// on the first reconcile; idempotent). It is what keeps the Loop alive
@@ -1455,6 +1464,13 @@ func (r *LoopReconciler) d77BudgetHold(ctx context.Context, loop *coxv1alpha1.Lo
 // Conflict on the status update cannot double-emit it on the requeue).
 func (r *LoopReconciler) finalizeLoopStatus(ctx context.Context, loop *coxv1alpha1.Loop, changed, conditionsChanged, resumeCleared, redeliverKeep bool, advancedFrom coxv1alpha1.LoopPhase) error {
 	if changed || conditionsChanged {
+		// A pin that landed mid-pass (after the Reconcile-entry sync) would
+		// otherwise make this full status replace carry a stale (empty)
+		// baseCommit that the CEL transition rule on status.baseCommit rejects
+		// with a 422: re-sync before writing.
+		if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+			return err
+		}
 		if err := r.Status().Update(ctx, loop); err != nil {
 			return err
 		}
@@ -3485,6 +3501,64 @@ func (r *LoopReconciler) ensureLoopArtifacts(ctx context.Context, loop *coxv1alp
 	// the sandbox's copy-in init container reads. Idempotent; a repo-less
 	// Loop has none (memoryPVCName "").
 	return r.ensureMemoryPVC(ctx, loop)
+}
+
+// syncBaseCommitAtEntry is the Reconcile-entry call for
+// restorePinnedBaseCommit: a bare call (no error branch in Reconcile, which is
+// at its cyclomatic-complexity budget) that logs rather than fails on a read
+// error. The trailing-write guard (finalizeLoopStatus) is the one that hard
+// fails, so a transient read failure here degrades to a logged warning rather
+// than a requeue. This is DEFENCE IN DEPTH on top of the API-level CEL
+// transition rule on status.baseCommit (ADR-0005 D10): the rule rejects any
+// clear of a pinned baseCommit regardless of this guard, so a read failure
+// here does not silently drop the pin — the trailing status write that would
+// carry a stale (empty) baseCommit is refused by the apiserver.
+func (r *LoopReconciler) syncBaseCommitAtEntry(ctx context.Context, loop *coxv1alpha1.Loop) {
+	if err := r.restorePinnedBaseCommit(ctx, loop); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not sync baseCommit at reconcile entry; continuing with the in-memory value")
+	}
+}
+
+// restorePinnedBaseCommit syncs loop.Status.BaseCommit from the non-cached
+// apiReader when the in-memory copy is empty but the API has it pinned. This
+// is DEFENCE IN DEPTH on top of the API-level CEL transition rule on
+// status.baseCommit (`self == oldSelf || oldSelf == ""`, ADR-0005 D10): the
+// rule rejects ANY clear of a pinned baseCommit — from every one of the
+// operator's status write sites and from a human — so the pin cannot be dropped
+// regardless of this guard. The guard's job is to keep the operator's OWN full
+// status replace from carrying a stale (empty) baseCommit, so that replace
+// does not 422 / fail against the rule (a stale cache read at the Reconcile
+// entry would otherwise write back the stale value and the pass would error).
+// baseCommit is immutable once set (ADR-0005 D10), so the only correct
+// reconciliation is "if the API has it, the in-memory copy must have it too".
+// A read error is returned to the caller (fail the pass and requeue) rather
+// than silently writing a possibly-stale status.
+//
+// Round 3 of the #572 review: the stored object at rv 5027 genuinely lost
+// baseCommit between a pinned read and a later status write, but the writer
+// that cleared it is UNKNOWN — the incident's timeline does not fit the
+// operator's graft sites (the Loop was phase Failed; F93a returns early on a
+// terminal phase; the only quiet marker is from 05:58). This guard and the
+// CEL rule are defence in depth against the HAZARD (a full status replace
+// carrying a stale status with a current resourceVersion), not a fix for a
+// shown writer.
+//
+// A repo-less Loop (spec.workspace.repo == "") never gets a baseCommit, so the
+// uncached apiReader re-read is skipped (no wasted GET on every reconcile).
+func (r *LoopReconciler) restorePinnedBaseCommit(ctx context.Context, loop *coxv1alpha1.Loop) error {
+	if loop.Status.BaseCommit != "" || r.apiReader == nil || loop.Spec.Workspace.Repo == "" {
+		return nil
+	}
+	fresh := &coxv1alpha1.Loop{}
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(loop), fresh); err != nil {
+		return fmt.Errorf("re-read Loop for the baseCommit clobber guard: %w", err)
+	}
+	if fresh.Status.BaseCommit != "" {
+		logf.FromContext(ctx).Info("restoring pinned baseCommit into this pass's status to avoid clobbering it",
+			"loop", loop.Name, "baseCommit", fresh.Status.BaseCommit)
+		loop.Status.BaseCommit = fresh.Status.BaseCommit
+	}
+	return nil
 }
 
 // recordBaseCommitFromClone records status.baseCommit from the clone Job pod's

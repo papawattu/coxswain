@@ -59,6 +59,7 @@ Evidence (the operator gates on these, and obtains them **independently**, not
 from `result.json`):
 - **The base commit** — resolved by the operator from `spec.workspace.ref` at
   Loop start and pinned in `status.baseCommit`. Immutable for the Loop's life.
+ Enforcement (R65): the CRD's CEL rules (`api/v1alpha1/loop_types.go:1150` status-level, `:1202` field-level, #573) refuse a clear or change of the field, and the operator's re-read guard (`restorePinnedBaseCommit`, `internal/controller/loop_controller.go:3607`) makes a full status replace unable to drop a pin that still exists in the API. Accepted boundary: a JSON-patch `remove` of the whole `/status` does not fire the property-scoped rules, so a direct `/status` patch by an actor with status-write RBAC could clear the field at the API level; no operator code path writes `baseCommit` empty (the I284A provenance note, #577), so the edge is unreachable from the operator itself.
 - **The verified commit** — resolved by the operator from the Loop branch at
   `Verifying` start and pinned in `status.history[n].verifiedCommit` (D11).
 - **The tamper verdict** — `git diff --name-only <baseCommit>

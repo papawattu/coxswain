@@ -47,7 +47,7 @@ The unit specs alone would have passed a fix that does nothing on a real cluster
 
 ## P2
 
-- [ ] **I284: two routes out of the sandbox bypass the egress proxy, so the activity audit has no per-connection record of them**
+- [x] **I284: two routes out of the sandbox bypass the egress proxy, so the activity audit has no per-connection record of them** (\`9e0680d\` + \`1f2fe04\`)
 
   **Where:** `internal/controller/loop_controller.go:5244-5247` (DNS) and `:5260-5272` (the repo host); `docs/adr/0007-agentpolicy-default-deny-ebpf-audit.md:649-651`.
 

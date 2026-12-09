@@ -11,6 +11,7 @@
 - **[OPERATOR.md](OPERATOR.md)** — The day-to-day reference for running the coxswain operator: installing it, reading its metrics, reading its logs, and debugging a stuck Loop.
 - **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** — Symptoms alpha users have hit, with the documented cause and the documented fix. Every entry cites the review doc, PR, or evidence file it comes from.
 - **[UPGRADE.md](UPGRADE.md)** — Upgrade notes: what changes to watch for when moving between coxswain versions, including one-off migration steps for NetworkPolicies and other in-place objects.
+- **[LOCAL-TOOLCHAIN.md](LOCAL-TOOLCHAIN.md)** — Devbox-local toolchain notes: the `make lint` false failure (golangci-lint v2.13.1 vs go1.27.4 export-data v5), the verified workaround, the fix path, and the `bin/` custom-linter layout.
 
 ## Testing
 

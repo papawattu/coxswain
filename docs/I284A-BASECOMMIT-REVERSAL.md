@@ -48,12 +48,29 @@ At `2a73073`:
   the NotFound create branch ("Created clone Job"); both are reachable only when
   `cloneJobNeeded(loop)` is true, i.e. only when the in-memory `Status.BaseCommit`
   is empty (the repo is set — `raw/loop.yaml` spec.workspace.repo).
-- The ONLY writer of a non-empty baseCommit is
+- The ONLY non-test writer of a non-empty baseCommit is
   `internal/controller/loop_controller.go:3319` (`recordBaseCommitFromClone`,
   :3302–3325 — the clone pod termination-message read-back).
-  `git grep "Status.BaseCommit =" 2a73073 -- internal/` shows no other assignment
-  (the remaining hits are reads/guards). No code path ever writes the field to
-  empty: it can only disappear from a full status replace carrying a stale value.
+  `git grep -n "Status.BaseCommit =" 2a73073 -- internal/ ':!*_test.go'`
+  (scoped to non-test files) shows exactly one assignment and four
+  reads/guards, and nothing else:
+
+      2a73073:internal/controller/loop_clone_job.go:98:	return loop.Spec.Workspace.Repo != "" && loop.Status.BaseCommit == ""
+      2a73073:internal/controller/loop_controller.go:3319:		loop.Status.BaseCommit = sha
+      2a73073:internal/controller/loop_controller.go:4402:	return loop.Spec.Workspace.Repo != "" && loop.Status.BaseCommit == "" &&
+      2a73073:internal/controller/loop_judge_job.go:476:	if loop.Status.BaseCommit == "" || verifiedCommit == "" {
+      2a73073:internal/controller/loop_verify_job.go:315:	if loop.Status.BaseCommit == "" {
+
+  No non-test code path ever writes the field to empty: it can only
+  disappear from a full status replace carrying a stale value.
+- Positive control (the scope is doing work): the unscoped
+  `git grep -n "Status.BaseCommit =" 2a73073 -- internal/` additionally hits
+  58 test-fixture setup lines in 30 `*_test.go` files — including the one
+  write to empty in the whole tree,
+  `internal/controller/loop_f70_fork_init_gate_test.go:188`
+  (`c.Status.BaseCommit = ""`). Those fixture lines are exactly what the
+  `':!*_test.go'` scope excludes; the conclusion above is about non-test
+  code only.
 
 ### E4. The pin write landed by 06:06:23Z (and the earlier CloneFaileds pre-date it)
 

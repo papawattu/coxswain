@@ -52,11 +52,12 @@
 //     in the reasoning output and the model loop cannot make progress (S3
 //     acceptance, 2026-10-02).
 //   - -termination-log: the path the runner writes its ADR-0004 claim to
-//     (default /dev/termination-log, the kubelet-capped file the operator
-//     reads back from the container status). Overridable in tests / a manual
-//     pod where /dev/termination-log does not exist (the write is best-effort
-//     — a failure is logged; the result.json on the workspace is the full
-//     ADR-0004 file).
+//     (empty = /dev/termination-log, the kubelet-capped file the operator
+//     reads back from the container status). Set a writable path in a manual
+//     pod where /dev/termination-log does not exist. T-44: the write is NOT
+//     best-effort — a failed claim write blocks the run (exit 1; the reason
+//     is in the log and the blocked result.json), and the restart re-emits
+//     the result.json claim (the self-heal source).
 //   - -engine-spec: the agent image's engine spec (agent adapters,
 //     docs/PLAN-AGENT-ADAPTERS.md; default /etc/coxswain/engine.json). When the
 //     file exists, the phase's agent work is done by that external CLI
@@ -164,6 +165,8 @@ func main() {
 	selftest := flag.Bool("selftest", false, "check the image and exit (agent image tests)")
 	extraBody := flag.String("extra-body", "",
 		"JSON object merged into every chat-completions request body (server tuning knobs)")
+	terminationLog := flag.String("termination-log", "",
+		"path to write the ADR-0004 claim (empty = /dev/termination-log; a failed write blocks the run — T-44)")
 	flag.Parse()
 
 	engine, engineName, err := loadEngine(*engineSpec)
@@ -249,6 +252,8 @@ func main() {
 		// default (Config.PlanMaxBytes zero-value contract, A2).
 		PlanMaxBytes: planMaxBytes,
 		Engine:       engine,
+		// T-44: the -termination-log flag (empty keeps /dev/termination-log).
+		TerminationLog: *terminationLog,
 	}, stop)
 	code := 0
 	if res.Status == "blocked" {

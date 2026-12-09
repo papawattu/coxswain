@@ -242,6 +242,10 @@ type PhaseConfig struct {
 	// reference runner's built-in model + shell-tool loop, built from the
 	// fields above; a CLIEngine runs an external coding-agent CLI instead.
 	Engine Engine
+	// TerminationLog is the path the claim is written to (the -termination-log
+	// flag, cmd/main.go). Empty uses claimWritePath (the package variable,
+	// default /dev/termination-log; tests override it in-process).
+	TerminationLog string
 }
 
 // PhaseRun is the one-shot phase driver (S4). It waits for the operator's
@@ -268,6 +272,13 @@ type PhaseConfig struct {
 //   - stop is closed before a desired phase appears (SIGTERM: the pod is
 //     being deleted; no claim is written).
 func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
+	// T-44: the claim path — the -termination-log flag (cfg.TerminationLog)
+	// wins when set; otherwise the claimWritePath package variable (the
+	// tests' in-process hook, default /dev/termination-log).
+	claimPath := claimWritePath
+	if cfg.TerminationLog != "" {
+		claimPath = cfg.TerminationLog
+	}
 	planCap := cfg.PlanMaxBytes
 	if planCap <= 0 {
 		planCap = planMaxBytes
@@ -378,7 +389,12 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
 				res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-				writeClaim(claimWritePath, res)
+				if err := writeClaim(claimPath, res); err != nil {
+					// T-44: a re-emit whose delivery failed must not exit 0
+					// silently (the operator's only read channel is the claim).
+					res.Status = statusBlocked
+					res.VerificationNotes = claimWriteFailedNote(err)
+				}
 				return res
 			}
 		}
@@ -386,7 +402,14 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// on the workspace volume (the operator's gate reads it from
 		// status.progress). Set it BEFORE the writeClaim call.
 		res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
-		writeClaim(claimWritePath, res)
+		if err := writeClaim(claimPath, res); err != nil {
+			// T-44: a re-emit whose delivery failed must not exit 0 silently
+			// (the operator's only read channel is the claim; the exit-1 +
+			// kubelet restart re-tries the delivery, and result.json is still
+			// the self-heal source).
+			res.Status = statusBlocked
+			res.VerificationNotes = claimWriteFailedNote(err)
+		}
 		return res
 	}
 
@@ -487,9 +510,11 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		)
 	}
 	// The claim channel: result.json (the full ADR-0004 file) + the strict
-	// termination-log object (the operator's read-back). A write failure is
-	// recorded (the claim is the runner's ONLY output channel; a failed
-	// write is a blocked run the operator must see).
+	// termination-log object (the operator's read-back). T-44: a failed
+	// claim write is a blocked run (the claim is the operator's ONLY read
+	// channel — exit 0 with an empty termination message would be
+	// indistinguishable from the F52 idle/deletion path); writeResult ran
+	// first, so result.json is the self-heal source the restart re-emits.
 	res.Iteration = claimIteration(curIter)
 	res.PlanAttempt = readPlanAttempt(cfg.Workspace)
 	// P5b: the lessonsAvailable claim field is the lessons FILE's presence on
@@ -502,7 +527,13 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		res.Status = statusBlocked
 		res.VerificationNotes = fmt.Sprintf("write result: %v", err)
 	}
-	writeClaim(claimWritePath, res)
+	if err := writeClaim(claimPath, res); err != nil {
+		// T-44: the phase work is complete (or was already blocked) but the
+		// delivery failed — the run must exit 1 (the blocked status under
+		// main.go's contract), not 0 with an empty termination message.
+		res.Status = statusBlocked
+		res.VerificationNotes = claimWriteFailedNote(err)
+	}
 	return res
 }
 
@@ -740,30 +771,42 @@ func writePlan(workspace, answer string, capBytes int) bool {
 }
 
 // writeClaim writes the ADR-0004 claim to path (the /dev/termination-log the
-// operator reads back from the container status). It is a STRICT, size-
-// limited JSON object — {"observedPhase","status","blockedReason"} (no
-// iteration: the iteration rides in result.json only, and the claim must fit
-// the kubelet's 4096-byte termination-message cap with room for the strict
-// JSON overhead). A write failure is LOGGED, not fatal: the result.json is
-// the full ADR-0004 file and the operator's read-back is the termination
-// message — if that write fails, the operator sees no claim (a requeue) and
-// the result.json remains on the workspace volume for debugging. The claim
-// is size-limited to claimMaxBytes (well under the kubelet cap) so a long
-// blockedReason cannot truncate the object mid-field.
+// operator reads back from the container status). The claim is a STRICT,
+// size-limited JSON object (the gate fields observedPhase + status, the
+// evidence fields headCommit / iteration / planAttempt / planMismatch, the
+// lessons gate lessonsAvailable, and the blockedReason), size-limited to
+// claimMaxBytes (well under the kubelet's 4096-byte termination-message cap)
+// so a long blockedReason can never truncate the object mid-field (the
+// reason truncates instead). writeClaim returns an error on ANY failed
+// delivery: a marshal failure, an over-cap re-marshal failure, a WriteFile
+// failure, or a failed READ-BACK (verifyClaimReadback: the file is read back
+// and must be non-empty, a strict JSON object, and must round-trip the
+// status and observedPhase — the two fields the operator's decision is
+// gated on; a truncated, empty or corrupted file is a failed write, not a
+// log line — the over-cap path still passes: the truncated reason, the
+// re-marshalled object is a valid delivery).
+//
+// T-44 (T-24's runner-side half, spec:
+// docs/specs/t24-runner-claim-write-invariant.md): the runner exits 0 ONLY
+// with a durably written, read-back-verified claim. Before this change every
+// failure was logged and swallowed, so a run could exit 0 with an empty
+// termination message — indistinguishable, to the operator, from the F52
+// idle/deletion path (which must exit 0 with no claim). The claim is the
+// operator's ONLY read channel (ADR-0004, APIReader path): a failed
+// delivery is a failed write, and the caller (PhaseRun) turns it into a
+// blocked run (exit 1 under cmd/main.go's existing contract). The workspace
+// result.json (written first) is the self-heal source: a restart re-emits
+// the stored completed claim with a verified write.
+//
 // P5b: the lessonsAvailable claim field is the lessons FILE's presence on
 // the workspace volume. The claim is written at the end of a phase run, after
-// the phase's cfg has been discarded, and the claim struct is a local type
-// with no field to carry the workspace path — writeClaim therefore has no
-// direct access to the workspace. The lessonsFileAvailable helper reads the
-// lessons file from the workspace path (passed by the caller, which has the
-// cfg), and the claim's lessonsAvailable field is set from that helper.
-//
-// writeClaim is the ADR-0004 claim writer: it writes the size-limited, strict
-// object to the termination log. The caller (PhaseRun / Run) is responsible
-// for setting res.LessonsAvailable BEFORE calling writeClaim (the claim
-// struct's lessonsAvailable field is a plain bool, not a function call —
-// writeClaim has no workspace path to read the lessons file itself).
-func writeClaim(path string, res Result) {
+// the phase's cfg has been discarded, and the claim struct has no field to
+// carry the workspace path — writeClaim therefore has no direct access to
+// the workspace. The caller sets res.LessonsAvailable BEFORE calling
+// writeClaim (the claim's lessonsAvailable field is a plain bool, not a
+// function call — writeClaim has no workspace path to read the lessons file
+// itself).
+func writeClaim(path string, res Result) error {
 	type claim struct {
 		ObservedPhase string `json:"observedPhase"`
 		Status        string `json:"status"`
@@ -820,22 +863,72 @@ func writeClaim(path string, res Result) {
 	data, err := json.Marshal(c)
 	if err != nil {
 		log.Printf("runner: claim marshal: %v", err)
-		return
+		return fmt.Errorf("claim marshal: %w", err)
 	}
 	if len(data) > claimMaxBytes {
 		// A blockedReason that long must not truncate the strict object:
 		// truncate the reason (the observedPhase + status are the gate
-		// inputs; the reason is OS1-only context).
+		// inputs; the reason is OS1-only context). The truncated object is a
+		// valid delivery: the read-back below passes it (the gate fields are
+		// intact).
 		c.BlockedReason = cutBytePrefix(c.BlockedReason, claimMaxBytes-len(data)+len(c.BlockedReason))
 		data, err = json.Marshal(c)
 		if err != nil {
 			log.Printf("runner: claim re-marshal: %v", err)
-			return
+			return fmt.Errorf("claim re-marshal: %w", err)
 		}
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		log.Printf("runner: claim write to %s: %v", path, err)
+		return fmt.Errorf("claim write to %s: %w", path, err)
 	}
+	// T-44: verify the write. A file that cannot be read back as a valid
+	// claim (empty, truncated, corrupted, or with a broken status/phase
+	// round-trip) is a failed delivery — the log line above says where the
+	// write went, this error says what the runner saw when it looked at the
+	// file it wrote. The caller (PhaseRun) turns the error into a blocked
+	// run (exit 1); the PVC result.json is the self-heal source.
+	if err := verifyClaimReadback(path, c.Status, c.ObservedPhase); err != nil {
+		log.Printf("runner: claim read-back of %s: %v", path, err)
+		return err
+	}
+	return nil
+}
+
+// verifyClaimReadback reads the claim back from path and verifies the
+// delivery (T-44): the file must be non-empty, a strict JSON object, and
+// must round-trip the expected status and observedPhase — the two fields the
+// operator's decision is gated on. A truncated, empty or corrupted file — or
+// one carrying different status/phase values — is a failed write, not a log
+// line (spec: docs/specs/t24-runner-claim-write-invariant.md).
+func verifyClaimReadback(path, wantStatus, wantPhase string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("claim read-back of %s: %w", path, err)
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("claim read-back of %s: the file is empty", path)
+	}
+	var got struct {
+		ObservedPhase string `json:"observedPhase"`
+		Status        string `json:"status"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		return fmt.Errorf("claim read-back of %s is not a strict claim object (%q): %w", path, data, err)
+	}
+	if got.Status != wantStatus || got.ObservedPhase != wantPhase {
+		return fmt.Errorf("claim read-back of %s round-trip mismatch: got status=%q observedPhase=%q, want %q/%q",
+			path, got.Status, got.ObservedPhase, wantStatus, wantPhase)
+	}
+	return nil
+}
+
+// claimWriteFailedNote (T-44) returns the VerificationNotes a terminating
+// path carries when the phase work completed (or was re-emitted) but the
+// claim write failed: it names the failure (why the run is blocked) and
+// points at the self-heal source (the PVC result.json the restart re-emits).
+func claimWriteFailedNote(err error) string {
+	return fmt.Sprintf("claim write failed: %v; the phase work completed — the full claim is on the workspace result.json", err)
 }
 
 // commitWorkspace (S5a, B3; I47) commits the workspace repo's uncommitted

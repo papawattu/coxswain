@@ -322,6 +322,15 @@ func TestCanaryCheckScript(t *testing.T) {
 // Go's, not the script's), writes the rewritten script to a file, and runs
 // it with bash. It returns the combined output and the exit code.
 func runCanaryScript(t *testing.T, verifyDir string) (string, int) {
+	return runCanaryScriptEnv(t, verifyDir, nil)
+}
+
+// runCanaryScriptEnv is runCanaryScript with extra env (name=value pairs
+// appended to os.Environ): a spec that drives the script's proxy detection
+// (T-19: HTTPS_PROXY presence decides the GOPROXY=off export) must set it
+// deterministically, not inherit the operator's shell env (a stray
+// HTTPS_PROXY in the operator's shell would flip the branch under test).
+func runCanaryScriptEnv(t *testing.T, verifyDir string, extraEnv []string) (string, int) {
 	t.Helper()
 	if err := os.MkdirAll(verifyDir, 0o755); err != nil {
 		t.Fatalf("mkdir verify: %v", err)
@@ -413,6 +422,9 @@ func runCanaryScript(t *testing.T, verifyDir string) (string, int) {
 		t.Fatalf("open script: %v", err)
 	}
 	cmd := exec.Command("bash", "-s")
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	cmd.Stdin = in
 	cmd.Stdout = nil
 	outb, err := cmd.CombinedOutput()

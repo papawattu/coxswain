@@ -348,15 +348,46 @@ type VerifyConfig struct {
 	// unschedulable Job. The schema accepts it because the field is a whole
 	// ResourceRequirements; the operator copies only the two maps.
 	//
-	// The per-check /tmp emptyDir's SizeLimit (a constant, 1Gi) is NOT part of
-	// this field: the emptyDir bound is what actually caps the disk a check can
-	// write, so a check that needs more scratch is a follow-up (a spec field
-	// for the SizeLimit), not a resources entry here. A check the kubelet
-	// OOM-kills is never blamed on the agent: it is a verify INFRA failure (an
-	// infra retry, then Failed:VerifyInfraFailed), and the fix is to raise
-	// limits.memory, not the check command.
+	// The scratch emptyDir bound is spec.verify.tmpSizeLimit, NOT part of this
+	// field (ADR-0013): the emptyDir SizeLimit is what actually caps the disk
+	// a check can write (an ephemeral-storage limit only makes the kubelet
+	// evict sooner), so raising the scratch is a tmpSizeLimit, not a resources
+	// entry here. This field still wins per resource name for the containers'
+	// cpu/memory/ephemeral-storage pair (the ephemeral pair defaults to
+	// tmpSizeLimit, so a lowered limit below the scratch is held —
+	// VerifyScratchValid=False). A check the kubelet OOM-kills or evicts is
+	// never blamed on the agent: it is a verify INFRA failure (an infra
+	// retry, then Failed:VerifyInfraFailed), and the fix is to raise
+	// limits.memory or tmpSizeLimit, not the check command.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// tmpSizeLimit is the SizeLimit of the verify Job's scratch emptyDir
+	// volumes (ADR-0013): the per-check /tmp (check-tmp-<i>), the canary's
+	// check-tmp-canary, the tamper init's tamper-tmp and the scan init's
+	// bounded "scan" volume — every emptyDir that carried the platform
+	// default. When set, the operator sizes all of them at this value and
+	// raises the check containers' DEFAULT ephemeral-storage request/limit
+	// pair to it as well (the pair tracks the scratch: the request makes the
+	// scheduler account for the scratch the check can actually use, and the
+	// limit makes the kubelet evict THIS pod — not the node's neighbours —
+	// when it is full). When unset, the platform default (1Gi) applies,
+	// unchanged from the pre-ADR-0013 constant behaviour.
+	//
+	// Bounded by the check container's ephemeral-storage limit: when
+	// spec.verify.resources.limits.ephemeral-storage is set LOWER than this
+	// value, the Loop is held in validateStep (VerifyScratchValid=False + a
+	// Warning Event naming both values and the fix) — a sizeLimit above the
+	// container's limit is meaningless, the pod limit fires first. (The
+	// default pair follows this value, so an unset resources cannot exceed it.)
+	// Immutable: the verify Job's pod template is immutable and the operator
+	// never mutates a running Job, so a new value applies to the next verify
+	// Job (a new pin) at the earliest — a human recreates the Loop (or a fork)
+	// with the larger size, like the agent-side tmpSizeLimit.
+	// +optional
+	// +kubebuilder:validation:Pattern="^[0-9]+(Mi|Gi|T)?$"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="tmpSizeLimit is immutable (the verify Job's emptyDir sizeLimit cannot change)"
+	TmpSizeLimit string `json:"tmpSizeLimit,omitempty"`
 
 	// judge opts the Loop into the advisory Judge (ADR-0011): after the
 	// acceptance checks pass, a Judge Job is asked whether the change meets
@@ -419,7 +450,10 @@ type JudgeConfig struct {
 	// endpointSecretRef names the Secret with the Judge endpoint's API key,
 	// mounted only into the Judge's proxy. Set together with modelEndpoint.
 	// Immutable for the same reason as the Loop's spec.agent.endpointSecretRef
-	// (the proxy pod's spec.volumes is immutable).
+	// (the proxy pod's spec.volumes is immutable). No key-removal parent rule
+	// for this pair: both field rules allow the empty value (self == ''), so
+	// removing the key is the designed "no judge endpoint of its own" state,
+	// not an immutability bypass.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:XValidation:rule="self == '' || self == oldSelf",message="judge endpointSecretRef is immutable (the Judge proxy pod's spec.volumes cannot change)"
@@ -647,6 +681,31 @@ type LoopSettings struct {
 	// +optional
 	ModelTimeoutSeconds *int32 `json:"modelTimeoutSeconds,omitempty"`
 
+	// maxSteps caps the model rounds (one model call + one shell command each)
+	// per phase run of the agent runner (T-28). Absent uses the runner default
+	// (25). A run that reaches the cap without a final answer exits blocked
+	// ("maxSteps reached without a final answer"); the operator counts and caps
+	// that blocked claim (the PhaseBlocked hold, bounded and surfaced as a
+	// condition), so a run that cannot finish the phase fails the Loop in a
+	// bounded time rather than restarting forever. Raise it for goals that need
+	// a longer agent session; the operator passes it to the agent container as
+	// COX_MAX_STEPS.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=500
+	// +optional
+	MaxSteps *int32 `json:"maxSteps,omitempty"`
+
+	// planMaxBytes caps the PLAN.md the planning run writes (T-29). The
+	// runner cuts a longer answer at the cap and ends the cut file with a
+	// visible truncation marker. Absent uses the runner default (16384
+	// bytes). Raise it for long plans; the operator passes it to the agent
+	// container as COX_PLAN_MAX_BYTES (the runner fails at startup on a
+	// value outside this range).
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=65536
+	// +optional
+	PlanMaxBytes *int32 `json:"planMaxBytes,omitempty"`
+
 	// stallAction is the action taken when the stall detector fires.
 	// +kubebuilder:validation:Enum=Fail;Pause;Continue
 	// +kubebuilder:default=Fail
@@ -757,6 +816,29 @@ type BudgetConfig struct {
 //
 // +kubebuilder:validation:XValidation:rule="has(self.endpointSecretRef) == has(self.modelEndpoint)",message="endpointSecretRef and modelEndpoint must be set together (a Loop with a model Secret must also name the model endpoint)"
 // +kubebuilder:validation:XValidation:rule="!(has(self.harness) && has(self.image))",message="set at most one of harness and image"
+//
+// Key-removal immutability guard: a field-level transition rule
+// (self == oldSelf) is evaluated only while the key is PRESENT in the new
+// object, so removing the key (a JSON-patch remove, a merge-patch null, or a
+// replace without the key) skipped the rule and silently reset the field to
+// its zero value. These parent-object rules close that path for the fields
+// that have no designed emptying: while the key was present before, it must
+// be present again with the same value. They stay on this type even though
+// LoopSpec (below) adds agent-guarded rules for the same two fields: a
+// key-level removal reports the rule here, and the LoopSpec rules cover what
+// a rule on this optional type cannot - removal of the whole spec.agent
+// object, which skips every rule here.
+//
+// endpointSecretRef and modelEndpoint are deliberately NOT guarded: removing
+// both keys is the designed "unconfigure the model endpoint" transition —
+// the proxy pod/Service and the model proxy KubeArmorPolicy are cleaned up
+// when the endpoint is no longer configured (the D33 proxy-pod spec, R15
+// round 4, and the I42f KubeArmorPolicy cleanup spec assert it). For
+// modelEndpoint the field rule also allows the empty value (self == oldSelf
+// || self == ""); the has==has rule above rejects an asymmetric removal of
+// the endpoint/secretRef pair.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.harness) || (has(self.harness) && self.harness == oldSelf.harness)",message="harness is immutable (removing the key is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) && self.tmpSizeLimit == oldSelf.tmpSizeLimit)",message="tmpSizeLimit is immutable (removing the key is rejected)"
 type AgentConfig struct {
 	// image is the agent container image (e.g. the reference conformance runner
 	// or an adapter for an external agent). Required when agent is set.
@@ -827,11 +909,17 @@ type AgentConfig struct {
 	// tmpSizeLimit is the optional size limit for the agent's /tmp emptyDir
 	// volume (F5, dogfood: the original 100Mi default was too small for
 	// agentic work — the agent's pip/npm caches, build artifacts, and scratch
-	// files easily exceed it; the platform default is now 1Gi). When set, the
+	// files easily exceed it; the platform default is now 1Gi). Go's build
+	// and module caches live here too (T-26: the operator sets
+	// GOCACHE=/tmp/go-build and GOMODCACHE=/tmp/go-mod, because the agent's
+	// HOME is the 350Mi scratch and caches at their defaults would fill it
+	// and evict the pod). When set, the
 	// operator uses this value instead of the platform default (1Gi). The
 	// value must be a Kubernetes resource quantity (e.g. "500Mi", "2Gi").
-	// Bounded by the agent container's ephemeral-storage limit (default 1Gi)
-	// — a tmp sizeLimit larger than that is rejected at admission.
+	// No separate admission bound: the agent container's ephemeral-storage
+	// limit is DERIVED from this value (350Mi + tmpSizeLimit + 256Mi, the
+	// sandbox scratch + /tmp + writable-layer headroom), so raising this value
+	// raises the pod's limit with it — the scratch and the cap move together.
 	// Immutable: the emptyDir sizeLimit is part of the sandbox pod spec, which
 	// is immutable after creation (same reason as endpointSecretRef).
 	// +optional
@@ -867,6 +955,22 @@ type AgentEnvVar struct {
 // Phase 4). See the type's own fields.
 
 // A Loop is one-shot and single-goal (docs/adr/0003).
+//
+// Key-removal immutability guard (same mechanism as AgentConfig's): a
+// field-level transition rule is evaluated only while the key is present in
+// the new object, so removing restoreFrom or forkOf (a JSON-patch remove, a
+// merge-patch null, or a replace without the key) skipped the field rule and
+// silently cleared the field. spec itself is required (it cannot be removed),
+// so these object-level rules run on every update: while either key was
+// present before, it must be present again with the same value. The harness
+// and tmpSizeLimit guards live here as well as on AgentConfig: a rule on the
+// optional AgentConfig type is skipped when the whole spec.agent object is
+// removed, while a LoopSpec rule also runs on that removal (it is rejected,
+// and the values survive).
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.agent) || !has(oldSelf.agent.harness) || (has(self.agent) && has(self.agent.harness) && self.agent.harness == oldSelf.agent.harness)",message="agent.harness is immutable (removing spec.agent is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.agent) || !has(oldSelf.agent.tmpSizeLimit) || (has(self.agent) && has(self.agent.tmpSizeLimit) && self.agent.tmpSizeLimit == oldSelf.agent.tmpSizeLimit)",message="agent.tmpSizeLimit is immutable (removing spec.agent is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom == oldSelf.restoreFrom)",message="restoreFrom is immutable (removing the key is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)",message="forkOf is immutable (removing the key is rejected)"
 type LoopSpec struct {
 	// goal is the natural-language objective for this Loop.
 	// +kubebuilder:validation:Required
@@ -1208,6 +1312,61 @@ type LoopStatus struct {
 	// the first counted sandbox failure. Written by the operator only.
 	// +optional
 	Agent *AgentStatus `json:"agent,omitempty"`
+
+	// phaseBlock is the operator's bounded blocked-claim count for the
+	// current phase+iteration episode (I47 follow-up, PR #570). The
+	// blocked-claim hold (the runner's last claim is status=blocked and the
+	// advance waits for the next agent run's claim) is indefinite by
+	// design — the remedy is agent or human action on the workspace — so a
+	// pathological episode (the I47 commit-cap deadlock: every run leaves a
+	// too-big untracked file and the commit keeps refusing) would otherwise
+	// hold the Loop forever with no visible reason. The count makes the
+	// hold visible and bounded: attempts below the bound are held (with the
+	// PhaseBlocked condition); at the bound the Loop fails terminally with
+	// the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
+	// when the episode resolves (a success claim, or a special-case claim
+	// that takes over the hold) and, on any terminal failure by ANOTHER
+	// reason, cleared with the stale surface; when the bound itself fails
+	// the Loop it is kept on the status as the audit trail of the episode
+	// (the PhaseBlocked-terminated Failed condition names it).
+	// +optional
+	PhaseBlock *PhaseBlockStatus `json:"phaseBlock,omitempty"`
+}
+
+// PhaseBlockStatus is the operator's bounded blocked-claim count (I47
+// follow-up, PR #570). It is keyed to a phase+iteration episode: a claim
+// from a DIFFERENT episode starts a fresh count (a new verify-iterate or a
+// re-plan is a new failure the bound is not meant to absorb). Within an
+// episode the count is keyed to the TERMINATION's identity (lastCountedClaim):
+// the operator never acknowledges claims, and the live reader falls back to
+// the agent container's LastTerminationState while the restarted agent runs,
+// so the SAME blocked claim is re-read on every reconcile until a new
+// termination replaces it; the count advances only when the termination
+// identity changes (a new FinishedAt, or a recreated pod with a new UID),
+// the way the F6 sandbox count dedupes by identity rather than by time.
+type PhaseBlockStatus struct {
+	// episode is "<status.iteration>/<claim.observedPhase>" — the identity
+	// of the blocked-claim episode the attempts count belongs to.
+	// +optional
+	Episode string `json:"episode,omitempty"`
+
+	// attempts is the number of DISTINCT blocked terminations counted for
+	// this episode (a re-read of the same termination never counts again,
+	// whatever the clock does).
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// lastCountedClaim is the identity of the termination the operator last
+	// counted: "<pod UID>/<container name>/<the termination's
+	// FinishedAt>". The key deliberately omits the RestartCount-derived
+	// incarnation (the kubelet raises RestartCount only when it starts a new
+	// instance, so it flips between the State.Terminated read and the
+	// LastTerminationState fallback read of the same termination). A re-read of
+	// the same termination (the LastTerminationState fallback while the
+	// restarted agent runs, a pod event, or an operator restart with the same
+	// pod state) does not count; a new termination for the same episode does.
+	// +optional
+	LastCountedClaim string `json:"lastCountedClaim,omitempty"`
 }
 
 // AgentStatus is the operator's record of the sandbox pod's infra-failure
@@ -1383,7 +1542,8 @@ type JudgeProxyUsage struct {
 	// lastCompletionTokens is the last-read cumulative completion-token counter.
 	// +optional
 	LastCompletionTokens int64 `json:"lastCompletionTokens,omitempty"`
-	// lastRequests is the last-read cumulative metered-request counter.
+	// lastRequests is the last-read cumulative request counter (all forwarded
+	// requests, metered plus unmetered).
 	// +optional
 	LastRequests int64 `json:"lastRequests,omitempty"`
 	// lastUnmeteredRequests is the last-read cumulative unmetered-request counter.
@@ -1407,7 +1567,8 @@ type BudgetStatus struct {
 	// +optional
 	CompletionTokens int64 `json:"completionTokens,omitempty"`
 
-	// requests is the accumulated number of metered model requests.
+	// requests is the accumulated number of requests the proxy forwarded to
+	// the upstream (metered plus unmetered).
 	// +optional
 	Requests int64 `json:"requests,omitempty"`
 
@@ -1455,8 +1616,8 @@ type BudgetStatus struct {
 	// +optional
 	LastCompletionTokens int64 `json:"lastCompletionTokens,omitempty"`
 
-	// lastRequests is the last-READ CUMULATIVE metered-request counter from
-	// the proxy (item 2).
+	// lastRequests is the last-READ CUMULATIVE request counter from the proxy
+	// (item 2; all forwarded requests, metered plus unmetered).
 	// +optional
 	LastRequests int64 `json:"lastRequests,omitempty"`
 
@@ -1638,7 +1799,9 @@ const (
 	// SandboxNotStartingCondition (F48) is True while the sandbox pod has been
 	// Pending for several minutes with no container started (e.g. a Secret
 	// volume whose Secret does not exist: the kubelet reports it only as a
-	// FailedMount Event). It returns to False once the pod starts. Surfacing
+	// FailedMount Event). It returns to False once the pod starts, and (reason
+	// SandboxStopped) when the Loop is Paused or terminal (I279): the operator
+	// stops the sandbox then, so the condition no longer applies. Surfacing
 	// only: it does not fail the Loop. Since F48b the volume case is bounded:
 	// a FailedMount / FailedAttachVolume / FailedMapVolume Event on the pod
 	// past sandboxMountGrace counts as a sandbox infra failure (AgentFailed=True
@@ -1651,7 +1814,9 @@ const (
 	// kubelet stayed reachable under the Loop's NetworkPolicy, so the CNI has
 	// not fenced the pod and the agent is held (the kubelet retries fence-wait).
 	// It returns to False (reason FenceUp) once fence-wait passes or the pod is
-	// gone. Surfacing only: the sandbox already fails closed.
+	// gone, and (reason SandboxStopped) when the Loop is Paused or terminal
+	// (I279): the operator stops the sandbox then, so the condition no longer
+	// applies. Surfacing only: the sandbox already fails closed.
 	SandboxFenceNotReadyCondition = "SandboxFenceNotReady"
 
 	// WorkspaceCloneFailedCondition (I284 / D146 (a)) signals that the clone
@@ -1734,6 +1899,28 @@ const (
 	// the phase machine does not read it (ADR-0005 is preserved — the only
 	// thing that advances the phase is a valid claim).
 	AgentFailedCondition = "AgentFailed"
+	// PhaseBlockedCondition (I47 follow-up, design note I47-COMMIT-BLOCK-SURFACE.md,
+	// PR #570) records that the operator is HOLDING a phase on a blocked
+	// claim: the runner's last claim for the phase is status=blocked (the
+	// motivating case is the commitWorkspace size-cap refusal — a new file
+	// over the 1 MiB cap — but any non-special blocked claim is surfaced),
+	// and no advance can happen until the next agent run produces a success
+	// claim. True carries the runner's blockedReason in the message (so
+	// `kubectl cox describe` names the offender — the offending file and the
+	// cap), and one Warning Event (reason PhaseBlocked) fires per transition
+	// into True. It is cleared (removed) when the phase produces a success
+	// claim. It is cleared (removed) on the terminal transition too: once
+	// the bounded count exhausts, the distinct Failed condition (reason
+	// PhaseBlocked) carries the durable record, mirroring F6's AgentFailed
+	// handling. The PlanMismatch / PlanChanged and ModelUnavailable blocked
+	// claims keep their own existing handling and never set it. The
+	// condition is a SURFACE (I90) plus the input to the bounded count
+	// (status.phaseBlock): the phase machine itself still advances only on
+	// a valid claim (ADR-0005); the bounded count's terminal failure is a
+	// SEPARATE decision the operator makes once the hold has lasted too long
+	// (the F6/I65 bounded-failure pattern mirrored onto the blocked-claim
+	// hold).
+	PhaseBlockedCondition = "PhaseBlocked"
 	// CheckpointsAvailableCondition (B1, D59) records whether volume-snapshot
 	// checkpoints are possible for this Loop. True + reason Available = the
 	// VolumeSnapshot CRD exists and the workspace PVC's CSI driver has a
@@ -1805,6 +1992,14 @@ const (
 	// the Judge had not run (D124; R26 I90 surfaces the failure via a
 	// Warning Event as well).
 	ReasonJudgeUnavailable = "JudgeUnavailable"
+	// VerifyScratchValidCondition (ADR-0013, T-20) reports whether
+	// spec.verify.tmpSizeLimit fits inside the check container's
+	// ephemeral-storage limit. A scratch sizeLimit above the pod's ephemeral
+	// ceiling is meaningless (the pod limit fires first), so validateStep
+	// holds the Loop with this condition (False, VerifyScratchLimit) plus a
+	// Warning Event naming both values and the fix: no sandbox, no verify Job
+	// until the spec is corrected.
+	VerifyScratchValidCondition = "VerifyScratchValid"
 	// VerifySuspiciousCondition (D135, ADR-0005 D17.2): the diff scan's
 	// advisory flag.
 	VerifySuspiciousCondition     = "VerifySuspicious"

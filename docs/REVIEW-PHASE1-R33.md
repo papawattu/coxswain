@@ -85,7 +85,7 @@ committed:
 
 ## P3
 
-- [ ] **I117: an envtest spec hard-codes a ClusterIP and flakes**
+- [x] **I117: an envtest spec hard-codes a ClusterIP and flakes** (1ebc208)
 
   **Where:** `internal/controller/loop_i42b_egress_proxy_test.go:286`
   (`ClusterIP: "10.0.99.99"`).

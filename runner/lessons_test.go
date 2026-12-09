@@ -204,7 +204,7 @@ func TestWriteLessonsFileNonFatal(t *testing.T) {
 // an implicit claim field).
 func TestLessonsPromptSectionPresent(t *testing.T) {
 	ws := t.TempDir()
-	got := implementingPrompt(ws, "do the thing")
+	got := implementingPrompt(ws, "do the thing", planMaxBytes)
 	if !strings.Contains(got, "LESSON:") {
 		t.Fatalf("implementing prompt does not mention the LESSON: convention:\n%s", got)
 	}

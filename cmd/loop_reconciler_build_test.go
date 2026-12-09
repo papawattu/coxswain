@@ -1,0 +1,193 @@
+// R46 I207 (M7b): the flag->options wiring is the non-test helper
+// buildLoopReconcilerOptions (loop_reconciler.go); this test EXECUTES it on
+// a scratch FlagSet (the registered defaults, and --secret-opt-in=false)
+// instead of re-typing the mapping. A dropped or mistyped mapping of any flag
+// — e.g. SecretOptInRequired hardcoded to false — fails this test, not a
+// production install. The flag registrations here mirror main() exactly
+// (same names, defaults and custom flag values).
+package main
+
+import (
+	"flag"
+	"testing"
+	"time"
+
+	"github.com/papawattu/coxswain/internal/cni"
+	corev1 "k8s.io/api/core/v1"
+)
+
+// registerTestOperatorFlags registers the operator's reconciler-relevant
+// flags on a scratch FlagSet the same way main() registers them on
+// flag.CommandLine.
+func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
+	t.Helper()
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	var allowUnenforced, allowUnenforcedNetwork bool
+	fs.BoolVar(&allowUnenforced, "allow-unenforced", false, "")
+	fs.BoolVar(&allowUnenforcedNetwork, "allow-unenforced-network", false, "")
+	registerSecretOptInFlag(fs)
+	var cniFenceWaitBudget time.Duration
+	fs.DurationVar(&cniFenceWaitBudget, "cni-fence-wait-budget", cni.DefaultFenceWaitBudget, "")
+	var cniProbeImage, memoryStorageClass, memoryWriterImage, clusterDomain, workspaceGitImage string
+	var runnerImage, verifyImage, toolProxyImage, egressProxyImage, proxyImage string
+	var operatorNamespace, loopNodeSelector, loopTolerations string
+	fs.StringVar(&cniProbeImage, "cni-probe-image", pinnedCNIProbeImage, "")
+	fs.StringVar(&memoryStorageClass, "memory-storage-class", "", "")
+	fs.StringVar(&memoryWriterImage, "memory-writer-image", "", "")
+	fs.StringVar(&clusterDomain, "cluster-domain", "", "")
+	fs.StringVar(&workspaceGitImage, "workspace-git-image", pinnedWorkspaceGitImage, "")
+	fs.StringVar(&runnerImage, "runner-image", "", "")
+	fs.StringVar(&verifyImage, "verify-image", pinnedVerifyImage, "")
+	fs.StringVar(&toolProxyImage, "tool-proxy-image", "", "")
+	fs.StringVar(&egressProxyImage, "egress-proxy-image", "", "")
+	fs.StringVar(&proxyImage, "proxy-image", "", "")
+	fs.StringVar(&operatorNamespace, "operator-namespace", "", "")
+	fs.StringVar(&loopNodeSelector, "loop-node-selector", "", "")
+	fs.StringVar(&loopTolerations, "loop-tolerations", "", "")
+	fs.Var(newAgentHarnessFlag(), "agent-harness", "")
+	fs.Var(newRunnerLimitsFlag(), "runner-limits", "")
+	return fs
+}
+
+// TestBuildLoopReconcilerOptionsDefaultFlags: the parsed DEFAULTS must map to
+// the options exactly as main builds them today — including the pinned
+// image defaults, the fail-closed Secret opt-in, and empty placement.
+func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if !opts.SecretOptInRequired {
+		t.Errorf("SecretOptInRequired = false with the default flags; the D76/D102 gate must be fail-closed (true)")
+	}
+	if opts.AllowUnenforced || opts.AllowUnenforcedNetwork {
+		t.Errorf("AllowUnenforced/AllowUnenforcedNetwork = %v/%v with the default flags; want false",
+			opts.AllowUnenforced, opts.AllowUnenforcedNetwork)
+	}
+	if opts.FenceWaitImage != pinnedCNIProbeImage {
+		t.Errorf("FenceWaitImage = %q; want the --cni-probe-image default %q", opts.FenceWaitImage, pinnedCNIProbeImage)
+	}
+	if opts.FenceWaitBudget != cni.DefaultFenceWaitBudget {
+		t.Errorf("FenceWaitBudget = %s; want the --cni-fence-wait-budget default %s",
+			opts.FenceWaitBudget, cni.DefaultFenceWaitBudget)
+	}
+	if opts.WorkspaceGitImage != pinnedWorkspaceGitImage {
+		t.Errorf("WorkspaceGitImage = %q; want the --workspace-git-image default %q",
+			opts.WorkspaceGitImage, pinnedWorkspaceGitImage)
+	}
+	if opts.VerifyImage != pinnedVerifyImage {
+		t.Errorf("VerifyImage = %q; want the --verify-image default %q", opts.VerifyImage, pinnedVerifyImage)
+	}
+	for name, got := range map[string]string{
+		"MemoryStorageClass": opts.MemoryStorageClass,
+		"MemoryWriterImage":  opts.MemoryWriterImage,
+		"ClusterDomain":      opts.ClusterDomain,
+		"RunnerImage":        opts.RunnerImage,
+		"ToolProxyImage":     opts.ToolProxyImage,
+		"EgressProxyImage":   opts.EgressProxyImage,
+		"ProxyImage":         opts.ProxyImage,
+		"OperatorNamespace":  opts.OperatorNamespace,
+	} {
+		if got != "" {
+			t.Errorf("%s = %q with the default flags; want empty", name, got)
+		}
+	}
+	if len(opts.AgentHarnesses) != 0 || len(opts.AgentHarnessLimits) != 0 {
+		t.Errorf("AgentHarnesses/AgentHarnessLimits non-empty with the default flags: %v / %v",
+			opts.AgentHarnesses, opts.AgentHarnessLimits)
+	}
+	if len(opts.RunnerLimits) != 0 {
+		t.Errorf("RunnerLimits = %v with the default flags; want empty", opts.RunnerLimits)
+	}
+	if len(opts.LoopNodeSelector) != 0 || len(opts.LoopTolerations) != 0 {
+		t.Errorf("LoopNodeSelector/LoopTolerations non-empty with the default flags: %v / %v",
+			opts.LoopNodeSelector, opts.LoopTolerations)
+	}
+}
+
+// TestBuildLoopReconcilerOptionsSecretOptInFalse: the escape hatch
+// --secret-opt-in=false must flip SecretOptInRequired to false — the M7b
+// mutation (SecretOptInRequired hardcoded to false in the helper) passes this
+// case and FAILS the default-flags case, which is the named M7b acceptance.
+func TestBuildLoopReconcilerOptionsSecretOptInFalse(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	if err := fs.Set("secret-opt-in", "false"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if opts.SecretOptInRequired {
+		t.Errorf("SecretOptInRequired = true with --secret-opt-in=false; the escape hatch must map to false")
+	}
+}
+
+// TestBuildLoopReconcilerOptionsPlacementAndHarnesses: the parsed placement,
+// agent-harness and runner-limits flags must map through the helper (the
+// C2/D101 placement and T-27 runner-limits fields included).
+func TestBuildLoopReconcilerOptionsPlacementAndHarnesses(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	if err := fs.Set("loop-node-selector", "app=coe"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if err := fs.Set("loop-tolerations", "dedicated:Equal:NoSchedule:coe"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if err := fs.Set("agent-harness", "pi=ghcr.io/papawattu/pi:1,memory=2Gi,cpu=1"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if err := fs.Set("runner-limits", "memory=512Mi,cpu=250m"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if got, want := opts.LoopNodeSelector["app"], "coe"; got != want {
+		t.Errorf("LoopNodeSelector[app] = %q; want %q", got, want)
+	}
+	if len(opts.LoopTolerations) != 1 {
+		t.Fatalf("LoopTolerations = %v; want exactly one", opts.LoopTolerations)
+	}
+	to := opts.LoopTolerations[0]
+	if to.Key != "dedicated" || to.Operator != corev1.TolerationOpEqual || to.Value != "coe" || to.Effect != "NoSchedule" {
+		t.Errorf("LoopTolerations[0] = %+v; want dedicated/Equal/coe/NoSchedule", to)
+	}
+	if got, want := opts.AgentHarnesses["pi"], "ghcr.io/papawattu/pi:1"; got != want {
+		t.Errorf("AgentHarnesses[pi] = %q; want %q", got, want)
+	}
+	hLimit := opts.AgentHarnessLimits["pi"]
+	hMem, hCPU := hLimit[corev1.ResourceMemory], hLimit[corev1.ResourceCPU]
+	if hMem.String() != "2Gi" || hCPU.String() != "1" {
+		t.Errorf("AgentHarnessLimits[pi] = %v; want memory=2Gi cpu=1", hLimit)
+	}
+	if len(opts.RunnerLimits) != 2 {
+		t.Fatalf("RunnerLimits = %v; want memory and cpu", opts.RunnerLimits)
+	}
+	rMem, rCPU := opts.RunnerLimits[corev1.ResourceMemory], opts.RunnerLimits[corev1.ResourceCPU]
+	if rMem.String() != "512Mi" || rCPU.String() != "250m" {
+		t.Errorf("RunnerLimits = %v; want memory=512Mi cpu=250m", opts.RunnerLimits)
+	}
+}
+
+// TestBuildLoopReconcilerOptionsMalformedPlacement: a malformed placement
+// token must fail the helper with the flag named (the startup-fail contract
+// C2 + D101 moved into the helper unchanged).
+func TestBuildLoopReconcilerOptionsMalformedPlacement(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	if err := fs.Set("loop-node-selector", "badtoken"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if _, err := buildLoopReconcilerOptions(fs); err == nil {
+		t.Fatal("buildLoopReconcilerOptions with --loop-node-selector=badtoken: want an error naming the flag")
+	}
+	fs2 := registerTestOperatorFlags(t)
+	if err := fs2.Set("loop-tolerations", "badtoken"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if _, err := buildLoopReconcilerOptions(fs2); err == nil {
+		t.Fatal("buildLoopReconcilerOptions with --loop-tolerations=badtoken: want an error naming the flag")
+	}
+}

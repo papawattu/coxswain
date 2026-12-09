@@ -23,6 +23,33 @@ CONTAINER_TOOL ?= docker
 # fails on it. Every $(CONTAINER_TOOL) build below inherits this.
 export DOCKER_BUILDKIT=1
 
+# Image provenance: every image built from this repo's Dockerfiles carries
+# the commit it was built from (org.opencontainers.image.revision) and the
+# build time (org.opencontainers.image.created), so a deployed image's origin
+# is shown by `docker image inspect` instead of guessed from its tag (the
+# open finding of note/sandbox-exit-137 §9). The Dockerfiles declare
+# ARG GIT_SHA / IMAGE_CREATED (defaulting to `unknown`, so a build that
+# passes neither arg shows a visible `unknown` label instead of an empty
+# one) and label their final stage; every build recipe below passes the
+# args. A dirty working tree (staged, unstaged or untracked) is labelled
+# `HEAD-dirty`: an image built from uncommitted code must not carry a clean
+# commit SHA. CI labels the released images' revision itself
+# (.github/workflows/release.yml) — it does not pass IMAGE_CREATED, so a
+# released image's created label is the ARG default. Outside a git checkout
+# (a source tarball) the derivation falls back to the explicit `unknown`
+# revision: the build still succeeds and the label says `unknown` (the ARG
+# default in the Dockerfiles) instead of failing at parse time (T-42). The
+# guard below still fails a build when GIT_SHA is explicitly overridden with
+# an empty value — a loud failure instead of a silently empty label
+# ($(shell) errors are silent). The `|| true` keeps the $(shell) derivation
+# alive under `SHELL = bash -o pipefail` + `.SHELLFLAGS = -ec`: without it,
+# a failed git call would abort the -e shell before the if/else ran.
+GIT_SHA ?= $(shell sha=$$(git rev-parse HEAD 2>/dev/null || true); if [ -z "$$sha" ]; then echo unknown; elif [ -n "$$(git status --porcelain 2>/dev/null || true)" ]; then echo "$$sha-dirty"; else echo "$$sha"; fi)
+ifeq ($(strip $(GIT_SHA)),)
+$(error GIT_SHA is empty: an explicit empty GIT_SHA= override is not allowed — a real checkout stamps the commit SHA and a non-git tree the `unknown` fallback; unset the override or set a value)
+endif
+IMAGE_CREATED ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
 # Setting SHELL to bash allows bash commands to be executed by recipes.
 # Options are set to exit when a recipe line exits non-zero or a piped command fails.
 SHELL = /usr/bin/env bash -o pipefail
@@ -86,6 +113,10 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) rwx-storage-test
 	@# S10: the agent-matrix lab script's execution test (real probe and verdict functions, stubbed kubectl/docker).
 	$(MAKE) agent-matrix-lab-test
+	@# Image provenance: every build recipe passes the checkout's revision and build time as the
+	@# org.opencontainers.image labels (real make recipes + the real e2e build lines, stubbed docker;
+	@# no cluster, ~5 s). A deployed image's origin must be shown, not guessed from its tag.
+	$(MAKE) image-provenance-test
 	@# F72 review F6: the evil-agent e2e's verdict gate and preflight self-test (bash + coreutils only,
 	@# no cluster, ~2 s). The gate exists to make the e2e's exit code mean something, so it must be
 	@# seen to pass in PR CI, not only on a human-invoked e2e target.
@@ -242,14 +273,22 @@ EGRESS_IMG ?= coxswain-egress-proxy:standin
 # python3). The operator selects it via --runner-image; when spec.agent.image
 # is empty or equals it, the agent container runs the runner's entrypoint.
 RUNNER_IMG ?= coxswain-runner:dev
+# I286: the one-shot usage reader image (hack/agent-matrix-lab.sh
+# usage_reading) — busybox + wget; the lab runs it to read the proxy's
+# operator-only /coxswain/usage port. Built from hack/images/usage-reader.
+USAGE_READER_IMG ?= local/coxswain/usage-reader:dev
 
 .PHONY: proxy-build
 proxy-build: ## Build the proxy stand-in image (coxswain-proxy:standin).
-	$(CONTAINER_TOOL) build -t $(PROXY_IMG) -f cmd/proxy-standin/Dockerfile .
+	$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t $(PROXY_IMG) -f cmd/proxy-standin/Dockerfile .
 
 .PHONY: egress-proxy-build
 egress-proxy-build: ## Build the egress proxy image (coxswain-egress-proxy:standin).
-	$(CONTAINER_TOOL) build -t $(EGRESS_IMG) -f cmd/egress-proxy/Dockerfile .
+	$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t $(EGRESS_IMG) -f cmd/egress-proxy/Dockerfile .
+
+.PHONY: usage-reader-build
+usage-reader-build: ## Build the usage reader image ($(USAGE_READER_IMG)) from hack/images/usage-reader.
+	$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t $(USAGE_READER_IMG) -f hack/images/usage-reader/Dockerfile hack/images/usage-reader
 
 # Agent adapter images (docs/PLAN-AGENT-ADAPTERS.md, docs/AGENT-HARNESSES.md):
 # one template (agents/Dockerfile), one target per agent.
@@ -261,7 +300,7 @@ AGENT_TAG ?= dev
 agent-images: ## Build the agent adapter images ($(AGENT_IMAGE_PREFIX)<agent>:$(AGENT_TAG)).
 	@for a in $(AGENTS); do \
 	  echo "== $$a"; \
-	  $(CONTAINER_TOOL) build -f agents/Dockerfile --target $$a -t $(AGENT_IMAGE_PREFIX)$$a:$(AGENT_TAG) . || exit 1; \
+	  $(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -f agents/Dockerfile --target $$a -t $(AGENT_IMAGE_PREFIX)$$a:$(AGENT_TAG) . || exit 1; \
 	done
 
 .PHONY: agent-runtime
@@ -270,16 +309,20 @@ agent-runtime: ## SA2: build only the standard-agent harness image (the runtime 
 
 .PHONY: agent-images-test
 agent-images-test: ## T2: each agent image works and is self-contained (Docker; needs a model endpoint).
-	$(CONTAINER_TOOL) build -t local/coxswain/main-model-proxy:t2 -f cmd/model-proxy/Dockerfile .
+	$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t local/coxswain/main-model-proxy:t2 -f cmd/model-proxy/Dockerfile .
 	AGENT_IMAGE_PREFIX=$(AGENT_IMAGE_PREFIX) AGENT_TAG=$(AGENT_TAG) hack/agent-images-test.sh $(AGENTS)
 
 .PHONY: agent-matrix-lab-test
 agent-matrix-lab-test: ## S10: execution test of hack/agent-matrix-lab.sh and its T4 probe (no cluster).
 	@bash hack/agent-matrix-lab-test.sh
 
+.PHONY: image-provenance-test
+image-provenance-test: ## Image provenance: the builds pass GIT_SHA/IMAGE_CREATED as the org.opencontainers.image labels (real recipes, stubbed docker; no cluster).
+	@bash hack/image-provenance-test.sh
+
 .PHONY: runner-build
 runner-build: ## S3: build the runner agent image ($(RUNNER_IMG)) from cmd/runner/Dockerfile.
-	$(CONTAINER_TOOL) build -t $(RUNNER_IMG) -f cmd/runner/Dockerfile .
+	$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t $(RUNNER_IMG) -f cmd/runner/Dockerfile .
 
 .PHONY: runner-load
 runner-load: ## S3: load $(RUNNER_IMG) into the kind node $(KIND_CLUSTER) (dev/kind only).
@@ -395,7 +438,7 @@ kind-calico-up: ## D38: create the coxswain-calico kind cluster (Calico $(CALICO
 	@kubectl --context kind-$(CALICO_CLUSTER) rollout status deploy/agent-sandbox-controller -n agent-sandbox-system --timeout=180s
 	@echo "Deploying the operator (config/calico profile: --allow-unenforced ONLY; the D38 gate is LIVE, no --allow-unenforced-network) plus the config/cni-probe ns+RBAC on $(CALICO_CLUSTER)..."
 	@echo "   Building the controller image coxswain-controller:d38 and the egress/proxy stand-ins..."
-	@$(CONTAINER_TOOL) build -t coxswain-controller:d38 -f Dockerfile . || { echo "FATAL: controller docker-build failed"; exit 1; }
+	@$(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t coxswain-controller:d38 -f Dockerfile . || { echo "FATAL: controller docker-build failed"; exit 1; }
 	@$(MAKE) egress-proxy-build
 	@$(MAKE) proxy-build
 	@echo "   Loading images into the kind node $(CALICO_CLUSTER)..."
@@ -550,7 +593,7 @@ run: manifests generate fmt vet ## Run a controller from your host. Requires IMG
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
 	@IMG="$(IMG)" TARGET=docker-build hack/require-img.sh
-	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
+	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -t ${IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
@@ -570,7 +613,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name coxswain-builder
 	$(CONTAINER_TOOL) buildx use coxswain-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --tag ${IMG} -f Dockerfile.cross .
+	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) --tag ${IMG} -f Dockerfile.cross .
 	- $(CONTAINER_TOOL) buildx rm coxswain-builder
 	rm Dockerfile.cross
 

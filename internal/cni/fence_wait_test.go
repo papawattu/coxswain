@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -129,17 +130,28 @@ exec(compile(sys.stdin.read(), "fence-wait", "exec"))
 		budget   string
 		wantExit int
 		want     string
+		wantRe   string // optional: a regexp the output must also match
 	}{
-		{"fence comes up: two consecutive non-REACHABLE", "reach,reach,refused,refused", "5", 0, "FENCE_UP"},
-		{"timeouts count as fenced too", "reach,timeout,timeout", "5", 0, "FENCE_UP"},
-		{"one blocked attempt is not enough", "reach,refused,reach,refused,refused", "5", 0, "attempts=5"},
-		{"never fenced: budget exhausted", "reach", "0.5", FenceWaitTimeoutExit, "FENCE_TIMEOUT"},
-		{"an icmp-host-prohibited REJECT is a fence", "reach,hostunreach,hostunreach", "5", 0, "FENCE_UP"},
+		{"fence comes up: two consecutive non-REACHABLE", "reach,reach,refused,refused", "5", 0, "FENCE_UP", ""},
+		{"timeouts count as fenced too", "reach,timeout,timeout", "5", 0, "FENCE_UP", ""},
+		{"one blocked attempt is not enough", "reach,refused,reach,refused,refused", "5", 0, "attempts=5", ""},
+		// I278 spec AC4: the FENCE_TIMEOUT line reports succeeded and last.
+		// Success case: every attempt connected, yet the streak never formed
+		// (a REACHABLE connect is not a fence) — the budget exhausts with the
+		// kubelet reachable, and only this line justifies "still reachable".
+		{"never fenced: budget exhausted, last was a connect", "reach", "0.5", FenceWaitTimeoutExit, "FENCE_TIMEOUT", `succeeded=[1-9][0-9]* last=connect`},
+		// I278 spec AC4: the EPERM case — the whole budget consumed by an LSM
+		// denial; the kubelet was never reached, and the line says so.
+		{"all EPERM: the kubelet was never reached", "eperm", "0.5", FenceWaitTimeoutExit, "FENCE_TIMEOUT", `succeeded=0 last=eperm`},
+		{"an icmp-host-prohibited REJECT is a fence", "reach,hostunreach,hostunreach", "5", 0, "FENCE_UP", ""},
 		// An LSM denial (KubeArmor) or a missing route says nothing about the
 		// NetworkPolicy: it must never pass the fence.
-		{"EPERM is not a fence", "reach,eperm", "0.5", FenceWaitTimeoutExit, "ignoring connect error"},
-		{"ENETUNREACH is not a fence", "netunreach", "0.5", FenceWaitTimeoutExit, "FENCE_TIMEOUT"},
-		{"a non-fence error breaks the streak", "refused,eperm,refused,refused", "5", 0, "attempts=4"},
+		{"EPERM is not a fence", "reach,eperm", "0.5", FenceWaitTimeoutExit, "ignoring connect error", ""},
+		{"ENETUNREACH is not a fence", "netunreach", "0.5", FenceWaitTimeoutExit, "FENCE_TIMEOUT", ""},
+		// I278 spec AC4: refused is the fence (the R61 positive control) —
+		// all refused fences in two attempts, exactly as before the change.
+		{"refused is the fence (positive control)", "refused", "5", 0, "FENCE_UP", `attempts=2`},
+		{"a non-fence error breaks the streak", "refused,eperm,refused,refused", "5", 0, "attempts=4", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := exec.Command(python3, "-c", harness)
@@ -157,6 +169,11 @@ exec(compile(sys.stdin.read(), "fence-wait", "exec"))
 			}
 			if !strings.Contains(string(out), tc.want) {
 				t.Fatalf("want %q in output, got:\n%s", tc.want, out)
+			}
+			if tc.wantRe != "" {
+				if ok, _ := regexp.MatchString(tc.wantRe, string(out)); !ok {
+					t.Fatalf("want regexp %q in output, got:\n%s", tc.wantRe, out)
+				}
 			}
 		})
 	}
@@ -233,5 +250,80 @@ func TestProbeFenceTimeoutIsUnenforced(t *testing.T) {
 	}
 	if !strings.Contains(res.Detail, labelKubeletNode) || !strings.Contains(res.Detail, "fence-wait") {
 		t.Fatalf("the detail must name the target and fence-wait, got %q", res.Detail)
+	}
+}
+
+// I278 (spec AC1, R61's acceptance): a fence-wait timeout whose last attempt
+// was NOT a connect must not say "still reachable". The EPERM case: an LSM
+// refused every connect, so the kubelet was never reached. This FAILS on the
+// pre-fix detail, which says "still reachable" for every timeout.
+func TestProbeFenceTimeoutEPERMDetail(t *testing.T) {
+	cl := newProbeFakeClient(t)
+	p := NewPodProber(PodProberConfig{Namespace: probePodName, ProbeImage: probeTestImage, ProbeTimeout: 30 * time.Second, Client: cl, Reader: cl})
+	calls := 0
+	p.run = func(ctx context.Context, pod *corev1.Pod) (string, string, error) {
+		calls++
+		if calls == 1 {
+			return controlOK, "n1", nil
+		}
+		return "", "", fmt.Errorf("%w (%s)", errFenceTimeout, "FENCE_TIMEOUT elapsed=0.50 attempts=6 succeeded=0 last=eperm")
+	}
+	res, _ := p.Probe(context.Background())
+	if res.Reason != ReasonCNIUnenforced {
+		t.Fatalf("want CNIUnenforced (the verdict is unchanged), got %v %q", res.Reason, res.Detail)
+	}
+	if strings.Contains(res.Detail, "reachable") {
+		t.Fatalf("the detail must not claim the kubelet is reachable when the last attempt was eperm, got %q", res.Detail)
+	}
+	if !strings.Contains(res.Detail, "eperm") {
+		t.Fatalf("the detail must say what the script saw last, got %q", res.Detail)
+	}
+}
+
+// I278 (spec AC2): last=connect keeps the "still reachable" detail — the one
+// case where the claim is true.
+func TestProbeFenceTimeoutReachableDetail(t *testing.T) {
+	cl := newProbeFakeClient(t)
+	p := NewPodProber(PodProberConfig{Namespace: probePodName, ProbeImage: probeTestImage, ProbeTimeout: 30 * time.Second, Client: cl, Reader: cl})
+	calls := 0
+	p.run = func(ctx context.Context, pod *corev1.Pod) (string, string, error) {
+		calls++
+		if calls == 1 {
+			return controlOK, "n1", nil
+		}
+		return "", "", fmt.Errorf("%w (%s)", errFenceTimeout, "FENCE_TIMEOUT elapsed=30.00 attempts=301 succeeded=301 last=connect")
+	}
+	res, _ := p.Probe(context.Background())
+	if res.Reason != ReasonCNIUnenforced {
+		t.Fatalf("want CNIUnenforced, got %v %q", res.Reason, res.Detail)
+	}
+	if !strings.Contains(res.Detail, "still reachable") {
+		t.Fatalf("last=connect keeps the still-reachable detail, got %q", res.Detail)
+	}
+}
+
+// I278 (spec AC3): a legacy FENCE_TIMEOUT line without the succeeded/last
+// fields (a cluster still running an older pinned image) justifies no
+// reachability claim: the detail quotes the line and says nothing stronger.
+func TestProbeFenceTimeoutLegacyLineDetail(t *testing.T) {
+	cl := newProbeFakeClient(t)
+	p := NewPodProber(PodProberConfig{Namespace: probePodName, ProbeImage: probeTestImage, ProbeTimeout: 30 * time.Second, Client: cl, Reader: cl})
+	calls := 0
+	p.run = func(ctx context.Context, pod *corev1.Pod) (string, string, error) {
+		calls++
+		if calls == 1 {
+			return controlOK, "n1", nil
+		}
+		return "", "", fmt.Errorf("%w (%s)", errFenceTimeout, "FENCE_TIMEOUT elapsed=30.0 attempts=301")
+	}
+	res, _ := p.Probe(context.Background())
+	if res.Reason != ReasonCNIUnenforced {
+		t.Fatalf("want CNIUnenforced (the verdict is unchanged), got %v %q", res.Reason, res.Detail)
+	}
+	if strings.Contains(res.Detail, "reachable") {
+		t.Fatalf("a legacy line with no last outcome must not claim reachability, got %q", res.Detail)
+	}
+	if !strings.Contains(res.Detail, "FENCE_TIMEOUT elapsed=30.0 attempts=301") {
+		t.Fatalf("the detail must quote the line the script reported, got %q", res.Detail)
 	}
 }

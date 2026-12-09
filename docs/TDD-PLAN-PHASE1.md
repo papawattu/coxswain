@@ -33,7 +33,9 @@ the work for that phase, and writes `result.json` (which carries the reported
   Loop-status RBAC (ADR-0004); the test asserts only on `result.json` + workspace
   files. (The earlier "patch Loop status" mock is gone.)
 - **A2** — *Planning phase.* Given a goal, the runner writes `PLAN.md` at
-  `.coxswain/PLAN.md` with a ≤4KB summary, and sets `observedPhase=Planning`
+  `.coxswain/PLAN.md` with a summary capped at `spec.loop.planMaxBytes`
+  (default 16 KiB; an over-cap answer is cut with the visible truncation
+  marker — T-29), and sets `observedPhase=Planning`
   complete. Seam: the PLAN.md file + result.
 - **A3** — *Implementing phase.* The runner runs the model with a shell tool
   (Phase 0 R3 already proved tool exec); here it additionally must write
@@ -995,7 +997,7 @@ stops at Verifying; a runner report of Succeeded does not exit Verifying).
 - `desiredPhase` / `observedPhase` (Phase) — the operator records the phase it asked for and the phase the runner reported. `desiredPhase` is also copied to `.coxswain/desired-phase` for the runner to read.
 - `baseCommit` (string) — the SHA resolved from `spec.workspace.ref` at Loop start, pinned for the Loop's life (ADR-0005 round-4 D10). **Replaces** the old `verify.baselineHashes`.
 - `currentVerify` `{ verifiedCommit string }` (ADR-0006/D27) — the operator's pin of the **current** iteration's verified commit, written on entering `Verifying` (D11) and used to bind the verify evidence to the commit being verified. Distinct from `verify.verifiedCommit` (what the *evidence* names); a mismatch or empty pin makes the evidence Unknown (fail-closed).
-- `plan` `{ summary string (≤4KB), hash string (sha256 of PLAN.md) }`
+- `plan` `{ summary string (capped at spec.loop.planMaxBytes, default 16 KiB — T-29), hash string (sha256 of PLAN.md) }`
 - `history []HistoryEntry` — the audit trail: `{ iteration, phase, reason, message, timestamp, verifiedCommit string (the SHA the verify Job checks out, set at `Verifying` start — ADR-0005 D11) }`
 - `iteration` (int) — already present from Phase 0
 - `verify` `{ lastCheckResults []string }` — the last verify outcome (from the verify Job's `initContainerStatuses` exit codes, one check per container — ADR-0005 D14) to feed forward. (The old `baselineHashes` is gone — replaced by `baseCommit` + the Job's glob diff.)

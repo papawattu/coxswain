@@ -59,7 +59,7 @@ changed how the failure looks (it now surfaces as a named, bounded
 ### Reading the evidence when the model endpoint is slow or down
 
 Where to look: the proxy log (`kubectl cox logs <loop> --component proxy`). A
-completed request produces one audit line per metered request (source
+completed request produces one audit line (source
 `model-proxy`, the HTTP `status`, `usagePresent`); a hung call produces
 **no** audit line at all, since the line is written only after the upstream
 responds. A 502 means the proxy could not dial the upstream at all (the
@@ -573,13 +573,13 @@ file paths rather than line numbers, which change as main moves on.
 
 **What you see:** the Loop reaches `Running`, the sandbox pod is up, and
 nothing ever advances — no model traffic, no commits, no phase change. The
-Loop carries `RunnerAvailable=False` with reason `RunnerImageUnset` — recorded
-once a pass reaches its status write, so a Loop whose every pass fails earlier
-shows the Event without the condition — and a Warning `RunnerUnavailable`
-Event was emitted when the operator observed that shape: one per observed
-transition, not one per reconcile. (A pass that fails before its status write
-re-observes the shape on every retry, so a Loop that keeps failing can show
-one Event per retry even though the condition itself does not change.)
+Loop carries `RunnerAvailable=False` with reason `RunnerImageUnset`, and a
+Warning `RunnerUnavailable` Event is emitted when the operator observes that
+shape: one per observed transition, not one per reconcile. (Since I160, a
+pass that errors after observing the shape persists the condition before it
+returns, so the retry reads the persisted condition and does not re-fire the
+Event. Before I160, a Loop whose every pass failed before its status write
+showed one Event per retry even though the condition itself never changed.)
 
 **What it means:** the operator has no `--runner-image` and the Loop has no
 `spec.agent.image`, so the agent container's command is the operator's
@@ -749,14 +749,19 @@ pod's own NetworkPolicy refuses the node's kubelet (`NODE_IP:10250`), so that
 neither the workspace clone nor the agent starts before the CNI has fenced the
 pod. Some CNIs program a new pod's policy asynchronously: k3s's kube-router
 takes 0.05–1.2s, and Calico takes a similar time unless `policy_setup_timeout_seconds` is set. If
-the kubelet is still reachable when `--cni-fence-wait-budget` (default 30s) runs
-out, fence-wait exits 2. The kubelet retries it, and the agent is held. This is
+the budget (`--cni-fence-wait-budget`, default 30s) runs out before two
+consecutive fence-shaped failures, fence-wait exits 2, reporting
+`FENCE_TIMEOUT … succeeded=<n> last=<outcome>`: `last=connect` means the
+kubelet was reachable when the budget ran out; any other value (`refused`,
+`timeout`, `hostunreach`, or an ignored error's name such as `eperm`) means
+the last attempt was not a connect — check that error first. The kubelet
+retries it, and the agent is held. This is
 fail-closed: the sandbox never runs unfenced.
 
 **What to check:**
 
 ```sh
-kubectl logs <loop>-sandbox -c fence-wait --previous   # FENCE_TIMEOUT elapsed=… attempts=…
+kubectl logs <loop>-sandbox -c fence-wait --previous   # FENCE_TIMEOUT elapsed=… attempts=… succeeded=… last=…
 kubectl get loop <loop> -o jsonpath='{.status.conditions[?(@.type=="NetworkEnforced")]}'
 ```
 
@@ -770,8 +775,10 @@ kubectl get loop <loop> -o jsonpath='{.status.conditions[?(@.type=="NetworkEnfor
   which fence-wait deliberately does not count as a fence.
 
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or
-the pod is gone. Under `--allow-unenforced-network` the sandbox has no
-fence-wait.
+the pod is gone. A `True` condition is only seen while the Loop is active: a
+Paused or terminal Loop carries it `False` (reason `SandboxStopped`) — the
+operator stops the sandbox then, so the condition no longer applies. Under
+`--allow-unenforced-network` the sandbox has no fence-wait.
 
 ### A proxy pod stuck in `Init` on `fence-wait`
 

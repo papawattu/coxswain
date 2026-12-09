@@ -198,4 +198,30 @@ var _ = Describe("the baseCommit clear is rejected by the API (round 3)", func()
 		Expect(k8sClient.Status().Update(ctx, fk)).To(Succeed(), "the guarded replace (now self == oldSelf) is allowed")
 		Expect(getLoop().Status.BaseCommit).To(Equal(pinnedSHA), "the guarded replace preserved the pinned baseCommit")
 	})
+
+	It("a trailing status replace that races the pin keeps the pinned baseCommit (same-Loop, the guard's real write path)", func() {
+		newLoop("race spec")
+		pinBaseCommit() // the pin is durable in the API (the clone read-back)
+
+		// The race (the incident's hazard): the in-memory copy is stale —
+		// baseCommit empty while the API has the pin, the current
+		// resourceVersion. The operator's trailing full status replace would
+		// carry the stale (empty) value; the guard (restorePinnedBaseCommit,
+		// called from finalizeLoopStatus before the write) must re-sync it
+		// from the non-cached apiReader so the write does not 422 against the
+		// CEL rule.
+		stale := getLoop()
+		stale.Status.BaseCommit = "" // the stale in-memory copy
+		stale.Status.Iteration = 1   // this pass advanced the Loop (changed)
+
+		r := &LoopReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient, Recorder: record.NewFakeRecorder(16)}
+		// The operator's REAL trailing write path, not the helper in isolation:
+		Expect(r.finalizeLoopStatus(ctx, stale, true, false, false, false, "")).To(Succeed(),
+			"the guarded trailing status write succeeds (the guard restored the pin before the write)")
+
+		Expect(getLoop().Status.BaseCommit).To(Equal(pinnedSHA),
+			"the pinned baseCommit survived the racy status replace")
+		Expect(getLoop().Status.Iteration).To(BeNumerically("==", 1),
+			"the status replace was APPLIED (updated, not just created)")
+	})
 })

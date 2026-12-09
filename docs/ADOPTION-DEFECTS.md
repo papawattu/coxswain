@@ -75,7 +75,9 @@ and became its own fix task (the slice with the same ID).
 - **Slice:** T-26.
 - **Proposed fix:** give the build/module caches their own (larger) volume
   or persist them outside scratch, so the working scratch stays usable.
-- **Status:** open (cox-builder-1).
+- **Status:** open (cox-builder-1) as of dispatch — update 2026-12-08: the
+  fix is merged (PR #618, `6cf0b61`, Go build/module caches moved to the
+  sized /tmp); closed pending the homelab operator upgrade (A0.2 step 3).
 
 ### T-27 — agent memory fixed at 512Mi; compiling the controller is OOMKilled
 

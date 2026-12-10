@@ -2864,7 +2864,17 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCond
 // job is the SAME Job snapshot the decision was taken from; it is used only for
 // the deadline arm, to name the value that actually killed the Job (pi3
 // prereview-306 note 4).
-func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck string, checkExitCode int32, deadlineExceeded bool) string {
+//
+// T-50: in the no-check-ran fallback (failedCheck == ""), when the Loop has a
+// workspace repo the message names the repo host (the target of the failed
+// operation) and points at the evidence — the trusted clone-base init fetches
+// baseCommit from origin (the only container that touches credentials), so
+// the git error is in the verify Job's pod log, and the resolution outcome
+// for the host is in the per-Loop DNS forwarder's audit record. No cause
+// claim. With no repo the message is byte-identical to the pre-T-50 text
+// (spec AC4). The other arms (eviction, deadline, a named failed check)
+// keep their pre-T-50 wording (spec out-of-scope).
+func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck string, checkExitCode int32, deadlineExceeded bool, loopName, repo string) string {
 	// ADR-0013 (T-20): an evicted verify pod — the kubelet's own eviction,
 	// whether for an emptyDir sizeLimit breach (the scratch bound) or node
 	// pressure — means the run is INCOMPLETE: the containers' evidence may be
@@ -2893,6 +2903,17 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 		return fmt.Sprintf("the verify Job hit its activeDeadlineSeconds deadline (%ds) and was stopped before the acceptance checks completed — the check hung; the verify infrastructure failed, not the agent's work", deadlineSeconds)
 	}
 	if failedCheck == "" {
+		// T-50: with a repo, name the workspace host (the target of the failed
+		// operation) and point at the evidence — the trusted clone-base init
+		// fetches baseCommit from origin (the only container that touches
+		// credentials), so the git error is in the verify Job's pod log, and
+		// the resolution outcome for the host is in the per-Loop DNS
+		// forwarder's audit record. No cause claim: the host is named as the
+		// target, never as something "unresolvable". With no repo the message
+		// keeps its pre-T-50 text (spec AC4).
+		if h := workspaceRepoHostClause(repo); h != "" {
+			return "the verify Job" + h + " failed before the acceptance checks ran (no check init terminated; the Job condition is Failed); the git error is in the verify Job's pod log (the clone-base init fetches baseCommit from origin)" + workspaceRepoAuditPointer(loopName) + " — the verify infrastructure failed, not the agent's work"
+		}
 		return "the verify Job failed before the acceptance checks ran (no check init terminated; the Job condition is Failed) — the verify infrastructure failed, not the agent's work"
 	}
 	// F58: an OOM-killed check is the resource limit, and the remedy is a spec
@@ -3038,7 +3059,7 @@ func (r *LoopReconciler) applyVerifyInfraFailure(ctx context.Context, loop *coxv
 		loop.Status.Verify.InfraJobUID = string(job.UID)
 	}
 	attempt := loop.Status.Verify.InfraAttempts
-	msg := verifyInfraFailureMessage(pod, job, failedCheck, checkExitCode, deadlineExceeded)
+	msg := verifyInfraFailureMessage(pod, job, failedCheck, checkExitCode, deadlineExceeded, loop.Name, loop.Spec.Workspace.Repo)
 	if deadlineExceeded {
 		// A deadline kill whose pod could not mount its volumes names the mount
 		// failure, not a hung check. The lookup only improves the message: a

@@ -316,7 +316,12 @@ func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.L
 // In progress: nothing to do (the read-back in Reconcile picks up the SHA).
 func (r *LoopReconciler) cloneJobOutcome(ctx context.Context, loop *csxv1alpha1.Loop, job *batchv1.Job) error {
 	if r.cloneJobFailed(job) {
-		r.surfaceCloneFailed(loop, "the clone Job "+job.Name+" failed (the git clone did not complete within its retries); the sandbox is held Suspended; delete the clone Job to re-run the clone")
+		// T-50: the message names the spec.workspace.repo host (the target of
+		// the failed operation) and points at the evidence (the clone Job's
+		// pod log holds the git error; the per-Loop DNS forwarder's audit
+		// record holds the resolution outcome). No cause claim. With no repo
+		// the message is byte-identical to the pre-T-50 text (spec AC4).
+		r.surfaceCloneFailed(loop, cloneTerminalFailureMessage(job.Name, loop.Name, loop.Spec.Workspace.Repo))
 		return nil
 	}
 	if job.Status.Succeeded > 0 {
@@ -363,6 +368,24 @@ func (r *LoopReconciler) surfaceCloneFailed(loop *csxv1alpha1.Loop, msg string) 
 	if !was && r.Recorder != nil {
 		r.Recorder.Eventf(loop, corev1.EventTypeWarning, "CloneFailed", "%s", msg)
 	}
+}
+
+// cloneTerminalFailureMessage builds the WorkspaceCloneFailed message for a
+// terminally failed first clone (the git-clone-did-not-complete branch):
+// the Job name, the retry exhaustion, the Suspended sandbox, and the
+// delete-the-Job re-run guidance. T-50: with a repo the message names the
+// workspace host (the target of the failed operation) and points at the
+// evidence — the clone Job's pod log (the git error) and the per-Loop DNS
+// forwarder's audit record (the resolution outcome for the host). No cause
+// claim: the host is named as the target, never as something "unresolvable".
+// With no repo (spec note 5) it is byte-identical to the pre-T-50 text
+// (spec AC4).
+func cloneTerminalFailureMessage(jobName, loopName, repo string) string {
+	h := workspaceRepoHostClause(repo)
+	if h == "" {
+		return "the clone Job " + jobName + " failed (the git clone did not complete within its retries); the sandbox is held Suspended; delete the clone Job to re-run the clone"
+	}
+	return "the clone Job " + jobName + h + " failed (the git clone did not complete within its retries); the git error is in the clone Job's pod log" + workspaceRepoAuditPointer(loopName) + "; the sandbox is held Suspended; delete the clone Job to re-run the clone"
 }
 
 // cleanupCloneJob runs when a first clone is no longer needed: delete the

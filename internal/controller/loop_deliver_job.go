@@ -207,6 +207,52 @@ func deliverRepoOwnerName(repo string) (owner, name string) {
 	return owner, name
 }
 
+// workspaceRepoHostClause returns the host clause the clone/delivery/verify
+// failure messages use (" for workspace host <host>"), naming the
+// spec.workspace.repo host as the TARGET of the failed operation (T-50, spec
+// docs/specs/workspace-repo-failure-surfacing.md). The messages point at the
+// evidence (the Job's pod log + the per-Loop DNS forwarder's audit record);
+// they make no cause claim. "" when the URL does not parse or has no host
+// (spec note 5: no repo, no host — the message keeps its pre-T-50 text).
+func workspaceRepoHostClause(repo string) string {
+	u, err := url.Parse(repo)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	return " for workspace host " + host
+}
+
+// workspaceRepoAuditPointer returns the evidence clause the T-50 failure
+// messages append when the workspace host is named: the per-Loop DNS
+// forwarder's audit record (its pod log) holds the resolution outcome for
+// the host. The forwarder exposes only logs (no query API), so the message
+// points at the record rather than embedding the rcode (spec note 6). The
+// forwarder is unconditional on every operator build since T-47, so the
+// pointer never dangles.
+func workspaceRepoAuditPointer(loopName string) string {
+	return " and the resolution outcome for the host is in the per-Loop DNS forwarder's audit record (the " + dnsForwarderPodName(loopName) + " pod log)"
+}
+
+// deliverTerminalFailureMessage builds the Delivered=False/DeliveryFailed
+// message for a terminally failed deliver Job. T-50: with a repo it names
+// the workspace host and points at the evidence (the deliver Job's pod log
+// — the git/push error; the per-Loop DNS forwarder's audit record). With no
+// repo it is byte-identical to the pre-T-50 text (spec AC4). The I52
+// redeliver guidance is retained in both shapes.
+func deliverTerminalFailureMessage(loopName, repo string) string {
+	h := workspaceRepoHostClause(repo)
+	if h == "" {
+		return fmt.Sprintf("deliver Job %s failed (no retry: one Job per verifiedCommit; re-run delivery with the coxswain.io/redeliver annotation — I52)",
+			deliverJobName(loopName))
+	}
+	return fmt.Sprintf("deliver Job %s%s failed (no retry: one Job per verifiedCommit); the git/push error is in the deliver Job's pod log%s; re-run delivery with the coxswain.io/redeliver annotation — I52",
+		deliverJobName(loopName), h, workspaceRepoAuditPointer(loopName))
+}
+
 // deliverJobName is the deliver Job's name: <loop>-deliver.
 // deliverJobName returns the deliver Job name for a Loop (D20: shared
 // derivedName helper — '<loop>-deliver', truncated+hashed only for the
@@ -936,8 +982,7 @@ func (r *LoopReconciler) deliverJobOutcome(loop *coxv1alpha1.Loop, job *batchv1.
 	case job.Status.Failed > 0 || deliverJobFailedCondition(job):
 		setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionFalse,
 			coxv1alpha1.ReasonDeliveryFailed,
-			fmt.Sprintf("deliver Job %s failed (no retry: one Job per verifiedCommit; re-run delivery with the coxswain.io/redeliver annotation — I52)",
-				deliverJobName(loop.Name)))
+			deliverTerminalFailureMessage(loop.Name, loop.Spec.Workspace.Repo))
 		return true, nil
 	default:
 		setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionFalse,

@@ -28,7 +28,7 @@ package controller
 // re-reconcile asserts: LastTransitionTime unchanged, exactly one Event,
 // byte-identical message).
 //
-// Mutation (AC7, recorded in the PR with the exact diff + focus command):
+// Mutation (AC9, recorded in the PR with the exact diff + focus command):
 // removing the host clause from the clone message FAILs the AC1 spec (the
 // workspace-host assertion).
 

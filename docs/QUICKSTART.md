@@ -792,6 +792,17 @@ pieces make it work:
    in Step 6 with `MEMORY_STORAGE_CLASS=local-shared` (below); on Helm use
    `manager.args`.
 
+   **If the flag is unset**, the operator leaves the memory PVC's class to
+   the cluster, the apiserver defaults it to the cluster default class, and
+   on kind that is `standard` — RWO-only — so the memory PVC stays Pending
+   and every memory write fails (the Loop still Succeeds; ADR-0004).
+   A failed write shows up as the `MemoryWriteDone=True reason=MemoryWriteFailed`
+   condition on the Loop plus a `MemoryWriteFailed` Warning Event; the writer
+   Job's pod log says why (Pending PVC vs. `permission denied` on a root-755
+   dir). Remediation: set `--memory-storage-class` (or the cluster default)
+   to a class that makes writable dirs, and rebind (delete the Loop and its
+   memory PVC) — `docs/OPERATOR.md`, "If a memory write fails".
+
 ### Step 7: Create Secrets
 
 ```bash

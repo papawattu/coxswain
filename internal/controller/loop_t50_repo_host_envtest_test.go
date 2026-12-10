@@ -104,7 +104,7 @@ var _ = Describe("T-50: the clone/delivery failure messages name the workspace r
 			"%s must not claim the host is unresolvable: %q", what, msg)
 	}
 
-	It("names the repo host and both evidence pointers in the terminal clone-failure condition and Event, stable across re-reconciles (AC1/AC3/AC4)", func() {
+	It("names the repo host and both evidence pointers in the terminal clone-failure condition and Event, stable across re-reconciles (AC1/AC5/AC6)", func() {
 		ns := t50NS()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
@@ -181,7 +181,7 @@ var _ = Describe("T-50: the clone/delivery failure messages name the workspace r
 			"the Warning Event fires once on the transition, not on every reconcile")
 	})
 
-	It("names the repo host and the deliver pod-log pointer in the DeliveryFailed message, keeping the I52 redeliver guidance (AC2/AC4)", func() {
+	It("names the repo host and the deliver pod-log pointer in the DeliveryFailed message, keeping the I52 redeliver guidance (AC3/AC6)", func() {
 		ns := t50NS()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()

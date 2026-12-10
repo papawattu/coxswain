@@ -377,6 +377,40 @@ the last Event's time on the Loop with the
 `coxswain.io/memory-pvc-unbound-notified` annotation, so it can tell a fresh
 degradation from one it has already announced.
 
+### If a memory write fails
+
+A failed memory write does **not** fail the Loop (ADR-0004, best-effort):
+the Loop still Succeeds, and the failure is recorded on the Loop's
+`MemoryWriteDone` condition as `reason=MemoryWriteFailed` (durable; shown by
+`kubectl cox describe`), with a `MemoryWriteFailed` Warning Event fired once
+on the transition. The writer Job's pod log (the `<loop>-memory-write-<n>`
+Job) says why. The two known failure shapes (T-51):
+
+- **The memory PVC stayed Pending** — the class it was asked for does not
+  support ReadWriteMany. The operator sets the class from
+  `--memory-storage-class`; with the flag unset it leaves the PVC's
+  `storageClassName` to the cluster, and kube-apiserver defaults that to the
+  cluster's default class, which on kind is `standard` (rancher.io/local-path)
+  — and it rejects RWX at provisioning (`NodePath only supports ReadWriteOnce
+  and ReadWriteOncePod (1.22+) access modes`), so the PVC never binds. The
+  `MemoryPVCUnbound` Warning Event (above) points at the PVC, and the writer
+  Job deadline-fails (`activeDeadlineSeconds`).
+- **The writer pod fails with `permission denied`** — the volume dir was
+  created `755 root:root` by a class whose provisioner setup does not make it
+  world-writable (kind's stock `hostpath` CSI does; any class without a
+  `mkdir -m 0777`-style setup can), and the writer runs non-root (uid 65532).
+  The dir stays 755 until someone fixes it — the provisioner only creates
+  dirs, it never repairs them.
+
+**Rebind remediation:** point the operator at a class whose fresh dirs are
+writable — `--memory-storage-class=local-shared` (its setup script is
+`mkdir -m 0777`), or set the cluster default class to one — then delete the
+Loop and its memory PVC (named `memory-<hash of the repo URL>`; the repo's
+accumulated lessons go away with the PVC, export first with
+`kubectl cox memory export` if they matter) and re-run, or if the PVC must
+survive (other Loops on the same repo share it), `chmod 1777` the volume dir
+on the host node.
+
 ### Memory PVC lifecycle and removal (I101)
 
 There is one memory PVC per (namespace, repo URL), named

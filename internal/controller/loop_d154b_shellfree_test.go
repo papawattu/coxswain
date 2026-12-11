@@ -39,11 +39,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/internal/engine"
@@ -162,5 +164,84 @@ var _ = Describe("D154 (b): a harness attested shell-free is exempted from D46's
 		Expect(pv.Message).To(ContainSubstring("/bin/sh"))
 		Expect(d46SandboxExists(ctx, ns, name)).To(BeFalse(),
 			"D154 (b): the not-attested Loop's sandbox must NOT be created")
+	})
+
+	// kaptExecPathsOf returns the agent KubeArmorPolicy's process.matchPaths
+	// paths from a fetched unstructured object (the I43 helper, inlined).
+	kaptExecPathsOf := func(obj *unstructured.Unstructured) []string {
+		spec, _, _ := unstructured.NestedMap(obj.Object, engine.KaptSpecKey)
+		proc, _, _ := unstructured.NestedMap(spec, engine.KaptProcessKey)
+		items, _ := proc[engine.KaptMatchPathsKey].([]any)
+		paths := make([]string, 0, len(items))
+		for _, it := range items {
+			paths = append(paths, it.(map[string]any)["path"].(string))
+		}
+		return paths
+	}
+
+	It("updates the agent KubeArmorPolicy in place when the harness shell attestation changes and the exec list is edited (I43 same-Loop)", func() {
+		const name = "d154b-update"
+		Expect(k8sClient.Create(ctx, buildD154bLoop(name, d154bHarnessName))).To(Succeed())
+
+		reconcileWith := func(rr *LoopReconciler) {
+			_, err := rr.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		getKapt := func() *unstructured.Unstructured {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(engine.KubeArmorGVK)
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "coxswain-" + name}, obj)).To(Succeed())
+			return obj
+		}
+
+		// Step 1: the operator has not yet declared shell=none — this
+		// reconciler carries the harness without the attestation. The
+		// shell-less exec list is rejected and no agent KubeArmorPolicy
+		// exists.
+		noAttest := *r
+		noAttest.AgentHarnessShellFree = nil
+		reconcileWith(&noAttest)
+		pv := d154bCondition(ctx, ns, name)
+		Expect(pv).ToNot(BeNil())
+		Expect(pv.Status).To(Equal(metav1.ConditionFalse))
+		Expect(pv.Reason).To(Equal(d46Reason), "without the attestation D46 holds")
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(engine.KubeArmorGVK)
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "coxswain-" + name}, obj)
+		Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "no agent KubeArmorPolicy while the attestation is absent")
+
+		// Step 2: the operator restarts with shell=none — the attestation
+		// changes; re-reconcile the SAME Loop. The shell-less list is now
+		// valid and the agent KubeArmorPolicy is created with it (no /bin/sh).
+		reconcileWith(r)
+		pv = d154bCondition(ctx, ns, name)
+		Expect(pv).ToNot(BeNil())
+		Expect(pv.Status).To(Equal(metav1.ConditionTrue),
+			"the SAME Loop must be accepted once the attestation is added")
+		obj = getKapt()
+		firstUID := obj.GetUID()
+		paths := kaptExecPathsOf(obj)
+		Expect(paths).To(ContainElement("/usr/local/bin/node"))
+		Expect(paths).ToNot(ContainElement(runnerShellPath),
+			"the attested shell-free harness's list must fence /bin/sh out")
+
+		// Step 3: edit the referenced AgentPolicy's exec list (add gofmt) and
+		// re-reconcile the SAME Loop. The EXISTING agent KubeArmorPolicy is
+		// UPDATED in place (same UID — not recreated) with the new list.
+		ap := &coxv1alpha1.AgentPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: d154bPolicyName}, ap)).To(Succeed())
+		ap.Spec.Exec = append(ap.Spec.Exec, "/usr/local/bin/gofmt")
+		Expect(k8sClient.Update(ctx, ap)).To(Succeed())
+		reconcileWith(r)
+
+		obj = getKapt()
+		Expect(obj.GetUID()).To(Equal(firstUID),
+			"the agent KubeArmorPolicy must be updated in place, not recreated")
+		paths = kaptExecPathsOf(obj)
+		Expect(paths).To(ContainElement("/usr/local/bin/gofmt"),
+			"the updated exec list must GAIN the new entry on the same-Loop reconcile")
+		Expect(paths).To(ContainElement("/usr/local/bin/node"))
+		Expect(paths).ToNot(ContainElement(runnerShellPath),
+			"the update must not reintroduce /bin/sh for the attested harness")
 	})
 })

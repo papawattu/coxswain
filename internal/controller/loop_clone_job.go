@@ -22,8 +22,13 @@ package controller
 //     before the clone dials out (D38);
 //   - status.baseCommit is read back from the clone pod's termination
 //     message and pinned immutable (ADR-0005 D10); once pinned, the clone
-//     pod is deleted (the PVC is released) and the clone netpol removed. The
-//     Job object itself is kept as evidence, like the deliver Job.
+//     pod is deleted (the PVC is released) and the clone netpol removed —
+//     but only once the clone Job has recorded a terminal outcome
+//     (T-53: a Succeeded or JobFailed Job, or the Job gone), because while
+//     the Job can still spawn a retry pod, deleting the live clone pod
+//     makes the Job controller count the attempt failed and spawn a retry
+//     that re-arms this gate. The Job object itself is kept as evidence,
+//     like the deliver Job.
 //
 // The sandbox pod's netpol carries NO repo rule anymore: the agent container
 // cannot reach the repo host at any point in the Loop's life.
@@ -399,6 +404,22 @@ func cloneTerminalFailureMessage(jobName, loopName, repo string) string {
 // object is kept (evidence; GC'd with the Loop via the owner ref). A stale
 // WorkspaceCloneFailed is cleared (the failure no longer applies: baseCommit
 // pinned or repo removed).
+//
+// T-53 (the clone Job race; devops' T-52 kind run, .samples/t52-lab-061b94f/
+// run1-failed/06-root-cause.md): while a live clone pod exists, the pod
+// delete runs ONLY once the clone Job has recorded a terminal outcome —
+// status.succeeded > 0, a JobFailed condition, or the Job gone. The Job
+// controller spawns a retry pod while the Job has neither recorded: deleting
+// the live clone pod in that window makes it count the attempt FAILED and
+// spawn retry pods on its backoff (10s/20s/40s), and each live retry re-arms
+// cloneGateSuspended (the RWO workspace PVC hold) — in T-52 that suspended
+// the sandbox and SIGTERMed the in-flight agent, leaving an empty claim.
+// Holding the whole cleanup (pod, netpol, stale condition) until the outcome
+// is recorded is safe: the Owns(Job) watch re-triggers the pass that
+// proceeds, and a cached Job read can lag behind (hold one more pass) but
+// never run ahead (a recorded outcome in the cache is real). A read error is
+// fail-closed (returned; the caller requeues) — never delete on an unknown
+// outcome.
 func (r *LoopReconciler) cleanupCloneJob(ctx context.Context, loop *csxv1alpha1.Loop) error {
 	pods, listErr := r.listClonePods(ctx, loop)
 	if listErr != nil {
@@ -406,6 +427,30 @@ func (r *LoopReconciler) cleanupCloneJob(ctx context.Context, loop *csxv1alpha1.
 		// delete pods) on an unreadable pod list; the caller requeues on the
 		// error.
 		return listErr
+	}
+	// T-53: the pod delete is safe only once the clone Job cannot spawn a
+	// retry pod anymore (see the function comment). No live pod -> nothing to
+	// hold for (the netpol / stale-condition cleanup below proceeds).
+	for i := range pods {
+		if pods[i].DeletionTimestamp == nil {
+			jobName := cloneJobName(loop.Name)
+			job := &batchv1.Job{}
+			jerr := r.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: jobName}, job)
+			switch {
+			case jerr != nil && apierrors.IsNotFound(jerr):
+				// The Job is gone (GC'd with the Loop or deleted out-of-band):
+				// nothing can spawn; clean up the orphan pods below.
+			case jerr != nil:
+				return fmt.Errorf("get clone Job %s for the T-53 cleanup check: %w", jobName, jerr)
+			case job.Status.Succeeded > 0 || r.cloneJobFailed(job):
+				// A terminal outcome is recorded: the Job cannot spawn a retry
+				// pod, so the pod delete is safe.
+			default:
+				logf.FromContext(ctx).Info("Holding the clone cleanup: the clone Job has not recorded an outcome yet (it could still spawn a retry pod)", "job", jobName, "loop", loop.Name)
+				return nil
+			}
+			break
+		}
 	}
 	for i := range pods {
 		p := &pods[i]

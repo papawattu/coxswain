@@ -253,7 +253,7 @@ var _ = Describe("T-53: cleanupCloneJob must not delete a clone pod the Job has 
 			"the clone is done and the pod is gone: the sandbox must run")
 
 		By("re-reconciles do not re-create the clone Job, spawn a retry pod, or re-arm the gate")
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			t53Reconcile(r, ns, name)
 			Expect(t53ListClonePods(ns, name)).To(BeEmpty(),
 				"no new clone pod: the Succeeded Job is terminal and the operator does not re-create the Job after the pin")

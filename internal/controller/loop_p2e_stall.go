@@ -175,7 +175,7 @@ func resolveStallAfter(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1
 
 // readCheckOutput is the default (live) check-output read: the failing
 // check container's terminationMessage. A check container that just ran and
-// terminated (restartCount 0) carries the kubelet's 4 KB tail in
+// terminated (restartCount 0) carries its output (checkTeed bounds it) in
 // status.initContainerStatuses[].state.terminated.message (the CURRENT state)
 // — this is the field a real (non-restarted) init container populates. A
 // RESTARTED container (restartCount > 0) instead carries its previous

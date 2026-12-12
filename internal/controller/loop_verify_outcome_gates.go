@@ -729,6 +729,31 @@ func trustedInitDecision(pod *corev1.Pod) *verifyDecision {
 	return nil
 }
 
+// checkOutputsMaxBytes caps the check output one status records (T-73).
+const checkOutputsMaxBytes = 16 * 1024
+
+// recordCheckOutputs replaces status.verify.checkOutputs with what each check
+// printed, read from its termination message (the operator's own record, no
+// pod log). Outputs fill the total cap in check order, whole or not at all.
+func (r *LoopReconciler) recordCheckOutputs(loop *coxv1alpha1.Loop, pod *corev1.Pod, checkCount int) {
+	var outputs []coxv1alpha1.VerifyCheckOutput
+	total := 0
+	for i := range checkCount {
+		name := fmt.Sprintf("check-%d", i)
+		output, ran := r.readCheckOutputSeam(pod, name)
+		record := coxv1alpha1.VerifyCheckOutput{Check: name, State: coxv1alpha1.CheckOutputNotRecorded}
+		if ran && total+len(output) <= checkOutputsMaxBytes {
+			total += len(output)
+			record.Output, record.State = output, coxv1alpha1.CheckOutputComplete
+			if checkOutputTruncated(output) {
+				record.State = coxv1alpha1.CheckOutputTruncated
+			}
+		}
+		outputs = append(outputs, record)
+	}
+	loop.Status.Verify.CheckOutputs = outputs
+}
+
 // recordCheckResults records the check exit codes into
 // status.verify.lastCheckResults (one per acceptance check, in order). It
 // was extracted from applyVerifyOutcome (F60-lint: the nested found/notRun

@@ -13,3 +13,9 @@ spec:
   network:
     - proxy.golang.org:443
     - sum.golang.org:443
+    # proxy.golang.org serves large module zips by a 302 redirect here (e.g.
+    # modernc.org/sqlite: storage.googleapis.com/proxy-golang-org-prod/...).
+    # Without it those modules fail to download and the build can't run.
+    # The proxy filters by host, so this allows all of Google Cloud Storage;
+    # an in-cluster module proxy is the tighter alternative.
+    - storage.googleapis.com:443

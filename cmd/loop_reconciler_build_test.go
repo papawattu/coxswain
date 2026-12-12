@@ -174,6 +174,32 @@ func TestBuildLoopReconcilerOptionsPlacementAndHarnesses(t *testing.T) {
 	}
 }
 
+// TestBuildLoopReconcilerOptionsHarnessShellFree: --agent-harness <name>=<image>,shell=none
+// must map to AgentHarnessShellFree[<name>]==true (M7b norm, R46 I207): a silently
+// dropped shellFree mapping is invisible to the default-flags test (both sides empty),
+// so the flag is SET here and the mapping asserted directly. A harness attested
+// without shell=none must not appear in the map (the D154 (b) exemption is keyed on
+// the attestation, not on the harness name).
+func TestBuildLoopReconcilerOptionsHarnessShellFree(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	if err := fs.Set("agent-harness", "standard-agent=local/coxswain/standard-agent:t55,shell=none"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	if err := fs.Set("agent-harness", "pi=ghcr.io/papawattu/pi:1"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if !opts.AgentHarnessShellFree["standard-agent"] {
+		t.Errorf("AgentHarnessShellFree[standard-agent] = false; --agent-harness <name>=…,shell=none must map to true")
+	}
+	if opts.AgentHarnessShellFree["pi"] {
+		t.Errorf("AgentHarnessShellFree[pi] = true; a harness not attested shell=none must not appear in the map")
+	}
+}
+
 // TestBuildLoopReconcilerOptionsDNSForwarderImage: --dns-forwarder-image must
 // map to DNSForwarderImage (I284 part 2, per-Loop DNS forwarder): a dropped
 // mapping is invisible to the default-flags test (both sides are empty), so

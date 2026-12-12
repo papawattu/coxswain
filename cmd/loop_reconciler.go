@@ -72,6 +72,9 @@ type newLoopReconcilerOptions struct {
 	// the reference runner (spec.agent.harness unset) (--runner-limits
 	// memory=Q,cpu=Q). Empty = the reference runner's 512Mi and 500m.
 	RunnerLimits corev1.ResourceList
+	// AgentHarnessShellFree is the operator's per-harness attestation that
+	// the adapter runs no shell (--agent-harness …,shell=none; D154 (b)).
+	AgentHarnessShellFree map[string]bool
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
@@ -125,21 +128,22 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		// D76/D102: the Secret opt-in gate (--secret-opt-in, fail-closed by
 		// default). The cmd test asserts the default-flag mapping so a
 		// missed wiring fails a test, not a production install.
-		SecretOptInRequired: o.SecretOptInRequired,
-		MemoryWriterImage:   o.MemoryWriterImage,
-		CNIProber:           cniProber,
-		CNIRegateSource:     cniRegateSource,
-		Audit:               audit,
-		ClusterDomain:       o.ClusterDomain,
-		WorkspaceGitImage:   o.WorkspaceGitImage,
-		RunnerImage:         o.RunnerImage,
-		AgentHarnesses:      o.AgentHarnesses,
-		AgentHarnessLimits:  o.AgentHarnessLimits,
-		RunnerLimits:        o.RunnerLimits,
-		VerifyImage:         o.VerifyImage,
-		ToolProxyImage:      o.ToolProxyImage,
-		EgressProxyImage:    o.EgressProxyImage,
-		DNSForwarderImage:   o.DNSForwarderImage,
+		SecretOptInRequired:   o.SecretOptInRequired,
+		MemoryWriterImage:     o.MemoryWriterImage,
+		CNIProber:             cniProber,
+		CNIRegateSource:       cniRegateSource,
+		Audit:                 audit,
+		ClusterDomain:         o.ClusterDomain,
+		WorkspaceGitImage:     o.WorkspaceGitImage,
+		RunnerImage:           o.RunnerImage,
+		AgentHarnesses:        o.AgentHarnesses,
+		AgentHarnessLimits:    o.AgentHarnessLimits,
+		RunnerLimits:          o.RunnerLimits,
+		AgentHarnessShellFree: o.AgentHarnessShellFree,
+		VerifyImage:           o.VerifyImage,
+		ToolProxyImage:        o.ToolProxyImage,
+		EgressProxyImage:      o.EgressProxyImage,
+		DNSForwarderImage:     o.DNSForwarderImage,
 		// P2b (ADR-0009): the metering model proxy image (default empty ->
 		// the reconciler's coxswain-proxy:metering) and the operator's
 		// namespace (the proxy pod's usage-port ingress source).
@@ -267,6 +271,7 @@ func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, err
 		RunnerImage:            stringFlag("runner-image"),
 		AgentHarnesses:         agentHarnesses.images,
 		AgentHarnessLimits:     agentHarnesses.limits,
+		AgentHarnessShellFree:  agentHarnesses.shellFree,
 		RunnerLimits:           runnerLimits.limits,
 		VerifyImage:            stringFlag("verify-image"),
 		ToolProxyImage:         stringFlag("tool-proxy-image"),

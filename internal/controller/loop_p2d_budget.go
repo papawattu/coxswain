@@ -360,7 +360,14 @@ func (r *LoopReconciler) noteUsageReadOK(loop *coxv1alpha1.Loop, now metav1.Time
 		loop.Status.Budget = &coxv1alpha1.BudgetStatus{}
 	}
 	b := loop.Status.Budget
-	b.LastUsageReadAt = &now
+	// T-71: a terminal Loop's stamp is not refreshed once set. A finished Loop
+	// whose proxy still answers the usage endpoint would otherwise rewrite
+	// status on every pass, and the Loop watch re-enqueues each write (a ~3s
+	// self-trigger loop). The first stamp, and any change in the reading
+	// (applyUsageReading), still persist.
+	if !(isTerminalPhase(loop.Status.Phase) && b.LastUsageReadAt != nil) {
+		b.LastUsageReadAt = &now
+	}
 	b.ConsecutiveReadFailures = 0
 	if conditionTruePresent(loop, coxv1alpha1.BudgetReadingStaleCondition) {
 		setCondition(loop, coxv1alpha1.BudgetReadingStaleCondition, metav1.ConditionFalse,

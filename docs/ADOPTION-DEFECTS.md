@@ -143,4 +143,5 @@ checks exit 0), and found the defect below.
   `spec.workspace.sizeLimit`; unset keeps 1Gi), immutable like
   `tmpSizeLimit`, used by `workspacePVCSpec` and so by the checkpoint
   restore path.
-- **Status:** open.
+- **Status:** fixed by T-68 (`spec.workspace.sizeLimit`; not yet in a
+  release).

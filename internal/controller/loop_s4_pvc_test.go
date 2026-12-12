@@ -35,7 +35,7 @@ import (
 )
 
 // S4 review P1 (R17): the workspace must SURVIVE the per-phase pod recycle.
-// The per-Loop workspace PVC (<loop>-workspace, RWO, 1Gi, default
+// The per-Loop workspace PVC (<loop>-workspace, RWO, 1Gi unless spec.workspace.sizeLimit, default
 // StorageClass, controller-owned by the Loop) backs the sandbox's
 // 'workspace' volume; init-workspace is idempotent on it (clone only when
 // /workspace/.git is absent). Each It is self-contained with its own

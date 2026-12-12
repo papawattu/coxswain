@@ -29,7 +29,7 @@ import (
 // artifact with only the path constants substituted). It plants a leftover
 // go-build* dir under /workspace/.coxswain/gotmp (the F13 GOTMPDIR on the
 // workspace PVC) and asserts the phase-init REMOVES it and recreates the
-// empty dir: on the fixed 1Gi PVC (workspacePVCSpec), a run of leftover
+// empty dir: on the bounded workspace PVC (workspacePVCSpec), a run of leftover
 // go-build* dirs from a killed / timed-out / `go test -work` run would
 // otherwise grow to ENOSPC the agent in the repo itself — worse than the
 // /tmp eviction F13 replaces. Go's temp dirs from an earlier phase are always

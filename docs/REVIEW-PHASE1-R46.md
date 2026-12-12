@@ -235,6 +235,18 @@ AGENTS I68).
   owner and its verdict is CNIEnforced or a named ProbeUnavailable with a measurable host-network
   target; no FAIL line in the scripts reports an UNRESOLVED row as REACHABLE.
 
+  **Owner resolution (2026-12-12, mail 95ca86c7a0):** pi12 (192.168.1.52) has been completely
+  offline since 2026-11-28 ~10:20Z (kubelet stopped reporting; the host does not answer ping,
+  has no LAN ARP entry, and ssh reports No route to host). pi12 is cordoned, its stuck pods are
+  cleaned up, and it awaits a physical power cycle. The 2026-12-07 diagnostic re-checks (all
+  after the down) show `BLOCKED even with no policy` because the host is down; the CNI, the
+  NetworkPolicy and coxswain are not involved. Re-scoped per the owner: the verify-cni re-run
+  targets the nodes that are up (pi12's stale Node object removed before the run, so the node
+  is simply no longer a cluster target); the verdict must be CNIEnforced with this cause
+  recorded. The "would hold every Loop there" hazard is moot while pi12 is cordoned and out of
+  the node list (the operator's probe targets the sandbox's own node). The box ticks when the
+  re-run's verdict is recorded.
+
 - [x] **I207: the #380 M7b main.go wiring mutation is an accepted, unfixed gap; the D88 grep rule from #376 was breached by #377 within the same window** (cde19a0)
 
   **Where:** log 11-01 12:45Z: "#380: M7a caught, M7b (main.go:458) not caught but accepted (the

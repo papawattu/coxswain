@@ -32,17 +32,23 @@ import (
 //
 // The four states mean four different things, and none of them is silent:
 //
-//   - True (reason BlocksObserved): the audit stream was healthy and at least
-//     one action was blocked; the message names the count, the latest target
-//     and how many alerts the operator could not attribute to any Loop.
-//     status.policy.blockedCount carries the number.
+//   - True (reason BlocksObserved): at least one action was blocked AND
+//     attributed; the message names the count, the latest target and how
+//     many alerts the operator could not attribute to any Loop.
+//     status.policy.blockedCount carries the number. True does NOT require a
+//     fully healthy stream (ADR-0016 layer 2): when the stream is degraded
+//     (Gap/Unavailable) the count is a proven LOWER BOUND — a gap can only
+//     under-count — and the message says "at least N" and names the gap.
 //   - False (reason NoBlocksObserved): the audit stream was healthy and nothing
 //     was blocked. status.policy.blockedCount is a trustworthy 0.
 //   - Unknown (reason AuditStreamUnavailable / AuditStreamGap /
-//     AuditStreamUndecodable): there is NO trustworthy number — the stream never
-//     attached, the engine is absent, a rotation window cannot be ruled out, or
-//     the lines stopped parsing. status.policy.blockedCount is cleared (nil),
-//     never 0: a relay outage must not read as "nothing was blocked" (I32).
+//     AuditStreamUndecodable): the count is 0, or the snapshot has no count at
+//     all, and there is NO trustworthy number — the stream never attached, the
+//     engine is absent, a rotation window cannot be ruled out, or the lines
+//     stopped parsing. status.policy.blockedCount is cleared (nil), never 0:
+//     a relay outage must not read as "nothing was blocked" (I32). A
+//     degraded stream with >0 blocks is NOT Unknown — it is a True lower bound
+//     (ADR-0016 layer 2).
 //   - Absent: the relay has no news for this Loop yet (no sandbox pod, no
 //     stream). That is "none yet", not "zero" and not "unknown".
 //
@@ -120,17 +126,35 @@ func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *b
 		}
 		setCondition(loop, PolicyBlockedCondition, status, reason, blockedActionsMessage(snap))
 	case alerts.HealthGap, alerts.HealthUnavailable:
-		if loop.Status.Policy != nil {
-			// Unknown: the count is CLEARED, never left at the last number (a
-			// stale number reads as a current fact) and never 0 (I32).
-			loop.Status.Policy.BlockedCount = nil
-		}
 		reason := snap.Reason
 		if reason == "" {
 			reason = alerts.ReasonStreamUnavailable
 		}
-		setCondition(loop, PolicyBlockedCondition, metav1.ConditionUnknown, reason,
-			blockedUnknownMessage(snap, reason))
+		if snap.Count > 0 {
+			// ADR-0016 layer 2: a degraded count is a proven LOWER BOUND — a
+			// gap or outage can only UNDER-count (re-read dedup prevents
+			// double-counting; attribution is per-line and independent of the
+			// gap), so the observed blocks are real. True claims exactly what
+			// the lower bound proves — "at least one block" — and the message
+			// surfaces the gap instead of hiding it behind Unknown (the T-65
+			// fail-dead case: block counted, condition stuck Unknown).
+			if loop.Status.Policy == nil {
+				loop.Status.Policy = &coxv1alpha1.PolicyStatus{}
+			}
+			count := snap.Count
+			loop.Status.Policy.BlockedCount = &count
+			setCondition(loop, PolicyBlockedCondition, metav1.ConditionTrue, policyBlocksObservedReason,
+				blockedLowerBoundMessage(snap, reason))
+		} else {
+			// Count == 0: Unknown, the count CLEARED, never left at the last
+			// number and never 0 (I32): the window evicted across the gap or
+			// outage cannot be ruled out, so a "trustworthy 0" would be false.
+			if loop.Status.Policy != nil {
+				loop.Status.Policy.BlockedCount = nil
+			}
+			setCondition(loop, PolicyBlockedCondition, metav1.ConditionUnknown, reason,
+				blockedUnknownMessage(snap, reason))
+		}
 	default:
 		// HealthUnknown with a snapshot (the relay has seen the Loop's pod but
 		// not decided): do not guess a number.
@@ -168,6 +192,33 @@ func blockedActionsMessage(snap alerts.Snapshot) string {
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
 	}
+	return msg
+}
+
+// blockedLowerBoundMessage renders the ADR-0016 layer 2 PolicyBlocked=True
+// message for a degraded stream (Gap/Unavailable) with a non-zero count: the
+// count is a proven LOWER BOUND — the degraded window can only hide blocks,
+// never create them — so the message says "at least N" and names the degraded
+// state's reason. The gap is surfaced, not hidden.
+func blockedLowerBoundMessage(snap alerts.Snapshot, reason string) string {
+	msg := fmt.Sprintf("at least %d action(s) blocked, and the count is a LOWER BOUND because the audit stream is degraded: ", snap.Count)
+	switch reason {
+	case alerts.ReasonStreamGap:
+		msg += "the stream re-attached and cannot prove it saw every alert in between (a rotation window)"
+	case alerts.ReasonUndecodable:
+		msg += "the stream stopped producing lines this operator can decode"
+	case alerts.ReasonNoAlerts:
+		msg += "no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3)"
+	default:
+		msg += "the audit stream is unavailable (the engine or its pod log cannot be read)"
+	}
+	if snap.LatestTarget != "" && !snap.LatestAt.IsZero() {
+		msg += fmt.Sprintf("; latest target %s at %s", snap.LatestTarget, snap.LatestAt.UTC().Format(time.RFC3339))
+	}
+	if snap.Unattributed > 0 {
+		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
+	}
+	msg += ". No action is taken: a blocked action never fails or pauses the Loop"
 	return msg
 }
 

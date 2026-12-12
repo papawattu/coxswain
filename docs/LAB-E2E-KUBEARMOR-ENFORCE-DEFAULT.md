@@ -77,9 +77,9 @@ A context with no profile entry falls through to the fail-closed default
 (expect enforcement); an unreachable cluster then `FAIL`s loudly rather than
 skipping.
 
-## Known behaviour noted during the T-65 evidence run (open design question)
+## Known behaviour noted during the T-65 evidence run (resolved: ADR-0016)
 
-The operator's alert relay latches a per-node gap state after an
+The operator's alert relay latched a per-node gap state after an
 engine-stream re-attach (`internal/alerts/relay.go`, `follow`: a re-attach
 re-reads from the last accepted alert and the first new line after it is
 treated as a gap per D118; the node flag is cleared only at the next
@@ -89,11 +89,24 @@ a long-lived operator instance, `PolicyBlocked` stayed `Unknown`
 counted and the stream was live; a fresh operator (first attach, no gap)
 reached `PolicyBlocked=True` within seconds (evidence:
 `.samples/t65-kubearmor-e2e/00-operator-restart.txt` and
-`run-a-kind-coxswain-pass/output.log`). Whether a re-attach with a
-covering re-read should be provable instead of latching `Unknown` is a
-design question for the architect/owner; it does not change this note
-(fail-closed either way) and the e2e treats `PolicyBlocked=True` as the
-operator-side proof.
+`run-a-kind-coxswain-pass/output.log`).
+
+That behaviour was **fail-dead, not fail-closed** (architect ruling
+`4bfd5ad780`), and it is resolved by ADR-0016
+(`docs/adr/0016-relay-reattach-resync.md`), in two layers:
+
+- **Layer 1 (relay):** the relay tracks the raw bytes of its last accepted
+  line as an anchor; a re-attach whose re-read contains the anchor proves
+  the boundary and **resyncs** (the V(1) outcome line says so), while a
+  re-attach without the anchor is a genuine gap and degrades as before.
+- **Layer 2 (condition):** a degraded stream (gap or unavailable) with a
+  non-zero count is a proven lower bound — a gap can only under-count — so
+  `PolicyBlocked` becomes `True` with an "at least N" message instead of
+  `Unknown`; a count of 0 stays `Unknown` (I32).
+
+The "fresh operator" caveat above is therefore retired: the operator only
+needs to be running; the condition recovers (count>0 → True; count=0 →
+Unknown) without an operator restart.
 
 ## D88 before/after
 

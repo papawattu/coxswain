@@ -56,7 +56,12 @@ ADR-0007's F1/F2 findings.
    `--agent-harness standard-agent=<image>,shell=none` (D154(b) exempts the
    shell-free fenced policy) and `--dns-forwarder-image=<local operator image>` —
    the flag's default (`coxswain-controller:standin`) does not exist publicly and
-   put the DNS forwarder in ImagePullBackOff on 2026-12-12 until it was set. The
+   put the first DNS forwarder pod in ImagePullBackOff on 2026-12-12 (ErrImagePull
+   events captured). The flag IS set on the operator left in place: the operator
+   was patched to add it, and the forwarder pod recreated under it runs
+   `local/coxswain/main:t63-b76e09c` (imageID sha256:5e739e…, Ready) — evidence
+   27 (live args + recreated pod + events). Captures 18/26 predate or truncate
+   the args line and must not be read as the flag being absent. The
    kind-ref operator is now `local/coxswain/main:t63-b76e09c` (current `main`
    `b76e09c`), left in place deliberately: it carries the T-51 memory-writer fix
    and the D154(b) exemption, and T-55 QA had flagged the stale operator build as a

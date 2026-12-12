@@ -62,12 +62,14 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 			},
 		}
 	}
-	getLoop := func(ns, name string) *coxv1alpha1.Loop {
+	getLoop := func(ns string) *coxv1alpha1.Loop {
+		const name = "l1"
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, got)).To(Succeed())
 		return got
 	}
-	getSandboxMode := func(ns, name string) sandboxv1beta1.SandboxOperatingMode {
+	getSandboxMode := func(ns string) sandboxv1beta1.SandboxOperatingMode {
+		const name = "l1-sandbox"
 		sbx := &sandboxv1beta1.Sandbox{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, sbx)).To(Succeed())
 		return sbx.Spec.OperatingMode
@@ -81,7 +83,8 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 	// (d61WaitForwarderReady) between the first reconcile (which creates the
 	// pod) and the reconcile under test; the D38 gate result is unchanged by
 	// the extra reconcile (the probe result is fixed per spec).
-	reconcileLoopReady := func(ns, name string) {
+	reconcileLoopReady := func(ns string) {
+		const name = "l1"
 		reconcileLoop(ns, name)
 		d61WaitForwarderReady(ctx, ns, name)
 		reconcileLoop(ns, name) // I43: a second reconcile of the same Loop must keep the state
@@ -98,16 +101,16 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "Unknown (no probe result yet) must hold the sandbox Suspended (fail-closed)")
 
-		cond := networkEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
+		cond := networkEnforcedCondition(getLoop(ns).Status.Conditions)
 		Expect(cond).NotTo(BeNil(), "the NetworkEnforced condition must exist")
 		Expect(cond.Reason).To(Equal("Unknown"))
-		Expect(getLoop(ns, "l1").Status.Phase).NotTo(Equal(coxv1alpha1.LoopPhaseFailed), "the Loop is never failed by the gate")
+		Expect(getLoop(ns).Status.Phase).NotTo(Equal(coxv1alpha1.LoopPhaseFailed), "the Loop is never failed by the gate")
 	})
 
 	It("runs the sandbox + NetworkEnforced=True (CNIEnforced) when the probe passes", func() {
@@ -122,13 +125,13 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1") // I43 same-Loop: the state must hold across a second reconcile
+		reconcileLoopReady(ns) // I43 same-Loop: the state must hold across a second reconcile
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "an enforcing CNI must let the sandbox run")
 
-		cond := networkEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
+		cond := networkEnforcedCondition(getLoop(ns).Status.Conditions)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.Reason).To(Equal("CNIEnforced"))
@@ -146,13 +149,13 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "a non-enforcing CNI must hold the sandbox Suspended")
 
-		cond := networkEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
+		cond := networkEnforcedCondition(getLoop(ns).Status.Conditions)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("CNIUnenforced"))
@@ -170,13 +173,13 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "ProbeUnavailable must hold the sandbox Suspended (fail-closed)")
 
-		loop := getLoop(ns, "l1")
+		loop := getLoop(ns)
 		cond := networkEnforcedCondition(loop.Status.Conditions)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -196,13 +199,13 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "AllowUnenforcedNetwork lets the Loop run")
 
-		cond := networkEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
+		cond := networkEnforcedCondition(getLoop(ns).Status.Conditions)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("EnforcementDisabled"))
@@ -221,9 +224,9 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 
 		// First, an enforcing CNI: the sandbox runs.
 		prober.SetResult(cni.CNIProbeResult{Reason: cni.ReasonCNIEnforced})
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue())
 
 		// The probe result flips (the probe Runnable would push this via the
@@ -232,9 +235,9 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		reconcileLoop(ns, "l1")
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "a flipped result must re-gate the running sandbox to Suspended")
-		Expect(networkEnforcedCondition(getLoop(ns, "l1").Status.Conditions).Reason).To(Equal("CNIUnenforced"))
+		Expect(networkEnforcedCondition(getLoop(ns).Status.Conditions).Reason).To(Equal("CNIUnenforced"))
 	})
 
 	It("keeps the sandbox Running when the result is CNIEnforced across re-reconciles (I43 same-Loop)", func() {
@@ -249,10 +252,10 @@ var _ = Describe("D38 CNI self-test gate (D38s1)", func() {
 		Expect(k8sClient.Create(ctx, buildLoop(ns))).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, "l1", ns) // I284: the clone is not the gate under test
 
-		reconcileLoopReady(ns, "l1")
+		reconcileLoopReady(ns)
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "an enforcing result must keep the sandbox Running across reconciles")
 	})
 })

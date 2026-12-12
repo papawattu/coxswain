@@ -113,7 +113,8 @@ var _ = Describe("B3 plan approval gate", func() {
 	// it; the user's CLI would set it too — the operator's setCondition sets
 	// it on the operator-written conditions, but the user-written condition
 	// must carry it for the API server to accept the status update).
-	setCondition := func(ns, name string, condType string, status string, message string) {
+	setCondition := func(ns, name string, condType string, message string) {
+		const status = "True"
 		nn := types.NamespacedName{Name: name, Namespace: ns}
 		loop := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, nn, loop)).To(Succeed())
@@ -310,7 +311,7 @@ var _ = Describe("B3 plan approval gate", func() {
 			"back in Manual mode at AwaitingApproval the hold applies again")
 
 		By("the release: an approval lets the sandbox RUN again (the hold no longer applies)")
-		setCondition(ns, name, coxv1alpha1.PlanApprovedCondition, "True",
+		setCondition(ns, name, coxv1alpha1.PlanApprovedCondition,
 			"Approved: 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")
 		reportClaim(r, ns, name, &PhaseClaim{ObservedPhase: coxv1alpha1.LoopPhasePlanning, Status: "success"})
 		settle()
@@ -332,7 +333,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		// condition present and allows the Planning -> Implementing advance.
 		// The next claim-driven reconcile (the runner's Planning claim) then
 		// advances Planning -> Implementing (the hold is released).
-		setCondition(ns, "b3-approve", coxv1alpha1.PlanApprovedCondition, "True",
+		setCondition(ns, "b3-approve", coxv1alpha1.PlanApprovedCondition,
 			"Approved: 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")
 		reportClaim(r, ns, "b3-approve", &PhaseClaim{ObservedPhase: coxv1alpha1.LoopPhasePlanning, Status: "success"})
 
@@ -358,7 +359,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		// and clears the PlanApproved condition (re-enter the hold — the gate's
 		// hold re-enters on the next reconcile, the phase is the machine's
 		// evidence that a re-plan is in flight).
-		setCondition(ns, "b3-planchange", coxv1alpha1.PlanApprovedCondition, "True",
+		setCondition(ns, "b3-planchange", coxv1alpha1.PlanApprovedCondition,
 			"Approved: 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")
 		reportClaim(r, ns, "b3-planchange", &PhaseClaim{ObservedPhase: coxv1alpha1.LoopPhasePlanning, Status: "success", PlanChanged: true})
 
@@ -388,7 +389,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		// re-plan starts fresh — the user can reject again on the new plan).
 		// The phase STAYS at Planning (the re-plan is in flight; the gate's
 		// Planning -> AwaitingApproval hold re-enters on the next reconcile).
-		setCondition(ns, "b3-replan", coxv1alpha1.PlanRejectedCondition, "True",
+		setCondition(ns, "b3-replan", coxv1alpha1.PlanRejectedCondition,
 			"Rejected: the plan misses the edge case")
 		reconcileLoop(r, ns, "b3-replan")
 
@@ -432,7 +433,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		// Now reject (onReject=Fail). The gate's AwaitingApproval branch sees
 		// PlanRejected True + onReject=Fail and sets the phase to Failed.
-		setCondition(ns, "b3-fail", coxv1alpha1.PlanRejectedCondition, "True",
+		setCondition(ns, "b3-fail", coxv1alpha1.PlanRejectedCondition,
 			"Rejected: the plan is wrong")
 		reconcileLoop(r, ns, "b3-fail")
 
@@ -467,7 +468,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		loop.Status.Phase = coxv1alpha1.LoopPhaseAwaitingApproval
 		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseAwaitingApproval
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		setCondition(ns, "b3-replan-durable", coxv1alpha1.PlanRejectedCondition, "True", reason)
+		setCondition(ns, "b3-replan-durable", coxv1alpha1.PlanRejectedCondition, reason)
 
 		// The gate's applyApprovalGate sees PlanRejected True at AwaitingApproval
 		// + onReject=Replan: it sets the DURABLE status.approval.
@@ -550,7 +551,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		loop.Status.Phase = coxv1alpha1.LoopPhaseAwaitingApproval
 		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseAwaitingApproval
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		setCondition(ns, "b3-replan-clear", coxv1alpha1.PlanRejectedCondition, "True", reason)
+		setCondition(ns, "b3-replan-clear", coxv1alpha1.PlanRejectedCondition, reason)
 		reconcileLoop(r, ns, "b3-replan-clear")
 		// The durable reason is now set.
 		loop = &coxv1alpha1.Loop{}
@@ -575,7 +576,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		loop.Status.Phase = coxv1alpha1.LoopPhaseAwaitingApproval
 		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseAwaitingApproval
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		setCondition(ns, "b3-replan-clear", coxv1alpha1.PlanApprovedCondition, "True", approvedHash)
+		setCondition(ns, "b3-replan-clear", coxv1alpha1.PlanApprovedCondition, approvedHash)
 		reconcileLoop(r, ns, "b3-replan-clear")
 		// The approval is accepted: the phase advanced to Implementing AND the
 		// durable reason is CLEARED.
@@ -675,7 +676,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 
 		// The user rejects the plan (the PlanRejected condition is set).
-		setCondition(ns, "p2-reject-a", coxv1alpha1.PlanRejectedCondition, "True",
+		setCondition(ns, "p2-reject-a", coxv1alpha1.PlanRejectedCondition,
 			"Rejected: the plan is missing error handling")
 
 		// Reconcile: the gate's applyApprovalGate sees PlanRejected True at
@@ -761,7 +762,7 @@ var _ = Describe("B3 plan approval gate", func() {
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 
 		// The user rejects the plan (the PlanRejected condition is set).
-		setCondition(ns, "p2-replan-b", coxv1alpha1.PlanRejectedCondition, "True",
+		setCondition(ns, "p2-replan-b", coxv1alpha1.PlanRejectedCondition,
 			"Rejected: the plan is missing error handling")
 		reconcileLoop(r, ns, "p2-replan-b")
 

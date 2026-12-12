@@ -95,7 +95,8 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		Expect(err.Error()).To(ContainSubstring(msg))
 	}
 
-	getLoop := func(ns, name string) *coxv1alpha1.Loop {
+	getLoop := func(ns string) *coxv1alpha1.Loop {
+		const name = "l"
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, got)).To(Succeed())
 		return got
@@ -120,7 +121,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 			[]byte(`{"spec":{"agent":{"harness":null}}}`)), "harness"+removedKeyMsg)
 
 		By("the key is still present with its original value")
-		Expect(getLoop(ns, "l").Spec.Agent.Harness).To(Equal("pi"))
+		Expect(getLoop(ns).Spec.Agent.Harness).To(Equal("pi"))
 
 		By("a replace with a DIFFERENT value is still rejected by the pre-existing field rule")
 		assertInvalid(rawPatch(key, types.JSONPatchType,
@@ -129,7 +130,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		By("positive control: an unrelated field is still updatable")
 		Expect(rawPatch(key, types.MergePatchType,
 			[]byte(`{"spec":{"goal":"a revised goal"}}`))).To(Succeed())
-		Expect(getLoop(ns, "l").Spec.Agent.Harness).To(Equal("pi"))
+		Expect(getLoop(ns).Spec.Agent.Harness).To(Equal("pi"))
 	})
 
 	It("pins the designed model-endpoint boundary: a set-to-a-different-value replace and a single-half remove stay rejected; a both-halves remove is the unconfigure transition", func() {
@@ -155,7 +156,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		By("removing BOTH halves is ACCEPTED - the designed unconfigure transition (D33 R15 round 4: the proxy pod/Service is cleaned up; I42f: the model proxy KubeArmorPolicy is cleaned up)")
 		Expect(rawPatch(key, types.JSONPatchType,
 			[]byte(`[{"op":"remove","path":"/spec/agent/modelEndpoint"},{"op":"remove","path":"/spec/agent/endpointSecretRef"}]`))).To(Succeed())
-		got := getLoop(ns, "l")
+		got := getLoop(ns)
 		Expect(got.Spec.Agent.ModelEndpoint).To(BeEmpty())
 		Expect(got.Spec.Agent.EndpointSecretRef).To(BeEmpty())
 	})
@@ -184,7 +185,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		assertInvalid(err, "agent.tmpSizeLimit"+removedAgentMsg)
 
 		By("the values survive: harness and tmpSizeLimit are unchanged")
-		got := getLoop(ns, "l")
+		got := getLoop(ns)
 		Expect(got.Spec.Agent.Harness).To(Equal("pi"))
 		Expect(got.Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
 	})
@@ -207,7 +208,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 			[]byte(`{"spec":{"agent":null}}`)), "agent.tmpSizeLimit"+removedAgentMsg)
 
 		By("the key is still present with its original value")
-		Expect(getLoop(ns, "l").Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
+		Expect(getLoop(ns).Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
 	})
 
 	It("rejects a JSON-patch remove and a merge-patch null of spec.agent.tmpSizeLimit", func() {
@@ -228,7 +229,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 			[]byte(`{"spec":{"agent":{"tmpSizeLimit":null}}}`)), "tmpSizeLimit"+removedKeyMsg)
 
 		By("the key is still present with its original value")
-		Expect(getLoop(ns, "l").Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
+		Expect(getLoop(ns).Spec.Agent.TmpSizeLimit).To(Equal("2Gi"))
 	})
 
 	It("rejects a JSON-patch remove and a merge-patch null of spec.restoreFrom", func() {
@@ -249,7 +250,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 			[]byte(`{"spec":{"restoreFrom":null}}`)), "restoreFrom"+removedKeyMsg)
 
 		By("the key is still present with its original value")
-		Expect(getLoop(ns, "l").Spec.RestoreFrom).To(Equal("iter-1"))
+		Expect(getLoop(ns).Spec.RestoreFrom).To(Equal("iter-1"))
 	})
 
 	It("rejects a JSON-patch remove and a merge-patch null of spec.forkOf", func() {
@@ -270,8 +271,8 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 			[]byte(`{"spec":{"forkOf":null}}`)), "forkOf"+removedKeyMsg)
 
 		By("the key is still present with its original value")
-		Expect(getLoop(ns, "l").Spec.ForkOf).NotTo(BeNil())
-		Expect(getLoop(ns, "l").Spec.ForkOf.Loop).To(Equal("src-loop"))
+		Expect(getLoop(ns).Spec.ForkOf).NotTo(BeNil())
+		Expect(getLoop(ns).Spec.ForkOf.Loop).To(Equal("src-loop"))
 	})
 
 	It("pins the same boundary on the judge pair: a single-half remove is rejected, a both-halves remove (empty-allowing unconfigure) is accepted", func() {
@@ -290,7 +291,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		By("judge: removing both halves is ACCEPTED — both members are empty-allowing (self == oldSelf || self == ''), so removal is the same transition as the emptying the field rules allow")
 		Expect(rawPatch(keyJ, types.JSONPatchType,
 			[]byte(`[{"op":"remove","path":"/spec/verify/judge/modelEndpoint"},{"op":"remove","path":"/spec/verify/judge/endpointSecretRef"}]`))).To(Succeed())
-		gotJ := getLoop(nsJ, "l")
+		gotJ := getLoop(nsJ)
 		Expect(gotJ.Spec.Verify.Judge.ModelEndpoint).To(BeEmpty())
 		Expect(gotJ.Spec.Verify.Judge.EndpointSecretRef).To(BeEmpty())
 	})

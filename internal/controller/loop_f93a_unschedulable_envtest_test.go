@@ -91,7 +91,7 @@ var _ = Describe("F93a: the unschedulable Loop pod is bounded", func() {
 	// proxy exists: the operator-owned bare proxy pod the spec wedges), no
 	// policy refs (no tool proxies), and an in-cluster repo (no egress
 	// proxy for the workspace init clone — the shape the C2 specs use).
-	f93aModelLoop := func(name string) *coxv1alpha1.Loop {
+	f93aModelLoop := func(name string) {
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: coxv1alpha1.LoopSpec{
@@ -106,7 +106,6 @@ var _ = Describe("F93a: the unschedulable Loop pod is bounded", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		return loop
 	}
 
 	f93aGetLoop := func(name string) *coxv1alpha1.Loop {

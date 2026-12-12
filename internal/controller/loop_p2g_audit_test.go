@@ -268,7 +268,9 @@ var _ = Describe("P2g: conditions + events for every P2 transition (the auditabi
 	// + iteration i, and one reconcile. applyVerifyOutcome reads the pod (the
 	// real read path) and the stall gate fires on the Nth identical failure.
 	// It returns the post-fire phase ("" when the gate never fired).
-	runStallFailures := func(r *LoopReconciler, ns string, n int, loopName string) string {
+	runStallFailures := func(r *LoopReconciler, ns string) string {
+		const loopName = "p2g-stall"
+		const n = 3
 		var phase coxv1alpha1.LoopPhase
 		for iter := 1; iter <= n; iter++ {
 			jobName := loopName + "-verify-" + strconv.Itoa(iter)
@@ -469,7 +471,7 @@ var _ = Describe("P2g: conditions + events for every P2 transition (the auditabi
 			}
 		})
 		reconcile(r, ns, "p2g-stall") // bootstrap (creates the controller's proxy pod)
-		phase := runStallFailures(r, ns, 3, "p2g-stall")
+		phase := runStallFailures(r, ns)
 		Expect(phase).To(Equal(string(coxv1alpha1.LoopPhasePaused)), "stallAction=Pause fires at N=3: %v\n%v", phase, p2gDebug.String())
 
 		l := getLoop(ns, "p2g-stall")
@@ -576,7 +578,7 @@ var _ = Describe("P2g: conditions + events for every P2 transition (the auditabi
 		})
 		primeP2gProxy(loop)
 		reconcile(r, ns, "p2g-stall") // bootstrap (creates the controller's proxy pod)
-		phase := runStallFailures(r, ns, 3, "p2g-stall")
+		phase := runStallFailures(r, ns)
 		Expect(phase).To(Equal(string(coxv1alpha1.LoopPhaseFailed)), "stallAction=Fail fires at N=3: %v\n%v", phase, p2gDebug.String())
 
 		l := getLoop(ns, "p2g-stall")
@@ -642,7 +644,7 @@ var _ = Describe("P2g: conditions + events for every P2 transition (the auditabi
 		})
 		primeP2gProxy(loop)
 		reconcile(r, ns, "p2g-stall") // bootstrap (creates the controller's proxy pod)
-		phase := runStallFailures(r, ns, 3, "p2g-stall")
+		phase := runStallFailures(r, ns)
 		Expect(phase).ToNot(Equal(string(coxv1alpha1.LoopPhaseFailed)), "stallAction=Continue keeps the loop (no phase change): %v\n%v", phase, p2gDebug.String())
 		Expect(phase).ToNot(Equal(string(coxv1alpha1.LoopPhasePaused)))
 		l := getLoop(ns, "p2g-stall")
@@ -784,7 +786,7 @@ var _ = Describe("P2g: conditions + events for every P2 transition (the auditabi
 			})
 			primeP2gProxy(getLoop(ns, "p2g-stall"))
 			reconcile(r, ns, "p2g-stall")
-			runStallFailures(r, ns, 3, "p2g-stall")
+			runStallFailures(r, ns)
 		}
 
 		driveBudgetFire := func(action coxv1alpha1.BudgetExceededAction, ns string, r *LoopReconciler, _ *record.FakeRecorder) {

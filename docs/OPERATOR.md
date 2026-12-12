@@ -683,6 +683,14 @@ are not affected. A value above
 limit fires first — and the Loop is held by `VerifyScratchValid=False`
 (the conditions table above).
 
+The other scratch bounds are sized the same way: the agent's `/tmp` by
+`spec.agent.tmpSizeLimit`, and the workspace PVC (`/workspace`: the clone,
+the working tree and the phase artifacts) by `spec.workspace.sizeLimit`
+(default 1Gi). A full workspace shows as a commit failing with `Out of
+diskspace`. Compiling a Go controller wants about 2-4Gi. Once set,
+`spec.workspace.sizeLimit` cannot be changed or removed; recreate the Loop
+with a larger value. Adding it to an existing Loop does not resize its PVC.
+
 ### 3. Read the agent log
 
 The agent (runner) log shows what the agent is doing (planning,

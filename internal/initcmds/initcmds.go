@@ -82,7 +82,7 @@ func ApplyPhaseInit(v PhaseInitValues) error {
 	co := coxswainDir(v.Dest)
 	// F13: the Go build temp dir on the workspace PVC (the agent sets
 	// GOTMPDIR there; Go's MkdirTemp requires the parent to exist). The
-	// workspace PVC is a FIXED 1Gi, so leftover go-build* dirs from a killed
+	// workspace PVC is bounded (1Gi by default), so leftover go-build* dirs from a killed
 	// / timed-out / `go test -work` run would eventually fill the PVC and
 	// ENOSPC the agent in the repo itself. Go's temp dirs from an earlier
 	// phase are always garbage, so empty the dir at every phase start (remove

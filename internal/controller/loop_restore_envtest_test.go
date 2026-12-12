@@ -873,6 +873,105 @@ var _ = Describe("B2 workspace restore, rollback and fork (envtest)", func() {
 		Expect(err.Error()).To(ContainSubstring("restoreFrom is immutable"))
 	})
 
+	// T-68: the workspace PVC size is a Loop field (spec.workspace.sizeLimit),
+	// immutable like the tmpSizeLimit fields (T-20/T-26): the operator never
+	// rewrites an existing PVC's spec, so the value applies to the next Loop
+	// (recreate, or a fork) at the earliest. No min/max bounds (PO ruling
+	// 2026-12-12); the pattern is the tmpSizeLimit one.
+	It("T-68: spec.workspace.sizeLimit is immutable — a changed value and a removed key are rejected at admission; a later addition is accepted (as for tmpSizeLimit)", func() {
+		ns := "t68-ws-immut-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+		// A malformed value is rejected by the pattern (the tmpSizeLimit one).
+		spec := b2LoopSpec()
+		spec.Workspace.SizeLimit = "1G"
+		err := k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: "wsbad", Namespace: ns}, Spec: spec})
+		Expect(err).To(HaveOccurred(), "sizeLimit '1G' must fail the pattern ^[0-9]+(Mi|Gi|T)?$")
+		Expect(err.Error()).To(ContainSubstring("sizeLimit"))
+
+		spec.Workspace.SizeLimit = "4Gi"
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: "wsimm", Namespace: ns}, Spec: spec})).To(Succeed())
+		// Changing the value is rejected (the field-level rule).
+		l := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "wsimm", Namespace: ns}, l)).To(Succeed())
+		l.Spec.Workspace.SizeLimit = "5Gi"
+		err = k8sClient.Update(ctx, l)
+		Expect(err).To(HaveOccurred(), "changing sizeLimit must be rejected")
+		Expect(err.Error()).To(ContainSubstring("sizeLimit is immutable"))
+		// Removing the key is rejected (the LoopSpec-level guard: a
+		// field-level rule is skipped while the key is absent in the new
+		// object, same mechanism as restoreFrom/forkOf).
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "wsimm", Namespace: ns}, l)).To(Succeed())
+		l.Spec.Workspace.SizeLimit = ""
+		err = k8sClient.Update(ctx, l)
+		Expect(err).To(HaveOccurred(), "removing sizeLimit must be rejected")
+		Expect(err.Error()).To(ContainSubstring("sizeLimit is immutable"))
+
+		// Adding the value to a Loop created WITHOUT it is ACCEPTED, as for
+		// the tmpSizeLimit fields: a transition rule is not evaluated while the
+		// old object lacks the key. The live PVC keeps its size
+		// (ensureWorkspacePVC never rewrites it); pinned so a change in this
+		// behaviour is a deliberate one.
+		spec2 := b2LoopSpec()
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: "wsadd", Namespace: ns}, Spec: spec2})).To(Succeed())
+		l2 := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "wsadd", Namespace: ns}, l2)).To(Succeed())
+		l2.Spec.Workspace.SizeLimit = "2Gi"
+		Expect(k8sClient.Update(ctx, l2)).To(Succeed())
+	})
+
+	It("T-68: a LOST workspace PVC is restored at the Loop's declared size (spec.workspace.sizeLimit keeps through the restore — the restore reuses workspacePVCSpec)", func() {
+		ns := "t68-ws-restore-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+
+		name := "wsrest"
+		spec := b2LoopSpec()
+		spec.Workspace.SizeLimit = "4Gi"
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       spec,
+		})).To(Succeed())
+
+		r, _ := b2NewReconcilerWithRecorder()
+		b2EnsureSandbox(ns, name)
+		// Drive to a successful verify (the B1 idiom): the operator records a
+		// checkpoint for iteration 0 and its VolumeSnapshot.
+		b1DriveToSucceeded(ctx, r, ns, name)
+		snapName := checkpointName(&coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, 0)
+		b2MakeSnapshotReady(ctx, ns, snapName)
+
+		// The bootstrap-created PVC carries the declared size (workspacePVCSpec
+		// with the override, not the 1Gi default).
+		pvc, err := b2GetPVC(ctx, ns, name)
+		Expect(err).NotTo(HaveOccurred(), "the workspace PVC must exist after the bootstrap")
+		bootQ := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+		Expect(bootQ.String()).To(Equal("4Gi"), "the bootstrap PVC must request the Loop's declared size")
+
+		// LOSE the PVC (the lost-PVC reactive-restore case; the finalizer is
+		// stripped like the RESTORE (reactive) spec — envtest has no controller
+		// to remove it).
+		pvc.Finalizers = []string{}
+		Expect(k8sClient.Update(ctx, pvc)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, pvc)).To(Succeed())
+
+		b2Reconcile(r, ns, name)
+
+		By("recreating the restored PVC at the Loop's declared size")
+		restored, err := b2GetPVC(ctx, ns, name)
+		Expect(err).NotTo(HaveOccurred(), "the restore must recreate the PVC")
+		Expect(restored.Spec.DataSource).NotTo(BeNil(), "the restored PVC is created from the checkpoint's VolumeSnapshot")
+		restQ := restored.Spec.Resources.Requests[corev1.ResourceStorage]
+		Expect(restQ.String()).To(Equal("4Gi"), "the restored PVC must keep the Loop's declared size (the restore reuses workspacePVCSpec)")
+	})
+
 	It("ROLLBACK (absent): an ABSENT checkpoint (the VolumeSnapshot is missing) is rejected VISIBLY (the Restore condition is False reason RestoreSourceMissing; a WorkspaceRestoreUnavailable Event; no PVC is deleted — the target is gone, terminal)", func() {
 		ns := "b2-rollback-absent-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())

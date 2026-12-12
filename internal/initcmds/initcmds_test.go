@@ -75,7 +75,7 @@ func TestApplyPhaseInitEmptyPhaseWritesNoPhaseFiles(t *testing.T) {
 
 func TestApplyPhaseInitEmptiesGOTMPDir(t *testing.T) {
 	// F13: a leftover go-build* dir (a killed / timed-out / `go test -work`
-	// run) must be REMOVED at every phase start — the fixed 1Gi workspace PVC
+	// run) must be REMOVED at every phase start — the bounded workspace PVC
 	// would otherwise grow to ENOSPC the agent in the repo itself.
 	for _, phase := range []string{"", "Implementing"} {
 		t.Run(phase, func(t *testing.T) {

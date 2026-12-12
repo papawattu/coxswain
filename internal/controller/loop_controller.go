@@ -2508,7 +2508,7 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	}
 	agentEnv := make([]corev1.EnvVar, 0, len(loop.Spec.Agent.Env)+3)
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: "HOME", Value: "/scratch"})
-	// F13: point Go's build temp dir at the workspace PVC (a FIXED 1Gi —
+	// F13: point Go's build temp dir at the workspace PVC (bounded —
 	// workspacePVCSpec) rather than the /tmp emptyDir (1Gi default,
 	// evicted when full: "Usage of EmptyDir volume 'tmp' exceeds the
 	// limit '1Gi'" — dogfood6-p5e, 2026-10-19). GOTMPDIR defaults to /tmp,
@@ -2519,7 +2519,7 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// so commitWorkspace's :exclude pathspec keeps a leftover go-build* work
 	// dir OUT of the verified commit: Go removes them only on a clean exit,
 	// so a killed / timed-out / `go test -work` agent leaves them behind.
-	// Because the PVC is fixed 1Gi, the phase-init empties .coxswain/gotmp at
+	// Because the PVC is bounded, the phase-init empties .coxswain/gotmp at
 	// every phase start (rm then mkdir) so a run of leftovers cannot grow to
 	// ENOSPC the agent in the repo itself (the /tmp eviction this replaces).
 	// (The original F13 location /workspace/.gotmp was NOT inside .coxswain
@@ -3487,12 +3487,17 @@ func workspacePVCName(loopName string) string {
 }
 
 // workspacePVCSpec returns the Loop's workspace PVC: RWO (one sandbox at a
-// time per Loop), 1Gi (the workspace clone + phase artifacts; bounded),
+// time per Loop), sized by spec.workspace.sizeLimit (1Gi when unset, T-68),
 // default StorageClass (nil = the cluster default; in kind the local-path
 // provisioner, WaitForFirstConsumer). The operator creates it idempotently
-// before the sandbox is built.
+// before the sandbox is built; the checkpoint restore path reuses it, so a
+// restored PVC keeps the Loop's size.
 func workspacePVCSpec(loop *coxv1alpha1.Loop) *corev1.PersistentVolumeClaim {
-	oneGi := resource.MustParse("1Gi")
+	size := resource.MustParse("1Gi")
+	if v := loop.Spec.Workspace.SizeLimit; v != "" {
+		// The CRD pattern admits only parseable quantities.
+		size = resource.MustParse(v)
+	}
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      workspacePVCName(loop.Name),
@@ -3502,7 +3507,7 @@ func workspacePVCSpec(loop *coxv1alpha1.Loop) *corev1.PersistentVolumeClaim {
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: oneGi,
+					corev1.ResourceStorage: size,
 				},
 			},
 		},

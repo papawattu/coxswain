@@ -365,7 +365,7 @@ func (r *LoopReconciler) noteUsageReadOK(loop *coxv1alpha1.Loop, now metav1.Time
 	// status on every pass, and the Loop watch re-enqueues each write (a ~3s
 	// self-trigger loop). The first stamp, and any change in the reading
 	// (applyUsageReading), still persist.
-	if !(isTerminalPhase(loop.Status.Phase) && b.LastUsageReadAt != nil) {
+	if !isTerminalPhase(loop.Status.Phase) || b.LastUsageReadAt == nil {
 		b.LastUsageReadAt = &now
 	}
 	b.ConsecutiveReadFailures = 0

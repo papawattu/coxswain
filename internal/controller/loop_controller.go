@@ -985,6 +985,24 @@ func deliverySettledForPinnedCommit(loop *coxv1alpha1.Loop) bool {
 	return false
 }
 
+// terminalHoldResult is the result of a validateStep hold (T-71). A hold
+// returns before applyBudgetStep, so a finished Loop whose policy, model
+// config, harness or Secrets no longer validate would keep its proxy pods and
+// be requeued on the hold's timer forever (seen on kind after the first T-71
+// rollout). For a quiescent terminal Loop the hold tears the pods down and
+// drops the timer; a failed delete is retried on the work timer. Any other
+// Loop gets the hold's own result.
+func (r *LoopReconciler) terminalHoldResult(ctx context.Context, loop *coxv1alpha1.Loop, res ctrl.Result) ctrl.Result {
+	if !terminalQuiescent(loop) {
+		return res
+	}
+	if err := r.teardownTerminalPods(ctx, loop); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not delete the finished Loop's proxy pods; retrying", "loop", loop.Name)
+		return ctrl.Result{RequeueAfter: workRequeue}
+	}
+	return ctrl.Result{}
+}
+
 // teardownTerminalPods deletes the model proxy, egress proxy, DNS forwarder
 // and tool proxy PODS of a terminal (Succeeded/Failed) Loop (T-71). A finished
 // Loop has no running sandbox, so nothing needs them; leaving them Running
@@ -1232,7 +1250,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
 	if res, done := r.validateStep(ctx, &loop); done {
-		return res, nil
+		return r.terminalHoldResult(ctx, &loop, res), nil
 	}
 
 	kaptCRDMissing, err := r.applyEffectivePolicyAndConditions(ctx, &loop)

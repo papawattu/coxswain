@@ -204,3 +204,68 @@ var _ = Describe("T-71: noteUsageReadOK on a terminal Loop", func() {
 		Expect(l.Status.Budget.LastUsageReadAt.Time).To(Equal(t1.Time))
 	})
 })
+
+// Seen on kind-coxswain after the first T-71 rollout: two finished Loops kept
+// their pods because a validateStep hold (an AgentPolicy that no longer
+// validates; a Loop with no model endpoint) returns before the budget step that
+// tears them down, and the hold requeued them every 10s.
+var _ = Describe("T-71: a terminal Loop held by a validation gate is still torn down and goes quiet", func() {
+	ctx := context.Background()
+
+	DescribeTable("the hold neither keeps the pods nor requeues on a timer",
+		func(mutate func(r *LoopReconciler, l *coxv1alpha1.Loop)) {
+			ns := "t71h-" + nowSuffix()
+			name := "t71held"
+			r := &LoopReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient,
+				AllowUnenforced: true, Recorder: record.NewFakeRecorder(64), CNIProber: cni.NewFakeProber()}
+			r.CNIProber.(*cni.FakeProber).SetResult(cni.CNIProbeResult{Reason: cni.ReasonCNIEnforced})
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+			})
+			loop := &coxv1alpha1.Loop{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+				Spec: coxv1alpha1.LoopSpec{
+					Goal:      "T-71 held terminal teardown",
+					Workspace: testWorkspace(),
+					Agent: coxv1alpha1.AgentConfig{
+						Image:             runnerImage,
+						Model:             testModel,
+						EndpointSecretRef: f84ModelSecret,
+						ModelEndpoint:     "model.example.com:443",
+					},
+				},
+			}
+			mutate(r, loop)
+			Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+
+			By("the finished Loop still owns its proxy, egress-proxy and DNS pods")
+			for _, pn := range []string{proxyPodName(name), egressProxyPodName(name), dnsForwarderPodName(name)} {
+				p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: pn},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "x"}}}}
+				Expect(controllerutil.SetControllerReference(loop, p, k8sClient.Scheme())).To(Succeed())
+				Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			}
+			loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
+			loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseFailed
+			setCondition(loop, memoryWriterConditionType, metav1.ConditionTrue, memoryWriteSkippedReason, "x")
+			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(BeZero(), "a held, quiescent terminal Loop gets no timer requeue")
+			for _, pn := range []string{proxyPodName(name), egressProxyPodName(name), dnsForwarderPodName(name)} {
+				err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: pn}, &corev1.Pod{})
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "pod %s must be deleted, got err=%v", pn, err)
+			}
+		},
+		Entry("an AgentPolicy that does not validate (PolicyValid=False)", func(_ *LoopReconciler, l *coxv1alpha1.Loop) {
+			l.Spec.PolicyRefs = []string{"t71-missing-policy"}
+		}),
+		Entry("no model endpoint (ModelConfigValid=False)", func(r *LoopReconciler, l *coxv1alpha1.Loop) {
+			r.RunnerImage = runnerImage
+			l.Spec.Agent.EndpointSecretRef = ""
+			l.Spec.Agent.ModelEndpoint = ""
+		}),
+	)
+})

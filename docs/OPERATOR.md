@@ -522,10 +522,20 @@ ADR-0005): every acceptance criterion of the task is either asserted by a
 declared check or explicitly declared out of verify in the task body. The
 deliver PR body is the operator's fixed template — its `Last verify` line
 states the declared-check count and the fact ("the N declared checks
-passed") and never maps checks to ACs. Evidence for a criterion belongs in
-the handoff/worktree (e.g. `handoff/<x>.txt`), asserted by a declared check
-(`test -f handoff/<x>.txt`, plus a grep with a positive control); never
-plan on arbitrary PR-body content.
+passed") and never maps checks to ACs. Evidence a PR reader should see is
+what a declared check prints (below; a grep with a positive control, not
+`grep -q`); never plan on agent-written PR-body content.
+
+**Verify output.** When verify passes, the operator records what each check
+printed (stdout and stderr) in `status.verify.checkOutputs`, and the PR body
+shows it in a `Verify output` section, one block per check with its command,
+for the pinned commit only. The text comes from code in the branch, so treat
+it as untrusted. It is read from the check containers' termination messages,
+never a pod log. Kubernetes keeps at most 12 KiB of those per pod, split
+between all its containers, so each check keeps about 1 KiB (less with more
+checks, about 450 bytes with 16). A longer output keeps its end, after a
+`# TRUNCATED:<n>` line; the failure summary and stall detection read the same
+bytes. A check that printed nothing shows `(no output)`.
 
 ### Key conditions to watch
 

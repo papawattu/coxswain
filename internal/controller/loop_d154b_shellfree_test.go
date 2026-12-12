@@ -194,13 +194,13 @@ var _ = Describe("D154 (b): a harness attested shell-free is exempted from D46's
 			return obj
 		}
 
-		// Step 1: the operator has not yet declared shell=none — this
-		// reconciler carries the harness without the attestation. The
-		// shell-less exec list is rejected and no agent KubeArmorPolicy
-		// exists.
-		noAttest := *r
-		noAttest.AgentHarnessShellFree = nil
-		reconcileWith(&noAttest)
+		// Step 1: the operator has not yet declared shell=none — simulate
+		// the restart by clearing the attestation map (a flag change, not a
+		// Loop change; restored at the Step 1->2 boundary). The shell-less
+		// exec list is rejected and no agent KubeArmorPolicy exists.
+		savedShellFree := r.AgentHarnessShellFree
+		r.AgentHarnessShellFree = nil
+		reconcileWith(r)
 		pv := d154bCondition(ctx, ns, name)
 		Expect(pv).ToNot(BeNil())
 		Expect(pv.Status).To(Equal(metav1.ConditionFalse))
@@ -213,6 +213,7 @@ var _ = Describe("D154 (b): a harness attested shell-free is exempted from D46's
 		// Step 2: the operator restarts with shell=none — the attestation
 		// changes; re-reconcile the SAME Loop. The shell-less list is now
 		// valid and the agent KubeArmorPolicy is created with it (no /bin/sh).
+		r.AgentHarnessShellFree = savedShellFree
 		reconcileWith(r)
 		pv = d154bCondition(ctx, ns, name)
 		Expect(pv).ToNot(BeNil())

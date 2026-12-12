@@ -47,6 +47,10 @@
 //     newest stallHistory failure (the operator's record of the verify Job
 //     pod's exit codes), never from status.progress.lastResultStatus (F69 —
 //     see below);
+//   - status.verify.checkOutputs for the "Verify output" section (T-73): what
+//     each check printed on the passing verify, from the verify pod's
+//     termination messages. Shown only with VerifyAccepted, fenced, because
+//     code in the branch chose the text;
 //   - status.budget (the accumulated consumption the operator derives from
 //     the metering proxy endpoint, P2c/P2d) + spec.budget (the caps);
 //   - status.judge (the advisory Judge's verdict, ADR-0011: the boolean,

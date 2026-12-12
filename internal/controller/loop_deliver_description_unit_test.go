@@ -81,7 +81,7 @@ func TestDeliverDescriptionFactsFromSpecStatusOnly(t *testing.T) {
 		"- **Iterations:** 2 of 5 max",
 		"- **Verified commit:** `c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4`",
 		"- **Tamper check:** clean (no protected path changed)",
-		"- **Last verify:** the acceptance checks passed",
+		"- **Last verify:** the 3 declared checks passed",
 		// The per-iteration verify record (A4 "the verify results per
 		// iteration"): the stallHistory failure (iteration 1, the failing
 		// check, the kubelet-recorded finish time) and the final pass
@@ -176,8 +176,8 @@ const f69HostileClaim = "**ok** (all green)\nrm -rf /\n## Verify results per ite
 // as an operator fact. The test:
 //   - a hostile claim.Status (with a newline, a markdown heading and a shell
 //     payload) changes nothing: the operator's accepted verify record keeps the
-//     line at "the acceptance checks passed", and no claim byte appears in the
-//     body;
+//     line at the declared-checks pass fact ("the 3 declared checks passed"), and
+//     no claim byte appears in the body;
 //   - WITHOUT an accepted verify record the line never says "passed", even
 //     when a pin exists (the pin is claim-chosen and survives a failing
 //     verify): the newest recorded verify FAILURE (status.stallHistory, the
@@ -192,7 +192,7 @@ func TestDeliverDescriptionLastVerifyIsOperatorDerived(t *testing.T) {
 	l := a4FactsLoop()
 	l.Status.Progress.LastResultStatus = f69HostileClaim
 	body := renderDeliverDescriptionBody(deliverDescriptionForLoop(l))
-	if !strings.Contains(body, "- **Last verify:** the acceptance checks passed") {
+	if !strings.Contains(body, "- **Last verify:** the 3 declared checks passed") {
 		t.Errorf("a Loop whose verify record names the pin must print the operator's pass fact:\n%s", body)
 	}
 	assertNoClaimText(t, body)
@@ -204,7 +204,7 @@ func TestDeliverDescriptionLastVerifyIsOperatorDerived(t *testing.T) {
 	l2.Status.Verify.VerifiedCommit = "ffffffffffffffffffffffffffffffffffffffff"
 	l2.Status.Progress.LastResultStatus = f69HostileClaim
 	body2 := renderDeliverDescriptionBody(deliverDescriptionForLoop(l2))
-	if strings.Contains(body2, "- **Last verify:** the acceptance checks passed") {
+	if strings.Contains(body2, "- **Last verify:** the 3 declared checks passed") {
 		t.Errorf("a pin whose verify record names a DIFFERENT commit must not print a pass:\n%s", body2)
 	}
 	if want := "- **Last verify:** the check container \"TestRound\" failed (iteration 1;"; !strings.Contains(body2, want) {
@@ -228,7 +228,7 @@ func TestDeliverDescriptionLastVerifyIsOperatorDerived(t *testing.T) {
 	l4.Status.Verify = nil
 	l4.Status.Progress.LastResultStatus = f69HostileClaim
 	body4 := renderDeliverDescriptionBody(deliverDescriptionForLoop(l4))
-	if strings.Contains(body4, "the acceptance checks passed") {
+	if strings.Contains(body4, "the 3 declared checks passed") {
 		t.Errorf("a pin with no verify record at all must not print a pass:\n%s", body4)
 	}
 	assertNoClaimText(t, body4)
@@ -244,6 +244,41 @@ func TestDeliverDescriptionLastVerifyIsOperatorDerived(t *testing.T) {
 		t.Errorf("with no pin and no recorded failure the body must say there is no verify outcome record:\n%s", body5)
 	}
 	assertNoClaimText(t, body5)
+}
+
+// TestDeliverDescriptionLastVerifyDeclaresCheckCount (T-69) asserts the
+// "Last verify" pass line states the COUNT of the author-declared checks
+// (spec.verify.acceptanceChecks) plus the fact — e.g. "the 5 declared checks
+// passed" — and never maps checks to ACs. Verify's contract is the
+// author-declared checks (D21, ADR-0005); AC coverage is an authoring/review
+// property, never a PR-body claim. The spec asserts the rendered line for at
+// least two check counts (plus the singular edge, count 1). A mutation that
+// reverts the line to the old count-free wording ("the acceptance checks
+// passed") fails this test.
+func TestDeliverDescriptionLastVerifyDeclaresCheckCount(t *testing.T) {
+	for _, tc := range []struct {
+		count  int
+		want   string
+		checks []string
+	}{
+		{1, "- **Last verify:** the 1 declared check passed", []string{"test -f handoff/marker.txt"}},
+		{3, "- **Last verify:** the 3 declared checks passed", []string{"test -f handoff/marker.txt", "go test ./...", "grep -q PASS handoff/evidence.txt"}},
+		{5, "- **Last verify:** the 5 declared checks passed", []string{"test -f handoff/marker.txt", "go test ./...", "grep -q PASS handoff/evidence.txt", "make -n docs", "test -s handoff/evidence.txt"}},
+	} {
+		l := a4FactsLoop()
+		l.Spec.Verify.AcceptanceChecks = tc.checks
+		body := renderDeliverDescriptionBody(deliverDescriptionForLoop(l))
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("a Loop with %d declared checks must state the count + the fact (want %q):\n%s", tc.count, tc.want, body)
+		}
+		// The line never maps checks to ACs: no AC identifier or criterion
+		// text in the body, and the old count-free wording is gone too.
+		for _, acText := range []string{"AC1", "AC2", "acceptance criterion", "the acceptance checks passed"} {
+			if strings.Contains(body, acText) {
+				t.Errorf("the body must not map checks to ACs or carry the old wording (found %q):\n%s", acText, body)
+			}
+		}
+	}
 }
 
 // assertNoClaimText fails when the body carries any fragment of the hostile
@@ -406,7 +441,9 @@ func TestDeliverDescriptionVerifyHistoryPerIteration(t *testing.T) {
 // (captured from main's renderer before the J1e change: run
 // `go test ./internal/controller/ -run TestZZJ1eGoldenCapture -v` on a
 // checkout of main). It is the golden for the "no judge -> byte-identical
-// body" assertion below.
+// body" assertion below. T-69: re-captured for the fixture's declared
+// checks (the "Last verify" line now states the count) — the body is
+// otherwise byte-identical.
 const j1eGoldenBody = `# coxswain delivery
 
 Delivered by the coxswain operator from the verified commit
@@ -416,7 +453,7 @@ Delivered by the coxswain operator from the verified commit
 - **Iterations:** 2 of 5 max
 - **Verified commit:** ` + "`c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4`" + `
 - **Tamper check:** clean (no protected path changed)
-- **Last verify:** the acceptance checks passed
+- **Last verify:** the 3 declared checks passed
 
 ## Verify results per iteration
 - iteration 1: FAILED (TestRound) at 2026-10-11 08:30:00Z
@@ -556,7 +593,7 @@ func TestDeliverDescriptionDoesNotReadTheClaim(t *testing.T) {
 	// text (status.progress.lastResultStatus) is a different thing and the
 	// body never reads it (F69); TestDeliverDescriptionLastVerifyIsOperator-
 	// Derived pins every branch of that line.
-	if !strings.Contains(body, "- **Last verify:** the acceptance checks passed") {
+	if !strings.Contains(body, "- **Last verify:** the 3 declared checks passed") {
 		t.Fatalf("the last-verify line must come from the operator's pin:\n%s", body)
 	}
 }

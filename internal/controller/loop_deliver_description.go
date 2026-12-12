@@ -167,8 +167,17 @@ type deliverDescription struct {
 	// (status.verify.verifiedCommit == the pin, and the pin is non-empty). The
 	// operator writes that record when it applies the verify outcome (F83c), so
 	// a match is the operator's statement that THIS pin was verified — the only
-	// evidence the body has for the "the acceptance checks passed" line (F69).
+	// evidence the body has for the "the N declared checks passed" line (F69;
+	// T-69: the count is the author-declared check count, len(spec.verify.acceptanceChecks)).
 	VerifyAccepted bool
+
+	// DeclaredCheckCount is the number of author-declared acceptance checks
+	// (len(spec.verify.acceptanceChecks)) the verify Job runs. The "Last
+	// verify" pass line states this count plus the fact (e.g. "the 5 declared
+	// checks passed") — it never maps checks to ACs: Verify's contract is the
+	// author-declared checks (D21, ADR-0005), and AC coverage is an
+	// authoring/review property, never a PR-body claim (T-69).
+	DeclaredCheckCount int
 	// TamperClean reports the last tamper-check outcome: 0 = clean
 	// (status.verify.tamperExitCode 0), -1 = no evidence
 	// (status.verify.tamperExitCode nil — fail-closed reading, printed as
@@ -365,17 +374,18 @@ func deliverDescriptionForLoop(loop *coxv1alpha1.Loop) deliverDescription {
 		})
 	}
 	return deliverDescription{
-		Namespace:      loop.Namespace,
-		Name:           loop.Name,
-		Goal:           loop.Spec.Goal,
-		Iteration:      loop.Status.Iteration,
-		MaxIterations:  loop.Spec.Loop.MaxIterations,
-		VerifiedCommit: pin,
-		VerifyAccepted: verifyAccepted,
-		TamperClean:    tamper,
-		VerifyHistory:  verifyHistory,
-		Budget:         budget,
-		Judge:          judgeFactsFromLoop(loop),
+		Namespace:          loop.Namespace,
+		Name:               loop.Name,
+		Goal:               loop.Spec.Goal,
+		Iteration:          loop.Status.Iteration,
+		MaxIterations:      loop.Spec.Loop.MaxIterations,
+		VerifiedCommit:     pin,
+		VerifyAccepted:     verifyAccepted,
+		DeclaredCheckCount: len(loop.Spec.Verify.AcceptanceChecks),
+		TamperClean:        tamper,
+		VerifyHistory:      verifyHistory,
+		Budget:             budget,
+		Judge:              judgeFactsFromLoop(loop),
 	}
 }
 
@@ -489,7 +499,14 @@ func renderDeliverDescriptionBody(d deliverDescription) string {
 	// callers' gate.
 	switch {
 	case d.VerifyAccepted:
-		b.WriteString("- **Last verify:** the acceptance checks passed\n")
+		// T-69: the pass line states the COUNT of the author-declared checks
+		// (spec.verify.acceptanceChecks) plus the fact — never maps checks to
+		// ACs (Verify's contract is the declared checks, D21, ADR-0005).
+		s := "s"
+		if d.DeclaredCheckCount == 1 {
+			s = ""
+		}
+		fmt.Fprintf(&b, "- **Last verify:** the %d declared check%s passed\n", d.DeclaredCheckCount, s)
 	default:
 		if e, ok := lastFailedVerify(d.VerifyHistory); ok {
 			// The ring's Check is the verify Job's check CONTAINER name

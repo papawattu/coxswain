@@ -516,6 +516,17 @@ Settling the hold does not delete the `Verifying` condition: it becomes
 `DeliveryFailed`), so `kubectl cox describe` still shows that verify passed
 and why the hold ended.
 
+**Writing the acceptance checks (AC coverage).** The declared checks
+(`spec.verify.acceptanceChecks`) are the whole of verify's contract (D21,
+ADR-0005): every acceptance criterion of the task is either asserted by a
+declared check or explicitly declared out of verify in the task body. The
+deliver PR body is the operator's fixed template — its `Last verify` line
+states the declared-check count and the fact ("the N declared checks
+passed") and never maps checks to ACs. Evidence for a criterion belongs in
+the handoff/worktree (e.g. `handoff/<x>.txt`), asserted by a declared check
+(`test -f handoff/<x>.txt`, plus a grep with a positive control); never
+plan on arbitrary PR-body content.
+
 ### Key conditions to watch
 
 | Condition | What it means |

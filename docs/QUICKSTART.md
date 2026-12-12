@@ -337,6 +337,18 @@ What you will see, in order:
    stops with the iteration history in `status` (read it back with
    `kubectl cox history <loop>`).
 
+**Writing the acceptance checks (and AC coverage).** The declared checks
+(`spec.verify.acceptanceChecks`) are the whole of verify's contract (D21,
+ADR-0005): every acceptance criterion of the task is either asserted by a
+declared check or explicitly declared out of verify in the task body. The PR
+body the deliver Job writes is the operator's fixed template — its `Last
+verify` line states the declared-check count and the fact ("the N declared
+checks passed") and never maps checks to ACs. So if a criterion needs
+evidence, have the agent write the evidence to the handoff/worktree (e.g.
+`handoff/<x>.txt`) and have a declared check assert it (`test -f
+handoff/<x>.txt`, plus a grep with a positive control). Never plan on
+arbitrary PR-body content.
+
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job
 asks the model whether the change meets the goal without gaming the

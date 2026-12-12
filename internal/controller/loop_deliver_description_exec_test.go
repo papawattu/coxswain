@@ -255,6 +255,16 @@ func a4FactsLoop() *coxv1alpha1.Loop {
 			Budget:    &coxv1alpha1.BudgetConfig{MaxTokens: &maxTokens},
 			Workspace: coxv1alpha1.Workspace{Repo: "http://gitea.example:3000/samples/gocli.git"},
 			Delivery:  &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModePullRequest},
+			// T-69: the Loop declares its acceptance checks (Verify's
+			// contract, D21/ADR-0005); the "Last verify" pass line states
+			// this count.
+			Verify: coxv1alpha1.VerifyConfig{
+				AcceptanceChecks: []string{
+					"test -f handoff/marker.txt",
+					"go test ./...",
+					"grep -q PASS handoff/evidence.txt",
+				},
+			},
 		},
 		Status: coxv1alpha1.LoopStatus{
 			Iteration: 2,

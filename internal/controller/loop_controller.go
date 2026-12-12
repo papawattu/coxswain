@@ -858,8 +858,10 @@ func (r *LoopReconciler) phaseBootstrap(ctx context.Context, loop *coxv1alpha1.L
 	// calling it here (before ensureSandbox) ensures the Service exists on
 	// the first reconcile, so the sandbox is created on the first reconcile
 	// (not held for an extra reconcile).
-	if err := r.ensureDNSForwarder(ctx, loop); err != nil {
-		return false, false, 0, err
+	if !terminalQuiescent(loop) { // T-71: a finished Loop's forwarder is torn down
+		if err := r.ensureDNSForwarder(ctx, loop); err != nil {
+			return false, false, 0, err
+		}
 	}
 
 	memoryRequeue, err := r.ensureSandbox(ctx, loop, pauseBlocked)
@@ -925,7 +927,108 @@ func (r *LoopReconciler) applyBudgetStep(ctx context.Context, loop *coxv1alpha1.
 	}
 	budgetRequeue := r.applyBudget(ctx, loop)
 	budgetChanged := !equality.Semantic.DeepEqual(budgetBefore, loop.Status.Budget)
+	// T-71: a terminal Loop's proxy pods are torn down AFTER the usage read
+	// above (the last reading is folded into status.budget first). A failed
+	// delete is retried on the work timer; nothing else requeues a terminal
+	// Loop.
+	if terminalQuiescent(loop) {
+		budgetRequeue = 0 // a finished Loop's wall clock no longer runs
+		if err := r.teardownTerminalPods(ctx, loop); err != nil {
+			logf.FromContext(ctx).Error(err, "Could not delete the finished Loop's proxy pods; retrying", "loop", loop.Name)
+			budgetRequeue = workRequeue
+		}
+	}
 	return budgetRequeue, budgetChanged
+}
+
+// terminalQuiescent reports whether a terminal (Succeeded/Failed) Loop has
+// finished ALL its post-terminal work (T-71): the delivery (the deliver Job runs
+// at Succeeded and needs the egress proxy) is terminal or not expected, no
+// redeliver is requested, and the memory-writer outcome is recorded
+// (MemoryWriteDone, any reason). Only then are its proxy pods torn down, its
+// ensure steps skipped and its timers dropped; until then a terminal Loop
+// behaves as before.
+func terminalQuiescent(loop *coxv1alpha1.Loop) bool {
+	if !isTerminalPhase(loop.Status.Phase) {
+		return false
+	}
+	if _, ok := loop.Annotations[redeliverAnnotation]; ok {
+		return false
+	}
+	if deliveryExpected(loop) && !deliverySettledForPinnedCommit(loop) {
+		return false
+	}
+	for i := range loop.Status.Conditions {
+		if loop.Status.Conditions[i].Type == memoryWriterConditionType {
+			return true
+		}
+	}
+	return false
+}
+
+// deliverySettledForPinnedCommit reports whether delivery is finished for the
+// CURRENT verifiedCommit: a delivery recorded for it, or a DeliveryFailed
+// outcome (one Job per commit; redeliver is an annotation). A Delivered=True
+// condition for an OLDER commit does not count (a new verifiedCommit
+// re-delivers — S6 D27), unlike deliveryTerminal, which reads the condition alone.
+func deliverySettledForPinnedCommit(loop *coxv1alpha1.Loop) bool {
+	if loop.Status.Delivery != nil && loop.Status.CurrentVerify != nil &&
+		loop.Status.Delivery.Commit == loop.Status.CurrentVerify.VerifiedCommit {
+		return true
+	}
+	for i := range loop.Status.Conditions {
+		c := &loop.Status.Conditions[i]
+		if c.Type == coxv1alpha1.DeliveredCondition {
+			return c.Status == metav1.ConditionFalse && c.Reason == coxv1alpha1.ReasonDeliveryFailed
+		}
+	}
+	return false
+}
+
+// teardownTerminalPods deletes the model proxy, egress proxy, DNS forwarder
+// and tool proxy PODS of a terminal (Succeeded/Failed) Loop (T-71). A finished
+// Loop has no running sandbox, so nothing needs them; leaving them Running
+// held ~3 pods per finished Loop forever, and the model proxy's still-answering
+// usage endpoint made applyBudget re-stamp status.budget.lastUsageReadAt on
+// every pass, so each pass wrote the Loop status and the watch re-enqueued it
+// (a ~3s self-trigger loop). The Services, NetworkPolicies, workspace PVC and
+// verify Jobs are left for inspection. Only pods this Loop controls are
+// deleted (I2); it is a no-op for a non-terminal Loop and idempotent.
+func (r *LoopReconciler) teardownTerminalPods(ctx context.Context, loop *coxv1alpha1.Loop) error {
+	if !terminalQuiescent(loop) {
+		return nil
+	}
+	names := []string{proxyPodName(loop.Name), egressProxyPodName(loop.Name), dnsForwarderPodName(loop.Name)}
+	for _, name := range names {
+		pod := &corev1.Pod{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: name}, pod); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("get pod %s/%s: %w", loop.Namespace, name, err)
+		}
+		if !metav1.IsControlledBy(pod, loop) {
+			continue
+		}
+		if err := r.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete pod %s/%s: %w", loop.Namespace, name, err)
+		}
+		logf.FromContext(ctx).Info("Deleted pod of a finished Loop", "pod", name, "loop", loop.Name, "phase", loop.Status.Phase)
+	}
+	tools := &corev1.PodList{}
+	if err := r.List(ctx, tools, client.InNamespace(loop.Namespace), client.MatchingLabels{toolProxyForLabel: loop.Name}); err != nil {
+		return nil // a scoped cache cannot list; the named pods above are the common case
+	}
+	for i := range tools.Items {
+		pod := &tools.Items[i]
+		if !metav1.IsControlledBy(pod, loop) {
+			continue
+		}
+		if err := r.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete tool proxy pod %s/%s: %w", loop.Namespace, pod.Name, err)
+		}
+	}
+	return nil
 }
 
 // s4ClaimAndVerifyJob is the S4 claim read (the runner's claim from the agent
@@ -1411,6 +1514,16 @@ func (r *LoopReconciler) reconcileFinal(ctx context.Context, loop *coxv1alpha1.L
 	verifyRequeue = verifyRequeue || b2Requeue
 	if err := r.finalizeLoopStatus(ctx, loop, changed, conditionsChanged, resumeCleared, deliverKeep, advancedFrom); err != nil {
 		return ctrl.Result{}, err
+	}
+	if terminalQuiescent(loop) {
+		// T-71 AC1: a quiescent terminal Loop is not requeued on a timer. It is
+		// reconciled again only when its spec or an owned object changes. A
+		// workspace clone that never finished (baseCommitPending) and the
+		// memory window no longer re-arm it; the verify/claim/deliver flags are
+		// real pending work and stay. The one timer left is the retry of a
+		// failed pod teardown, which applyBudgetStep sets on budgetRequeue
+		// (and zeroes otherwise).
+		baseCommitPending, memoryRequeue = false, 0
 	}
 	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase)), nil
 }
@@ -7045,6 +7158,19 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditionsBestEffort(ctx context
 func (r *LoopReconciler) ensureProxyAndNetPolicies(ctx context.Context, loop *coxv1alpha1.Loop) (bool, error) {
 	condsBefore := make([]metav1.Condition, len(loop.Status.Conditions))
 	copy(condsBefore, loop.Status.Conditions)
+
+	if terminalQuiescent(loop) {
+		// T-71: a finished Loop's proxy, egress proxy, DNS forwarder and tool
+		// proxies are not ensured (teardownTerminalPods deletes the pods); only
+		// the clone Job and the NetworkPolicies keep their own gates.
+		if err := r.ensureCloneJob(ctx, loop); err != nil {
+			return false, err
+		}
+		if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
+			return !equality.Semantic.DeepEqual(condsBefore, loop.Status.Conditions), err
+		}
+		return !equality.Semantic.DeepEqual(condsBefore, loop.Status.Conditions), nil
+	}
 
 	if err := r.ensureProxyOrCleanup(ctx, loop); err != nil {
 		return false, err

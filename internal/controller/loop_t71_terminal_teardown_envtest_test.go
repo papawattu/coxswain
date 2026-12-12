@@ -76,8 +76,8 @@ var _ = Describe("T-71: a terminal Loop is torn down and goes quiet", func() {
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
 		return r, loop
 	}
-	reconcileOnce := func(r *LoopReconciler, ns, name string) reconcile.Result {
-		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+	reconcileOnce := func(r *LoopReconciler, ns string) reconcile.Result {
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "t71loop"}})
 		Expect(err).NotTo(HaveOccurred())
 		return res
 	}
@@ -89,7 +89,7 @@ var _ = Describe("T-71: a terminal Loop is torn down and goes quiet", func() {
 			r, loop := setup(ns, name)
 
 			By("an in-progress Loop still gets its model proxy and DNS forwarder pods (control)")
-			reconcileOnce(r, ns, name)
+			reconcileOnce(r, ns)
 			Expect(podExists(ns, proxyPodName(name))).To(BeTrue(), "in-progress phases are still ensured")
 			Expect(podExists(ns, dnsForwarderPodName(name))).To(BeTrue(), "in-progress phases are still ensured")
 
@@ -108,8 +108,8 @@ var _ = Describe("T-71: a terminal Loop is torn down and goes quiet", func() {
 			_ = loop
 
 			By("the first terminal pass records the post-terminal outcome (MemoryWriteDone); the next is quiescent")
-			reconcileOnce(r, ns, name)
-			res := reconcileOnce(r, ns, name)
+			reconcileOnce(r, ns)
+			res := reconcileOnce(r, ns)
 			Expect(res.RequeueAfter).To(BeZero(), "a quiescent terminal Loop gets no timer requeue")
 			Expect(podExists(ns, proxyPodName(name))).To(BeFalse(), "model proxy pod deleted")
 			Expect(podExists(ns, egressProxyPodName(name))).To(BeFalse(), "egress proxy pod deleted")
@@ -121,7 +121,7 @@ var _ = Describe("T-71: a terminal Loop is torn down and goes quiet", func() {
 			before := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, before)).To(Succeed())
 			for range 3 {
-				Expect(reconcileOnce(r, ns, name).RequeueAfter).To(BeZero())
+				Expect(reconcileOnce(r, ns).RequeueAfter).To(BeZero())
 			}
 			after := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, after)).To(Succeed())

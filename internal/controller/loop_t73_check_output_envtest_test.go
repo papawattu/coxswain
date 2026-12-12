@@ -64,7 +64,7 @@ var _ = Describe("T-73: the passing verify's check output is recorded", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-verify-1", Namespace: ns}, job)).To(Succeed())
 		spec := job.Spec.Template.Spec
 		budget := checkTailBytes(len(spec.InitContainers) + len(spec.Containers))
-		var got []string
+		got := make([]string, 0, 2)
 		for _, c := range spec.InitContainers[len(spec.InitContainers)-2:] {
 			got = append(got, c.Command[2])
 		}

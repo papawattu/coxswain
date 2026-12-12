@@ -736,7 +736,7 @@ const checkOutputsMaxBytes = 16 * 1024
 // printed, read from its termination message (the operator's own record, no
 // pod log). Outputs fill the total cap in check order, whole or not at all.
 func (r *LoopReconciler) recordCheckOutputs(loop *coxv1alpha1.Loop, pod *corev1.Pod, checkCount int) {
-	var outputs []coxv1alpha1.VerifyCheckOutput
+	outputs := make([]coxv1alpha1.VerifyCheckOutput, 0, checkCount)
 	total := 0
 	for i := range checkCount {
 		name := fmt.Sprintf("check-%d", i)

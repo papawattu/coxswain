@@ -69,7 +69,8 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 		}
 	}
 
-	reconcileLoop := func(name, ns string) {
+	reconcileLoop := func(name string) {
+		const ns = i284bGateNS
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}})
 		Expect(err).ToNot(HaveOccurred())
 	}
@@ -154,7 +155,7 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 		// First reconcile: the forwarder Service + pod are created; the pod is
 		// not Ready (envtest pods never run their readiness probe), so the
 		// condition is True and the sandbox is held (not created).
-		reconcileLoop("i284b-gate-a", i284bGateNS)
+		reconcileLoop("i284b-gate-a")
 
 		status, present := i284bGateCondition("i284b-gate-a", i284bGateNS, coxv1alpha1.DNSForwarderNotReadyCondition)
 		Expect(present).To(BeTrue(), "the DNSForwarderNotReady condition must be present while the forwarder pod is not Ready")
@@ -171,7 +172,7 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 
 		// Mark the forwarder pod Ready; the next reconcile releases the hold.
 		markForwarderReady("i284b-gate-a", i284bGateNS)
-		reconcileLoop("i284b-gate-a", i284bGateNS)
+		reconcileLoop("i284b-gate-a")
 		status, present = i284bGateCondition("i284b-gate-a", i284bGateNS, coxv1alpha1.DNSForwarderNotReadyCondition)
 		if present {
 			Expect(status).To(Equal(metav1.ConditionFalse),
@@ -180,7 +181,7 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 
 		// A third reconcile: no re-surface, no second event (the round-1 flap
 		// re-emitted the event on every reconcile).
-		reconcileLoop("i284b-gate-a", i284bGateNS)
+		reconcileLoop("i284b-gate-a")
 		Expect(dnsNotReadyEvents()).To(BeEmpty(),
 			"no further DNSForwarderNotReady event after the condition cleared (the flap is gone)")
 	})
@@ -205,7 +206,7 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 		}
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
 
-		reconcileLoop("i284b-gate-b", i284bGateNS)
+		reconcileLoop("i284b-gate-b")
 
 		status, present := i284bGateCondition("i284b-gate-b", i284bGateNS, coxv1alpha1.DNSForwarderNotReadyCondition)
 		Expect(present).To(BeTrue(), "the DNSForwarderNotReady condition must be present on a foreign forwarder pod")

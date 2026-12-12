@@ -180,7 +180,7 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 	// d76Loop creates a Loop with the given spec (the workspace carries no
 	// credential by default — the specs add the Secret references under
 	// test) and reconciles once.
-	d76Loop := func(r *LoopReconciler, name string, mutate func(*coxv1alpha1.Loop)) *coxv1alpha1.Loop {
+	d76Loop := func(r *LoopReconciler, name string, mutate func(*coxv1alpha1.Loop)) {
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec:       coxv1alpha1.LoopSpec{Goal: loopGoal, Workspace: testWorkspace()},
@@ -191,7 +191,6 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
 		reconcileLoop(r, ns, name)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
-		return loop
 	}
 
 	// secretsUsableCondition returns the live SecretsUsable condition.
@@ -213,13 +212,10 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 		return true
 	}
 
-	gitCredLoop := func(name string, mutate func(*coxv1alpha1.Loop)) *LoopReconciler {
+	gitCredLoop := func(name string) *LoopReconciler {
 		r := d76Reconciler(k8sClient)
 		d76Loop(r, name, func(loop *coxv1alpha1.Loop) {
 			loop.Spec.Workspace.GitCredentialSecret = "d76-git-cred"
-			if mutate != nil {
-				mutate(loop)
-			}
 		})
 		return r
 	}
@@ -229,7 +225,7 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "d76-git-cred", Namespace: ns,
 				Labels: map[string]string{"coxswain.io/usable": "true"}},
 		})).To(Succeed())
-		r := gitCredLoop("d76-labelled", nil)
+		r := gitCredLoop("d76-labelled")
 		cond := secretsUsableCondition("d76-labelled")
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.Reason).To(Equal(coxv1alpha1.SecretsUsableReasonOptedIn))
@@ -241,7 +237,7 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "d76-git-cred", Namespace: ns},
 		})).To(Succeed())
-		r := gitCredLoop("d76-unlabelled", nil)
+		r := gitCredLoop("d76-unlabelled")
 
 		cond := secretsUsableCondition("d76-unlabelled")
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -265,7 +261,7 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 	})
 
 	It("a missing Secret: False/SecretNotFound (no sandbox)", func() {
-		r := gitCredLoop("d76-missing", nil) // no d76-git-cred created
+		r := gitCredLoop("d76-missing") // no d76-git-cred created
 		cond := secretsUsableCondition("d76-missing")
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal(coxv1alpha1.SecretsUsableReasonSecretNotFound))
@@ -280,7 +276,7 @@ var _ = Describe("D76/D102 secret opt-in (SecretsUsable gate)", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: "d76-git-cred", Namespace: ns},
 		})).To(Succeed())
-		gitCredLoop("d76-ref-git", nil)
+		gitCredLoop("d76-ref-git")
 		cond := secretsUsableCondition("d76-ref-git")
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal(coxv1alpha1.SecretsUsableReasonSecretNotOptedIn))

@@ -91,7 +91,7 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 	}
 
-	f48eCreateLoop := func(ns, name string) *cov.Loop {
+	f48eCreateLoop := func(ns, name string) {
 		loop := &cov.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: cov.LoopSpec{
@@ -106,7 +106,6 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		return loop
 	}
 
 	f48eReconcile := func(r *LoopReconciler, ns, name string) {

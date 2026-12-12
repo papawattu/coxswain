@@ -80,7 +80,8 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, got)).To(Succeed())
 		return got
 	}
-	getSandboxMode := func(ns, name string) sandboxv1beta1.SandboxOperatingMode {
+	getSandboxMode := func(ns string) sandboxv1beta1.SandboxOperatingMode {
+		const name = "l1-sandbox"
 		sbx := &sandboxv1beta1.Sandbox{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, sbx)).To(Succeed())
 		return sbx.Spec.OperatingMode
@@ -102,7 +103,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(err).NotTo(HaveOccurred()) // fail-closed waits, never errors / never fails the Loop
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "the sandbox must be held Suspended while the engine is not enforcing (D30)")
 
 		cond := policyEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
@@ -128,7 +129,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "the sandbox must run when the engine is enforcing (D30)")
 
 		cond := policyEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
@@ -153,7 +154,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		// engine. With no Enforcer (engine not installed) it is held Suspended +
 		// PolicyEnforced=False (fail-closed), never Running unenforced.
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "a no-policyRefs Loop with no engine must be held Suspended (P1 #1)")
 		loop := getLoop(ns, "l1")
 		c := policyEnforcedCondition(loop.Status.Conditions)
@@ -230,7 +231,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		// False/EnforcementDisabled (I46: the condition describes the cluster,
 		// not the flag).
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "AllowUnenforced lets the Loop run")
 		loop := getLoop(ns, "l1")
 		c := policyEnforcedCondition(loop.Status.Conditions)
@@ -263,7 +264,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeSuspended
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeSuspended
 		}, "10s").Should(BeTrue(), "no flag -> the unverified engine holds the sandbox Suspended (fail-closed unchanged)")
 		c := policyEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
 		Expect(c).NotTo(BeNil(), "the PolicyEnforced condition must exist")
@@ -284,7 +285,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "AllowUnenforced lets the Loop run")
 		c = policyEnforcedCondition(getLoop(ns, "l1").Status.Conditions)
 		Expect(c).NotTo(BeNil(), "the PolicyEnforced condition must exist")
@@ -313,7 +314,7 @@ var _ = Describe("D30 fail-closed enforcement gate (C6b)", func() {
 		// False/EnforcementDisabled (I46). The message keeps the Enforcer's
 		// reason AND names the escape hatch.
 		Eventually(func() bool {
-			return getSandboxMode(ns, "l1-sandbox") == sandboxv1beta1.SandboxOperatingModeRunning
+			return getSandboxMode(ns) == sandboxv1beta1.SandboxOperatingModeRunning
 		}, "10s").Should(BeTrue(), "AllowUnenforced lets the Loop run")
 		loop := getLoop(ns, "l1")
 		c := policyEnforcedCondition(loop.Status.Conditions)

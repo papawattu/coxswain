@@ -27,7 +27,7 @@ $ PATH=/usr/local/go/bin:$PATH ./bin/golangci-lint-v2.13.1 run ./internal/egress
 supported version 4 ...   (typecheck, exit 1)
 ```
 
-**Workaround (verified).** Pin the toolchain the gate uses to a v4-emitting one:
+**Workaround (verified; only needed before the v2.16.0 pin, see below).** Pin the toolchain the gate uses to a v4-emitting one:
 
 ```
 env PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=go1.26.5 make lint
@@ -46,12 +46,10 @@ bump:
    module to the plugin's MVS minimum (v2.13.1 today) and silently builds a v2.13.1-based
    binary, voiding the bump (observed: a `custom` build launched from a v2.16.0 binary
    still reported `v2.13.1-custom`).
-2. v2.16.0 surfaces new `unparam` findings in the root module (the `runner` module is
-   clean at 0). They are resolved behaviour-preservingly: the always-constant params are
-   kept where the call sites rely on the parameterisation (the exec tests substitute a
-   temp path / keep the wrapper general) and each carries a per-finding
-   `//nolint:unparam` justification, as AC3 permits for justified findings. Lint stays
-   green with no bare `unparam` error.
+2. v2.16.0 reports 24 `unparam` findings in the root module (the `runner` module is
+   clean at 0), all in `internal/controller` test helpers. Each is fixed in code: the
+   always-constant parameter became a local value inside the helper, or the unused
+   result was removed, with every call site updated. No `//nolint` was added for them.
 
 With the v2.16.0 pin in place, the `GOTOOLCHAIN=go1.26.5` workaround above is no longer
 needed: a plain `make lint` typechecks under go1.27.4 because the bundled x/tools reads

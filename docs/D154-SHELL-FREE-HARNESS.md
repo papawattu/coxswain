@@ -77,6 +77,13 @@ uncommitted) and on the lab at `/home/jamie/projects/coxswain/.samples/d154-prob
 
 ### 2.2 Finding: the lab's KubeArmor Block enforcement has regressed (owner call needed)
 
+> **Superseded (2026-12-12, T-63):** the "no longer enforce" state below is the
+> pre-12-03 picture. After the owner-approved 12-03 agent restart, Block
+> enforcement on kind-ref is **active** again (defaultFilePosture: block armed at
+> agent start); the 12-03/12-04 "disallowed execs pass" reports are policy-coverage
+> semantics (unmatched pods are not armed), not an enforcement failure, and the
+> 12-02 #563 root cause remains unknown. See `docs/ADR0007-KIND-OPS.md`.
+
 The probe could not show a live Block/Allow contrast, because the running KubeArmor
 agents no longer enforce:
 

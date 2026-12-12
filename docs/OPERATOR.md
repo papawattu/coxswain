@@ -884,8 +884,9 @@ operator-owned clone pod, not the agent; for an IP-literal host a `/32`
 IPBlock; external repo: the egress proxy peer — NetworkPolicy cannot name
 a hostname, so the clone's git fetch traverses the proxy's SNI allowlist,
 `workspaceInitProxyCreated`; the F55 gate above waits for that proxy to be
-Ready). Once `status.baseCommit` is pinned the clone pod and its netpol are
-deleted and no pod in the Loop can reach the repo host at all.
+Ready). Once `status.baseCommit` is pinned **and** the clone Job has recorded
+a terminal outcome (T-53) the clone pod and its netpol are deleted and no
+pod in the Loop can reach the repo host at all.
 
 The tool proxies. The allowlist adds one egress peer per tool proxy, one per
 tool in the effective policy (the `toolProxyNetpolPeer` rule in

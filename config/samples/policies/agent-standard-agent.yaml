@@ -14,7 +14,10 @@
 # WHOLE sandbox pod, init containers included, so the list holds:
 #   - the platform: the adapter (/usr/local/bin/runner) and fence-wait's python3 (the
 #     pinned python:3.13-alpine probe image);
-#   - the init containers' tools (cat, cp, mkdir, base64, rm) and the runner's git;
+#   - the agent's runCommand tools (cat, cp, mkdir, base64, rm — SA2b evidence) and the
+#     runner's git. The init containers need nothing from this list: since #567 each init
+#     execs /usr/local/bin/coxswain-init once, and the KAP translation adds that binary to
+#     every non-empty exec list (internal/policy/effective.go, InitBinaryPath);
 #   - the Go toolchain (SA2b; see above): the coding agent's self-verification;
 #   - the runtime: /usr/local/bin/node (the engine's command). KubeArmor's alerts for the
 #     learn run do not show it (they show the runner's git); why is not known. The

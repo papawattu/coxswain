@@ -8,7 +8,7 @@
 
 ## P2
 
-- [ ] **I288: a harness that runs no shell must still list `/bin/sh` (D46), so its policy cannot fence the shell out**
+- [x] **I288: a harness that runs no shell must still list `/bin/sh` (D46), so its policy cannot fence the shell out** (b76e09c)
 
   **Where:** `internal/controller/loop_consts.go:51` (`missingShellInExecList`), the check at `internal/controller/loop_controller.go:7589` (`ExecListMissingShell`), the flag at `cmd/main.go:247` (`--agent-harness`); the init containers `phase-init` (`loop_controller.go:2482`, `sh -c`) and `memory-copy-in` (`internal/controller/loop_p5a_memory.go:282`); `config/samples/policies/agent-standard-agent.yaml`.
 

@@ -177,7 +177,7 @@ func realGitCredAlertLines(t *testing.T) []string {
 		t.Fatalf("read testdata: %v", err)
 	}
 	var lines []string
-	for _, l := range strings.Split(string(data), "\n") {
+	for l := range strings.SplitSeq(string(data), "\n") {
 		if strings.TrimSpace(l) != "" {
 			lines = append(lines, l)
 		}
@@ -256,7 +256,7 @@ func TestRelayRedactsCredentialEndToEnd(t *testing.T) {
 	if strings.Contains(out, fakeBasic) {
 		t.Errorf("the audit output holds the credential:\n%s", out)
 	}
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 		var rec Record
 		if err := json.Unmarshal([]byte(l), &rec); err != nil {
 			t.Fatalf("audit line is not a Record: %v (%s)", err, l)

@@ -909,6 +909,12 @@ func (r *LoopReconciler) ensureDeliverJob(ctx context.Context, loop *coxv1alpha1
 	err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: loop.Namespace}, existing)
 	switch {
 	case apierrors.IsNotFound(err):
+		// T-79: a failed Job is deleted by its TTL after 24h. The recorded
+		// DeliveryFailed stands (one Job per verifiedCommit, D64): only the
+		// redeliver annotation, which clears the condition, runs it again.
+		if deliveryFailed(loop) {
+			return false, nil
+		}
 		// I72: hold the deliver Job until the egress proxy is Ready when
 		// delivery traverses the proxy. The clone-base container fetches the
 		// base ref's commit over the network (through the egress proxy for an
@@ -965,6 +971,12 @@ func (r *LoopReconciler) ensureDeliverJob(ctx context.Context, loop *coxv1alpha1
 		}
 		return r.deliverJobOutcome(loop, existing)
 	}
+}
+
+// deliveryFailed reports a recorded terminal DeliveryFailed.
+func deliveryFailed(loop *coxv1alpha1.Loop) bool {
+	c := apimeta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.DeliveredCondition)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == coxv1alpha1.ReasonDeliveryFailed
 }
 
 // deliverJobOutcome maps a same-commit deliver Job to (requeue, error):
@@ -1091,8 +1103,9 @@ func (r *LoopReconciler) buildDeliverJobSpec(loop *coxv1alpha1.Loop) batchv1.Job
 	never := corev1.RestartPolicyNever
 	deliverJobFalse := false
 	jobSpec := batchv1.JobSpec{
-		BackoffLimit:          &backoff,
-		ActiveDeadlineSeconds: &deadline,
+		TTLSecondsAfterFinished: jobTTL(),
+		BackoffLimit:            &backoff,
+		ActiveDeadlineSeconds:   &deadline,
 		Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: deliverJobLabels(loop.Name)},
 			Spec: corev1.PodSpec{

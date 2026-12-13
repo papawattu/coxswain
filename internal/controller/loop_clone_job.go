@@ -27,8 +27,8 @@ package controller
 //     (T-53: a Succeeded or JobFailed Job, or the Job gone), because while
 //     the Job can still spawn a retry pod, deleting the live clone pod
 //     makes the Job controller count the attempt failed and spawn a retry
-//     that re-arms this gate. The Job object itself is kept as evidence,
-//     like the deliver Job.
+//     that re-arms this gate. The Job object itself is not deleted here: it
+//     stays as evidence until its TTL (24h, T-79), like the deliver Job.
 //
 // The sandbox pod's netpol carries NO repo rule anymore: the agent container
 // cannot reach the repo host at any point in the Loop's life.
@@ -179,8 +179,9 @@ func (r *LoopReconciler) buildCloneJob(loop *csxv1alpha1.Loop) *batchv1.Job {
 			},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoffLimit,
-			ActiveDeadlineSeconds: &activeDeadline,
+			TTLSecondsAfterFinished: jobTTL(),
+			BackoffLimit:            &backoffLimit,
+			ActiveDeadlineSeconds:   &activeDeadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{cloneForLabel: loop.Name}},
 				Spec: corev1.PodSpec{
@@ -221,8 +222,9 @@ func (r *LoopReconciler) buildCloneJob(loop *csxv1alpha1.Loop) *batchv1.Job {
 func (r *LoopReconciler) ensureCloneJob(ctx context.Context, loop *csxv1alpha1.Loop) error {
 	if !cloneJobNeeded(loop) {
 		// No first clone needed (never, or pinned): release the PVC (delete
-		// the clone pod) and remove the clone's fence. Keep the Job as
-		// evidence (like the deliver Job); clear any stale failure.
+		// the clone pod) and remove the clone's fence. Leave the Job to its
+		// TTL (evidence for 24h, like the deliver Job); clear any stale
+		// failure.
 		return r.cleanupCloneJob(ctx, loop)
 	}
 
@@ -401,7 +403,8 @@ func cloneTerminalFailureMessage(jobName, loopName, repo string) string {
 // sandbox while ANY live labelled pod exists, so deleting a foreign labelled
 // pod is what makes that hold resolve (leaving it would hold the Loop
 // forever); an unreadable pod list fails closed (no delete, requeue). The Job
-// object is kept (evidence; GC'd with the Loop via the owner ref). A stale
+// object is not deleted here: it stays as evidence until its TTL deletes it
+// (24h after it finishes, T-79) or the Loop is deleted (owner ref). A stale
 // WorkspaceCloneFailed is cleared (the failure no longer applies: baseCommit
 // pinned or repo removed).
 //

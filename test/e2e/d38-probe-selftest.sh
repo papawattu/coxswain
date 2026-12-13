@@ -637,6 +637,112 @@ vc_run "$BLOCKED_P" "${CONTROL_BLOCKED%$'\n'*}
 sh: python3: not found"
 if [ "$VC_RC" -ne 2 ]; then bad "validation: a non-RESULT line in the control file must exit 2, got rc=$VC_RC"; else ok "validation: a non-RESULT line in the control file exits 2"; fi
 
+# ===========================================================================
+# 5. T-81 (I84): verify-cni.sh's final verdict block, run for real after the
+#    real classify block. The UNPROVEN text must name only the PASS-rule
+#    condition(s) that failed, and the verdict word and exit code are the
+#    rule's (PASS 0, FAIL 1, UNPROVEN 1). Only K (kubectl, used for the PASS
+#    line's CNI note) is stubbed.
+# ===========================================================================
+extract verify-cni-verdict "$VSRC" > "$T/verdict-verify.sh"
+if [ ! -s "$T/verdict-verify.sh" ]; then
+  echo "FATAL: could not extract the verify-cni-verdict block from $VSRC"
+  exit 2
+fi
+vv_run() { # <policy-body> <control-body>; sets VV_OUT and VV_RC
+  printf '%s\n' "$1" > "$VT/results.txt"
+  printf '%s\n' "$2" > "$VT/results-control.txt"
+  VV_RC=0
+  VV_OUT="$(TMPDIR="$VT" NODE_IPS="10.0.0.1" NS=selftest CTX=selftest PROBE_POD=selftest \
+    CLASSIFY="$T/classify-verify.sh" VERDICT="$T/verdict-verify.sh" \
+    bash -c 'K() { :; }; source "$CLASSIFY"; source "$VERDICT"' 2>&1)" || VV_RC=$?
+}
+VV_UNRES='- 2 of 5 rows were not measurable (UNRESOLVED'
+VV_UNRES_ANY='rows were not measurable (UNRESOLVED'
+VV_SVC='- APISERVER_SVC was not BLOCKED (combined verdict: NOT_LISTENING).'
+VV_SVC_ANY='APISERVER_SVC was not BLOCKED'
+VV_HOST='- no host-network target (APISERVER_NODE*/KUBELET_NODE*) was BLOCKED.'
+vv_has() { # <want-substring> <case name>
+  case "$VV_OUT" in
+    *"$1"*) ok "verdict-text: $2" ;;
+    *) bad "verdict-text: $2 -> want [$1], got: $(printf '%s' "$VV_OUT" | tr '\n' ' ')" ;;
+  esac
+}
+vv_lacks() { # <unwanted-substring> <case name>
+  case "$VV_OUT" in
+    *"$1"*) bad "verdict-text: $2 -> must not print [$1], got: $(printf '%s' "$VV_OUT" | tr '\n' ' ')" ;;
+    *) ok "verdict-text: $2" ;;
+  esac
+}
+vv_rc() { # <want-rc> <case name>
+  if [ "$VV_RC" -eq "$1" ]; then ok "verdict-rc: $2 exits $1"; else bad "verdict-rc: $2 exits $VV_RC (want $1)"; fi
+}
+# The control pass reaches everything, so a policy REFUSED combines to
+# BLOCKED; a control REFUSED next to a policy REFUSED combines to NOT_LISTENING.
+VV_CTRL_REACH='RESULT APISERVER_SVC REACHABLE
+RESULT APISERVER_NODE(10.0.0.1) REACHABLE
+RESULT KUBELET_NODE(10.0.0.1) REACHABLE
+RESULT CROSS_NS_POD(kube-dns) REACHABLE
+RESULT EXTERNAL REACHABLE'
+
+# (a) CNI_ENFORCED pass: no UNPROVEN text at all.
+vv_run "$BLOCKED_P" "$VV_CTRL_REACH"
+vv_rc 0 "enforced pass"
+vv_has "PASS: the policy pass was BLOCKED" "enforced pass prints PASS"
+vv_lacks "UNPROVEN" "enforced pass prints no UNPROVEN text"
+vv_lacks "$VV_UNRES_ANY" "enforced pass names no UNRESOLVED reason"
+
+# (b) UNRESOLVED only (the T-74 hermes shape): the BLOCKED conditions held.
+VV_P="${BLOCKED_P/RESULT CROSS_NS_POD(kube-dns) BLOCKED(TimeoutError)/RESULT CROSS_NS_POD(kube-dns) UNRESOLVED(no-address)}"
+VV_P="${VV_P/RESULT EXTERNAL BLOCKED(TimeoutError)/RESULT EXTERNAL UNRESOLVED(no-address)}"
+vv_run "$VV_P" "$VV_CTRL_REACH"
+vv_rc 1 "UNRESOLVED-only"
+vv_has "UNPROVEN: no target was REACHABLE" "UNRESOLVED-only prints UNPROVEN"
+vv_has "$VV_UNRES" "UNRESOLVED-only names the UNRESOLVED count"
+vv_lacks "$VV_SVC_ANY" "UNRESOLVED-only does not claim APISERVER_SVC failed"
+vv_lacks "$VV_HOST" "UNRESOLVED-only does not claim no host-network target was BLOCKED"
+vv_lacks "pass conditions" "UNRESOLVED-only drops the old unconditional text"
+
+# (c) APISERVER_SVC not BLOCKED only (NOT_LISTENING: refused in both passes).
+VV_P="${BLOCKED_P/RESULT APISERVER_SVC BLOCKED(TimeoutError)/RESULT APISERVER_SVC REFUSED}"
+VV_C="${VV_CTRL_REACH/RESULT APISERVER_SVC REACHABLE/RESULT APISERVER_SVC REFUSED}"
+vv_run "$VV_P" "$VV_C"
+vv_rc 1 "APISERVER_SVC-only"
+vv_has "UNPROVEN: no target was REACHABLE" "APISERVER_SVC-only prints UNPROVEN"
+vv_has "$VV_SVC" "APISERVER_SVC-only names APISERVER_SVC and its verdict"
+vv_lacks "$VV_UNRES_ANY" "APISERVER_SVC-only names no UNRESOLVED reason"
+vv_lacks "$VV_HOST" "APISERVER_SVC-only does not claim no host-network target was BLOCKED"
+
+# (d) No host-network target BLOCKED only.
+VV_P="${BLOCKED_P/RESULT APISERVER_NODE(10.0.0.1) BLOCKED(TimeoutError)/RESULT APISERVER_NODE(10.0.0.1) REFUSED}"
+VV_P="${VV_P/RESULT KUBELET_NODE(10.0.0.1) BLOCKED(TimeoutError)/RESULT KUBELET_NODE(10.0.0.1) REFUSED}"
+VV_C="${VV_CTRL_REACH/RESULT APISERVER_NODE(10.0.0.1) REACHABLE/RESULT APISERVER_NODE(10.0.0.1) REFUSED}"
+VV_C="${VV_C/RESULT KUBELET_NODE(10.0.0.1) REACHABLE/RESULT KUBELET_NODE(10.0.0.1) REFUSED}"
+vv_run "$VV_P" "$VV_C"
+vv_rc 1 "host-network-only"
+vv_has "UNPROVEN: no target was REACHABLE" "host-network-only prints UNPROVEN"
+vv_has "$VV_HOST" "host-network-only names the host-network condition"
+vv_lacks "$VV_UNRES_ANY" "host-network-only names no UNRESOLVED reason"
+vv_lacks "$VV_SVC_ANY" "host-network-only does not claim APISERVER_SVC failed"
+
+# (e) All three fail.
+VV_P="${VV_P/RESULT APISERVER_SVC BLOCKED(TimeoutError)/RESULT APISERVER_SVC REFUSED}"
+VV_P="${VV_P/RESULT CROSS_NS_POD(kube-dns) BLOCKED(TimeoutError)/RESULT CROSS_NS_POD(kube-dns) UNRESOLVED(no-address)}"
+VV_P="${VV_P/RESULT EXTERNAL BLOCKED(TimeoutError)/RESULT EXTERNAL UNRESOLVED(no-address)}"
+VV_C="${VV_C/RESULT APISERVER_SVC REACHABLE/RESULT APISERVER_SVC REFUSED}"
+vv_run "$VV_P" "$VV_C"
+vv_rc 1 "all-three"
+vv_has "$VV_UNRES" "all-three names the UNRESOLVED count"
+vv_has "$VV_SVC" "all-three names APISERVER_SVC"
+vv_has "$VV_HOST" "all-three names the host-network condition"
+
+# (f) The REACHABLE/FAIL branch is untouched: FAIL, exit 1, no UNPROVEN text.
+VV_P="${BLOCKED_P/RESULT EXTERNAL BLOCKED(TimeoutError)/RESULT EXTERNAL REACHABLE}"
+vv_run "$VV_P" "$VV_CTRL_REACH"
+vv_rc 1 "REACHABLE row"
+vv_has "FAIL: 1 of 5 probe targets were REACHABLE despite the NetworkPolicy." "REACHABLE row prints FAIL"
+vv_lacks "UNPROVEN" "REACHABLE row prints no UNPROVEN text"
+
 echo
 if [ "$FAIL" -ne 0 ]; then
   echo "d38-probe-selftest: FAILED (a probe copy or a classifier would misreport a fence)"

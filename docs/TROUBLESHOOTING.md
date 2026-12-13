@@ -904,20 +904,40 @@ re-verified and follows the normal flow (pass → Succeeded/deliver;
 fail → iterate). A lost-PVC restore or a fork seed does not reset (spec (f)).
 
 A **completed** restore (a rollback, a fork's seed, or a lost-PVC restore) also
-clears the verify pin — `status.currentVerify` and `status.verify`'s
+drops the verify pin — `status.currentVerify` and `status.verify`'s
 `verifiedCommit`, with the `tamperExitCode`/`tamperJobUID` record written for it
-(F77). The restored workspace comes from a snapshot, so it does not hold the
-commit the pin names; the `Restored` Event says when this happened ("the verify
-pin and its tamper record were cleared…"). **A delivery that was queued before
-the rollback is dropped**: the deliver Job's gate refuses while a restore is in
-progress, and the restore's stop step deletes the queued Job on the first
-in-progress pass; the gate then needs the pin, which the completion has cleared.
-That is intended — delivering would open a PR for the work the rollback just
-discarded. Re-run the Loop (and let it verify again) if a PR is still wanted.
+(F77). **A delivery that was queued before the rollback is dropped**: the deliver
+Job's gate refuses while a restore is in progress, and the restore's stop step
+deletes the queued Job on the first in-progress pass. That is intended —
+delivering would open a PR for the work the rollback just discarded.
+
+A **rollback** then pins the commit that was verified when the checkpoint was
+taken (`status.checkpoints[].verifiedCommit`), and a fresh verify Job runs
+against it. The `Restored` Event says "the verify pin was re-set to the restored
+iteration's commit…". If that verify passes, the Loop is `Succeeded` and, with
+delivery enabled, opens a PR for the restored commit. A fork seed or a lost-PVC
+restore is not re-verified; its `Restored` Event says "the verify pin and its
+tamper record were cleared…", and no delivery is made until a later run verifies
+again.
+
+### A rollback is rejected with `Restore=False`, reason `NoVerifiedCommit`
+
+**What you see:** `rollback to <snapshot> rejected: … so the restored tree could
+not be verified again; nothing was stopped or deleted`.
+
+**What it means:** the checkpoint has no usable recorded commit. It was taken by
+an operator that did not record one, it has no `status.checkpoints` entry, or
+the entry is not one of this Loop's. The workspace and the running sandbox are
+untouched.
+
+**What to do:** roll back to a checkpoint taken after the upgrade, or create a
+fork (`cox fork`) from the older checkpoint. `spec.restoreFrom` is immutable, so
+this Loop cannot be given a different target and stays held on the rejection.
+
 While it holds, delivery is **visible**: the Loop carries `Delivered=False` with
 reason `DeliveryInProgress` and the message "deliver Job held: a workspace
 restore is in progress…" (the same condition shape as the egress-proxy hold).
-The condition is removed when the restore ends without a pin to deliver — a
+The condition is removed when the restore ends — a
 Loop stuck in `DeletingPVC` therefore shows *why* nothing is being delivered.
 
 **Known limitation (pre-F35 history).** A `Restored` marker written before the

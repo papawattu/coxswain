@@ -163,7 +163,7 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		r := failedDelivery(ns, name)
 
 		loop := get(ns, name)
-		resetAfterRollback(loop, 0)
+		resetAfterRollback(loop, 0, newCommit)
 		loop.Status.Phase = coxv1alpha1.LoopPhaseSucceeded
 		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseSucceeded
 		loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: newCommit}
@@ -190,9 +190,8 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		Expect(s6GetJob(ns, name).Annotations).To(HaveKeyWithValue(verifyCommitAnnotation, s6HeadCommit))
 	})
 
-	// No assertion on the verify Job: a rollback clears the verify pin
-	// (loop_restore.go, clearVerifyPinAtRestore) and nothing pins it again at
-	// Verifying, so no verify Job is created, with or without a TTL.
+	// The verify Job after a rollback is asserted by the T-80 specs
+	// (loop_t80_reverify_envtest_test.go).
 	It("recreates the helpers on a rollback (spec.restoreFrom)", func() {
 		ns := t79Ns("t79-rollback")
 		const name = "t79-rollback"

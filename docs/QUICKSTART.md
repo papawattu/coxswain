@@ -775,11 +775,50 @@ another node) looks healthy. Observed on kind-coxswain (2026-12-12, QA T-70):
 `coxswain-tool-proxy:6b65dda` was on no node at all. After loading, verify
 **every** node (replace the cluster name for your lab):
 
+Verify by the **exact registered reference names** in each node's containerd,
+not with `crictl`: crictl lists image *content* and collapses registered refs,
+so a digest-only containerd ref (e.g. `alpine/git@sha256:...`) passes a naive
+repository match while a pod requesting `alpine/git:v2.54.0` or
+`alpine/git:v2.54.0@sha256:...` still needs that exact ref registered and
+would otherwise hit the registry. (Observed on kind-coxswain, T-70 review:
+the T-70 crictl matrix reported PASS on nodes where the bare-tag / pinned
+refs were only registered in a different form.)
+
 ```bash
-for n in $(kind get nodes --name coxswain-ref); do
-  echo "== $n"; docker exec "$n" crictl images --digests
+# 1) list the exact refs per node
+for n in $(kind get nodes --name coxswain); do
+  echo "== $n"; docker exec "$n" ctr -n k8s.io images ls -q
+done
+
+# 2) check every required ref (replace 6b65dda with your build tag)
+REQUIRED='local/coxswain/main:6b65dda
+local/coxswain/coxswain-runner:6b65dda
+local/coxswain/coxswain-model-proxy:6b65dda
+local/coxswain/coxswain-tool-proxy:6b65dda
+local/coxswain/coxswain-egress-proxy:6b65dda
+library/golang:1.26
+library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+library/python:3.13-alpine
+library/python:3.13-alpine@sha256:bf12ecc0bea3f171d55145dd02c78b5eeb09f30ee2ac9cc2b4c9e4e8f5e30741
+alpine/git:v2.54.0
+alpine/git:v2.54.0@sha256:e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0
+agent-sandbox/agent-sandbox-controller:v1.0.4
+rancher/local-path-provisioner:v0.0.31'
+for n in $(kind get nodes --name coxswain); do
+  refs=$(docker exec "$n" ctr -n k8s.io images ls -q)
+  while IFS= read -r r; do
+    if grep -qF "docker.io/$r" <<<"$refs" || grep -qF "registry.k8s.io/$r" <<<"$refs"; then
+      echo "PASS $n $r"
+    else
+      echo "FAIL $n $r"
+    fi
+  done <<<"$REQUIRED"
 done
 ```
+
+A FAIL means the exact ref is not registered on that node — repair it there
+(see "Repairing a missing ref" below) and re-run until every node prints
+PASS for all 13 refs.
 
 The expected set: the five local builds (the operator's deployment args),
 the three pinned public defaults (hardcoded in `cmd/main.go` and
@@ -799,25 +838,47 @@ overrides), and the two lab-install images:
 | `registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.4` | lab install (Makefile `kind-up` pre-load) |
 | `docker.io/rancher/local-path-provisioner:v0.0.31` | `hack/rwx-storage.sh` (RWX memory) |
 
-Matching rules (crictl quirks observed in T-70):
+The bare tags `golang:1.26`, `python:3.13-alpine` and `alpine/git:v2.54.0`
+(the fallback defaults in `internal/controller/loop_controller.go`) are
+included in the check above so a node can also satisfy any bare-tag pod
+spec offline; the digest-pinned forms are the ones the manager actually
+requests (the `--verify-image` / `--cni-probe-image` / `--workspace-git-image`
+flags default to them in `cmd/main.go`), so a node with only the bare tag
+(or only a bare-digest ref) still pulls from the registry.
 
-- Local builds print as `docker.io/local/coxswain/...` with `DIGEST <none>`
-  (kind-loaded images carry no registry digest metadata) — match by
-  **repository + tag**. Provenance from the built commit is the
-  `org.opencontainers.image.revision` label (the builds pass `GIT_SHA` as an
-  OCI label: `docker image inspect --format '{{index .Config.Labels
+Matching rules (observed in T-70 and its review):
+
+- Match the **exact reference string** from `ctr -n k8s.io images ls -q`.
+  `crictl images --digests` collapses refs (it lists content by image ID),
+  so it cannot distinguish `repo:tag` from `repo@sha256:...` and is not a
+  valid per-ref check.
+- Local builds register as `docker.io/local/coxswain/...` (kind-loaded
+  images carry no registry digest metadata). Provenance from the built commit
+  is the `org.opencontainers.image.revision` label (the builds pass `GIT_SHA`
+  as an OCI label: `docker image inspect --format '{{index .Config.Labels
   "org.opencontainers.image.revision"}}' <image>`).
-- The three pinned images are matched by the **pinned digest itself**:
-  containerd satisfies a digest-pinned pull (`repo@sha256:...`) by the digest
-  reference in the node's containerd, so the `DIGEST` column must show the
-  pinned digest. `kind load docker-image repo:tag@sha256:...` exits 0 but
-  registers the archive's manifest digest, **not** the pinned digest (observed
-  in T-70) — the image then still gets pulled from the network (or fails
-  offline). For those, pull the exact digest node-side (`docker exec <node>
-  ctr -n k8s.io images pull <ref>@<digest>`) or load a tagged image and check
-  the digest column.
+- The three pinned images must be present as the **tag + digest** reference
+  exactly as printed above. `kind load docker-image repo:tag@sha256:...`
+  exits 0 but registers the archive's manifest digest, **not** the pinned
+  digest (observed in T-70) — the pod then still pulls from the network (or
+  fails offline). `kind load` can also leave a digest-only ref behind, which
+  carries the right content but not the requested name.
 - The Calico/KubeArmor/kube-proxy images are pulled by their install manifests
   at cluster install time; they are not part of this set.
+
+Repairing a missing ref (node-side, no cluster changes):
+
+```bash
+# add a tag from content already on the node (no network needed)
+docker exec <node> ctr -n k8s.io images tag \
+  docker.io/alpine/git@sha256:e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0 \
+  docker.io/alpine/git:v2.54.0
+# register the exact tag+digest ref (content hit when local; pulls otherwise)
+docker exec <node> ctr -n k8s.io images pull \
+  docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+```
+
+
 
 ### Step 6: Install the operator (NO escape hatches)
 

@@ -108,7 +108,8 @@ func newT83Shims(t *testing.T) t83Shims {
 
 // env returns the process env with the wrappers first on PATH, plus extra.
 func (s t83Shims) env(extra ...string) []string {
-	env := []string{"PATH=" + s.dir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + os.TempDir()}
+	env := make([]string, 0, 2+len(extra))
+	env = append(env, "PATH="+s.dir+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+os.TempDir())
 	return append(env, extra...)
 }
 
@@ -288,8 +289,9 @@ func TestT83VerifyCloneBaseCredsOffArgv(t *testing.T) {
 	script = strings.ReplaceAll(script, "/git-cred", t83CredsDir(t))
 	script = strings.ReplaceAll(script, verifyScratchPath, scratch)
 
-	var extra []string
-	for _, e := range verifyGitSafeEnv() {
+	safeEnv := verifyGitSafeEnv()
+	extra := make([]string, 0, len(safeEnv))
+	for _, e := range safeEnv {
 		v := e.Value
 		if v == verifyScratchPath {
 			v = scratch
@@ -386,7 +388,7 @@ func TestT83DeliverPushCredsOffArgv(t *testing.T) {
 			}
 			// The provider saw the header curl read from the file.
 			if len(*posts) != 1 || (*posts)[0].auth != tc.wantAuth {
-				var got []string
+				got := make([]string, 0, len(*posts))
 				for _, p := range *posts {
 					got = append(got, strings.ReplaceAll(p.auth, t83B64(), "<b64>"))
 				}

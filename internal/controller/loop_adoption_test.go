@@ -74,10 +74,19 @@ var _ = Describe("Loop existing-sandbox adoption", func() {
 		}
 		Expect(k8sClient.Create(ctx, existing)).To(Succeed())
 
-		By("reconciling")
+		// T-77: one Reconcile is not enough. ensureSandbox holds (no error, a
+		// requeue) until the DNS forwarder pod is Ready, and in envtest only
+		// the suite's background marker makes it Ready. So reconcile until the
+		// hold opens, as the requeue does.
+		By("reconciling until the sandbox is adopted")
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
-		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			g.Expect(err).NotTo(HaveOccurred())
+			var sb sandboxv1beta1.Sandbox
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: existing.Name, Namespace: ns}, &sb)).To(Succeed())
+			g.Expect(metav1.GetControllerOf(&sb)).NotTo(BeNil(), "not adopted yet")
+		}, "30s", "100ms").Should(Succeed())
 
 		By("asserting exactly one sandbox, still the adopted one")
 		var list sandboxv1beta1.SandboxList
@@ -155,10 +164,14 @@ var _ = Describe("Loop existing-sandbox adoption", func() {
 
 		By("reconciling (must not take over the foreign-owned sandbox)")
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: fNN})
-		// Taking over is wrong; the controller must either error or leave the
-		// sandbox alone. We assert the stronger invariant: the sandbox's owner
-		// is still the foreign controller, not this Loop.
+		// Taking over is wrong; the controller must refuse and leave the sandbox
+		// alone. It only reaches the refusal once the DNS forwarder hold opens
+		// (T-77, see above), so reconcile until it does.
+		Eventually(func() error {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: fNN})
+			return err
+		}, "30s", "100ms").Should(MatchError(ContainSubstring("already owned")),
+			"taking over a foreign-owned sandbox should surface as an error")
 
 		By("asserting the sandbox is still foreign-owned and its spec is untouched")
 		sbNN := types.NamespacedName{Name: fName + "-sandbox", Namespace: fNS}
@@ -173,7 +186,6 @@ var _ = Describe("Loop existing-sandbox adoption", func() {
 				Fail("the sandbox was taken over by the Loop (owner ref rewritten)")
 			}
 		}
-		Expect(err).To(HaveOccurred(), "taking over a foreign-owned sandbox should surface as an error")
 		Expect(stillForeign).To(BeTrue(), "the foreign owner ref must be preserved")
 	})
 })

@@ -325,10 +325,11 @@ func (r *LoopReconciler) ensureMemoryWriterJobAndNetPolicy(ctx context.Context, 
 	if !apierrors.IsNotFound(err) {
 		return false, fmt.Errorf("get memory-writer job %s: %w", jobName, err)
 	}
-	// T-79: the Job is deleted 24h after it finishes. A recorded outcome
-	// means the write already ran; do not run it again. A rollback clears the
-	// condition (resetAfterRollback).
-	if memoryWriteRan(loop) {
+	// T-79: the Job is deleted 24h after it finishes. A recorded outcome, of
+	// any reason, stands: do not create the Job again (the write is
+	// best-effort, ADR-0004, and a finished Loop's helper pods are gone). A
+	// rollback clears the condition (resetAfterRollback).
+	if memoryOutcomeRecorded(loop) {
 		return false, nil
 	}
 
@@ -948,10 +949,10 @@ func setMemoryWriterCondition(loop *coxv1alpha1.Loop, reason, message string) bo
 	return cur != prev
 }
 
-// memoryWriteRan reports whether a memory-writer Job's outcome is recorded.
-func memoryWriteRan(loop *coxv1alpha1.Loop) bool {
-	c := meta.FindStatusCondition(loop.Status.Conditions, memoryWriterConditionType)
-	return c != nil && (c.Reason == memoryWrittenReason || c.Reason == memoryWriteFailedReason)
+// memoryOutcomeRecorded reports whether the MemoryWriteDone condition is
+// present, whatever its reason.
+func memoryOutcomeRecorded(loop *coxv1alpha1.Loop) bool {
+	return meta.FindStatusCondition(loop.Status.Conditions, memoryWriterConditionType) != nil
 }
 
 // memoryWriterSummary returns the Job's bounded summary (the termination

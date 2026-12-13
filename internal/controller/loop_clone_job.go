@@ -341,7 +341,7 @@ func (r *LoopReconciler) cloneJobOutcome(ctx context.Context, loop *csxv1alpha1.
 			// is still empty (the pod was deleted externally). The SHA can no
 			// longer be read back; surface it (a terminal state until the Job
 			// is deleted — recreate + re-clone).
-			r.surfaceCloneFailed(loop, "the clone Job "+job.Name+" succeeded but its pod is gone and status.baseCommit was never recorded; delete the clone Job to re-run the clone")
+			r.surfaceCloneFailed(loop, "the clone Job "+job.Name+" succeeded but its pod is gone and status.baseCommit was never recorded; "+cloneRerunHint)
 			return nil
 		}
 	}
@@ -390,10 +390,15 @@ func (r *LoopReconciler) surfaceCloneFailed(loop *csxv1alpha1.Loop, msg string) 
 func cloneTerminalFailureMessage(jobName, loopName, repo string) string {
 	h := workspaceRepoHostClause(repo)
 	if h == "" {
-		return "the clone Job " + jobName + " failed (the git clone did not complete within its retries); the sandbox is held Suspended; delete the clone Job to re-run the clone"
+		return "the clone Job " + jobName + " failed (the git clone did not complete within its retries); the sandbox is held Suspended; " + cloneRerunHint
 	}
-	return "the clone Job " + jobName + h + " failed (the git clone did not complete within its retries); the git error is in the clone Job's pod log" + workspaceRepoAuditPointer(loopName) + "; the sandbox is held Suspended; delete the clone Job to re-run the clone"
+	return "the clone Job " + jobName + h + " failed (the git clone did not complete within its retries); the git error is in the clone Job's pod log" + workspaceRepoAuditPointer(loopName) + "; the sandbox is held Suspended; " + cloneRerunHint
 }
+
+// cloneRerunHint ends every WorkspaceCloneFailed message. A finished clone Job
+// expires (T-79), and the operator then creates it again, so a held Loop is
+// retried without anyone acting.
+const cloneRerunHint = "delete the clone Job to re-run the clone now (a finished Job expires after 24h and the clone then runs again)"
 
 // cleanupCloneJob runs when a first clone is no longer needed: delete the
 // clone pod (releases the RWO workspace PVC for the sandbox) and the clone

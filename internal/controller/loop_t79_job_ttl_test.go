@@ -65,7 +65,7 @@ func TestRollbackClearsJobOutcomes(t *testing.T) {
 
 	resetAfterRollback(loop, 0)
 
-	if memoryWriteRan(loop) {
+	if memoryOutcomeRecorded(loop) {
 		t.Error("the recorded memory write must be cleared, so the re-run can write")
 	}
 	if deliveryFailed(loop) {

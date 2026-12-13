@@ -81,6 +81,27 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		Entry("failed", corev1.PodFailed, memoryWriteFailedReason),
 	)
 
+	// The guard is "an outcome is recorded", whatever the reason (architect
+	// ruling on T-79): after the teardown the writer has no helpers to dial.
+	DescribeTable("no memory-writer Job is created while any outcome is recorded",
+		func(reason string) {
+			ns := t79Ns("t79-memr")
+			const name = "t79-memr"
+			r := s6SucceededLessonsAvailable(name, ns)
+			job := p5bGetMemoryJob(ns, name)
+			expire(ns, job.Name)
+			loop := get(ns, name)
+			setCondition(loop, memoryWriterConditionType, metav1.ConditionFalse, reason, "recorded earlier")
+			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+
+			s6Reconcile(r, ns, name)
+
+			Expect(exists(ns, job.Name, &batchv1.Job{})).To(BeFalse())
+		},
+		Entry("skipped", memoryWriteSkippedReason),
+		Entry("withheld", lessonsWithheldReason),
+	)
+
 	// failedDelivery drives a Loop to a terminal, quiescent Succeeded with a
 	// FAILED delivery: no helper pods, no deliver Job after the TTL.
 	failedDelivery := func(ns, name string) *LoopReconciler {
@@ -111,6 +132,27 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		_, status, reason := s6Cond(loop)
 		Expect(status).To(Equal(metav1.ConditionFalse))
 		Expect(reason).To(Equal(coxv1alpha1.ReasonDeliveryFailed))
+	})
+
+	// A DeliveryFailed belongs to the commit it failed for: it must not
+	// suppress the delivery of the commit verified after a rollback.
+	It("delivers the new commit after a rollback of a failed delivery", func() {
+		ns := t79Ns("t79-newpin")
+		const name = "t79-newpin"
+		const newCommit = "2222222222222222222222222222222222222222"
+		r := failedDelivery(ns, name)
+
+		loop := get(ns, name)
+		resetAfterRollback(loop, 0)
+		loop.Status.Phase = coxv1alpha1.LoopPhaseSucceeded
+		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseSucceeded
+		loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: newCommit}
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		s6Reconcile(r, ns, name)
+		s6ReadyEgressProxy(r, ns, name)
+		s6Reconcile(r, ns, name)
+
+		Expect(s6GetJob(ns, name).Annotations).To(HaveKeyWithValue(verifyCommitAnnotation, newCommit))
 	})
 
 	It("recreates the egress proxy and runs a deliver Job on the redeliver annotation", func() {
@@ -210,6 +252,36 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		expire(ns, cloneJobName(name))
 		b2Reconcile(r, ns, name)
 
+		Expect(exists(ns, cloneJobName(name), &batchv1.Job{})).To(BeTrue())
+	})
+
+	// The retry runs through the same I72 gate as the first attempt: no clone
+	// Job until the egress proxy it fetches through is Ready.
+	It("holds the clone retry until the egress proxy is Ready", func() {
+		ns := t79Ns("t79-clonegate")
+		const name = "t79-clonegate"
+		r, _ := b2NewReconcilerWithRecorder()
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: coxv1alpha1.LoopSpec{
+				Goal:      loopGoal,
+				Workspace: coxv1alpha1.Workspace{Repo: "https://github.com/papawattu/coxswain.git"},
+				Verify:    coxv1alpha1.VerifyConfig{AcceptanceChecks: []string{loopCheckCmd}},
+			},
+		})).To(Succeed())
+		s6ReadyEgressProxy(r, ns, name)
+		b2Reconcile(r, ns, name)
+		expire(ns, cloneJobName(name))
+		proxy := &corev1.Pod{}
+		Expect(exists(ns, egressProxyPodName(name), proxy)).To(BeTrue())
+		proxy.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		Expect(k8sClient.Status().Update(ctx, proxy)).To(Succeed())
+
+		b2Reconcile(r, ns, name)
+		Expect(exists(ns, cloneJobName(name), &batchv1.Job{})).To(BeFalse(), "held while the proxy is not Ready")
+
+		s6ReadyEgressProxy(r, ns, name)
+		b2Reconcile(r, ns, name)
 		Expect(exists(ns, cloneJobName(name), &batchv1.Job{})).To(BeTrue())
 	})
 })

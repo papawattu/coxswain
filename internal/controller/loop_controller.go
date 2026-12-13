@@ -1086,7 +1086,8 @@ func (r *LoopReconciler) s4ClaimAndVerifyJob(ctx context.Context, loop *coxv1alp
 		// hold — the egress proxy pod is not Ready (external repo), so no
 		// verify Job is created yet; requeue so the next reconcile retries once
 		// the proxy is Ready. Both are clean requeues, never controller errors.
-		if !errors.Is(err, errVerifyStaleDeleted) && !errors.Is(err, errVerifyProxyNotReady) {
+		if !errors.Is(err, errVerifyStaleDeleted) && !errors.Is(err, errVerifyProxyNotReady) &&
+			!errors.Is(err, errVerifyJobTerminating) {
 			return claimReadPending, advancedFrom, verifyRequeue, s4Changed, err
 		}
 		verifyRequeue = true

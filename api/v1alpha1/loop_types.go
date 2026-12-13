@@ -1196,6 +1196,13 @@ type CheckpointStatus struct {
 	// to want back.
 	Milestone bool `json:"milestone"`
 
+	// verifiedCommit is the commit the verify that took this checkpoint passed,
+	// recorded at snapshot time. A completed rollback re-pins it and verifies
+	// the restored tree (T-80). Entries taken before this field existed have
+	// none, and a rollback to one is rejected (RestoreReasonNoVerifiedCommit).
+	// +optional
+	VerifiedCommit string `json:"verifiedCommit,omitempty"`
+
 	// at is the operator's record of when the snapshot was taken (the
 	// operator's clock, set when the snapshot object is recorded).
 	At metav1.Time `json:"at"`
@@ -2171,6 +2178,11 @@ const (
 	// RestoreReasonRejected: the restore spec is malformed or a restore
 	// attempt failed (visible, never a silent ignore).
 	RestoreReasonRejected = "RestoreRejected"
+	// RestoreReasonNoVerifiedCommit: a rollback was refused because the
+	// checkpoint has no trustworthy record of the commit it holds (a legacy,
+	// malformed, missing or foreign status.checkpoints entry), so the restored
+	// tree could not be re-verified. Nothing was stopped or deleted (T-80).
+	RestoreReasonNoVerifiedCommit = "NoVerifiedCommit"
 	// RestoreReasonNoUsableCheckpoint: the workspace PVC was LOST and no
 	// usable checkpoint exists (the latest recorded checkpoint's
 	// VolumeSnapshot is absent — GC'd or never taken). The Loop falls back

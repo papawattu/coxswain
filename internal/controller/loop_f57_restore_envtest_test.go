@@ -243,6 +243,7 @@ var _ = Describe("F57: the restore's unconfirmed PVC, and the fork label's write
 		snapName := checkpointName(&coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, 0)
 		Expect(k8sClient.Create(ctx, b1MakeSnapshotObj(name, ns, 0))).To(Succeed())
 		b2MakeSnapshotReady(ctx, ns, snapName)
+		t80SeedCheckpoint(ctx, ns, name)
 
 		r, rec := b2NewReconcilerWithRecorder()
 		r.Client = &f57RestoreClient{Client: k8sClient, failCreate: true}
@@ -283,6 +284,7 @@ var _ = Describe("F57: the restore's unconfirmed PVC, and the fork label's write
 		snapName := checkpointName(&coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, 0)
 		Expect(k8sClient.Create(ctx, b1MakeSnapshotObj(name, ns, 0))).To(Succeed())
 		b2MakeSnapshotReady(ctx, ns, snapName)
+		t80SeedCheckpoint(ctx, ns, name)
 
 		// The rollback shape with an unconfirmable create: the restored-PVC Create
 		// reports AlreadyExists and the read that would confirm it fails, so the

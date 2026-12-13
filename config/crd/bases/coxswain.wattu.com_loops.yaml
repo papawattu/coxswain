@@ -1199,6 +1199,13 @@ spec:
                       the name is the operator's record of what exists on the cluster.
                     minLength: 1
                     type: string
+                  verifiedCommit:
+                    description: |-
+                      verifiedCommit is the commit the verify that took this checkpoint passed,
+                      recorded at snapshot time. A completed rollback re-pins it and verifies
+                      the restored tree (T-80). Entries taken before this field existed have
+                      none, and a rollback to one is rejected (RestoreReasonNoVerifiedCommit).
+                    type: string
                 required:
                 - at
                 - iteration
@@ -1248,6 +1255,13 @@ spec:
                         (B1). It is unique per Loop (iteration numbers are never reused), so
                         the name is the operator's record of what exists on the cluster.
                       minLength: 1
+                      type: string
+                    verifiedCommit:
+                      description: |-
+                        verifiedCommit is the commit the verify that took this checkpoint passed,
+                        recorded at snapshot time. A completed rollback re-pins it and verifies
+                        the restored tree (T-80). Entries taken before this field existed have
+                        none, and a rollback to one is rejected (RestoreReasonNoVerifiedCommit).
                       type: string
                   required:
                   - at

@@ -1026,6 +1026,10 @@ func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1a
 //     Job UID cannot describe the restored workspace, and a stale record would
 //     be rendered into the next delivery body.
 //
+// A fork or lost-PVC restore stops there. A rollback then pins the commit the
+// checkpoint recorded (resetAfterRollback, T-80), so the restored tree is
+// verified again and a PR may be delivered for that commit.
+//
 // Returns whether anything was cleared (for the completion Event's text).
 func clearVerifyPinAtRestore(loop *coxv1alpha1.Loop) bool {
 	cleared := loop.Status.CurrentVerify != nil

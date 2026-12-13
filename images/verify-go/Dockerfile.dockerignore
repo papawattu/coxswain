@@ -1,0 +1,13 @@
+# The verify-go image's build context (BuildKit reads <Dockerfile>.dockerignore
+# in place of the root .dockerignore): the whole source tree, test files
+# included, because the build lints it to warm the caches the way the verify
+# checks will. Never the evidence/knowledge dirs, local binaries or VCS data.
+.git
+.samples
+.gnosis
+.aw
+bin
+dist
+cover.out
+**/node_modules
+agents/standard-agent/runtime/dist

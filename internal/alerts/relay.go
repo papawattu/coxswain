@@ -840,6 +840,11 @@ func (r *Relay) loopUID(ctx context.Context, namespace, name string) (types.UID,
 // Q4 line (F63). An alert that cannot be attributed is counted as unattributed
 // and still emitted (with no Loop), never guessed.
 func (r *Relay) accept(ctx context.Context, peer Peer, al Alert) {
+	// T-82: credential values in the argv/resource/detail text (the deliver
+	// Job's Authorization header) are removed here, before any sink sees the
+	// alert: the audit line, the Record and learn summary, and the latest
+	// target the Loop's condition quotes.
+	al = redactAlert(al)
 	al.Source = firstNonEmpty(al.Source, peer.Source)
 	loopNS, loopName := al.LoopNamespace, al.Loop
 	var uid types.UID

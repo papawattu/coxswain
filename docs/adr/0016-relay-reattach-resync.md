@@ -242,13 +242,17 @@ derivation claims exactly what the lower bound proves:
    degraded states).
 5. **Kind proof (kind-coxswain, long-lived operator, NO restart):** a Loop
    with a real Block reaches `PolicyBlocked=True`; force a real engine
-   stream EOF via SAME-POD log rotation (trigger: prefer the CRI
-   log-config path — node containerd `logMaxSize` small enough to rotate
-   the engine agent's log; the engine pods are the
+   stream EOF that leaves the engine pod in place (trigger: a
+   stream-SEVERING event — the kubelet restart, the named fallback. NOT
+   CRI log rotation: on kind a `logMaxSize` rotation renames the log file
+   but the ATTACHED relay stream does not EOF (2026-12-13 observation,
+   `.samples/t67-ac5/00-15`: two 1 Mi rotations, no stream close, no
+   re-attach), so rotation is not a resync trigger — it proves nothing
+   about this ADR and must not be used. The engine pods are the
    `kubearmor-bpf-containerd-*` DaemonSet, and a DS roll or node restart
    replaces the pod, which starts a NEW follower (`since == nil`, already
    clean) and proves the clean-attach path, NOT resync — it must not be
-   used); the new V(1) re-attach line shows the resync outcome (anchor
+   used either); the new V(1) re-attach line shows the resync outcome (anchor
    present → resynced, or absent → gap); after the re-attach, a fresh Loop
    reaches `PolicyBlocked=True` without restarting the operator — if the
    re-read was an anchor-present resync, also verify a 0-block fresh Loop
@@ -256,9 +260,9 @@ derivation claims exactly what the lower bound proves:
    produced a real gap (anchor evicted), verify the 0-block Loop stays
    `Unknown` while any >0-block Loop is `True` with the lower-bound
    message. Evidence under `.samples/` with `# sha:` headers; the re-attach
-   log line is the positive control. If the log-config path proves
-   non-deterministic on kind, show the failing command + output (I92) and
-   use a different same-pod EOF trigger (e.g. a kubelet API stream close).
+   log line is the positive control. (2026-12-13: the AC5 run used the
+   kubelet-restart trigger and the relay resynced — the observation above
+   is why the CRI log-config path was not the one that proved it.)
 6. **D88:** grep `internal/` and `docs/` for the old latch wording ("until
    an operator restart", "stays degraded", "the audit stream was healthy
    and at least one action was blocked") with a positive control; every

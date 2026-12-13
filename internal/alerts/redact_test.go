@@ -165,12 +165,14 @@ func TestRedactCredentials(t *testing.T) {
 	}
 }
 
-// realDeliverAlertLines reads the testdata line copied byte for byte from a
-// real KubeArmor agent alert (the kind run's deliver Job, credential replaced
-// by fakeBasic before committing — R49 I220).
-func realDeliverAlertLines(t *testing.T) []string {
+// realGitCredAlertLines reads the testdata lines copied byte for byte from
+// real KubeArmor agent alerts: the T-82 kind run's clone Job and verify Job
+// git fetches (git -c http.extraHeader=Authorization: Basic ...). The real
+// credential was replaced by fakeBasic in the capture pipe, before the lines
+// touched disk (R49 I220; .samples/t82/02-agent-t9pw4.log).
+func realGitCredAlertLines(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "kubearmor-deliver-credential.jsonl"))
+	data, err := os.ReadFile(filepath.Join("testdata", "kubearmor-git-credential.jsonl"))
 	if err != nil {
 		t.Fatalf("read testdata: %v", err)
 	}
@@ -190,7 +192,7 @@ func realDeliverAlertLines(t *testing.T) []string {
 // from a real KubeArmor line carries the fake credential before redaction
 // (positive control) and none after.
 func TestRedactRealKubeArmorLine(t *testing.T) {
-	for _, line := range realDeliverAlertLines(t) {
+	for _, line := range realGitCredAlertLines(t) {
 		al, ok := ParseLine([]byte(line))
 		if !ok {
 			t.Fatalf("the real line did not parse: %s", line)
@@ -212,7 +214,7 @@ func TestRedactRealKubeArmorLine(t *testing.T) {
 // the header goes through the relay's accept/emit, and neither the audit line,
 // the learn summary's Record nor the holder's latest target (the Loop
 // condition's text) holds the credential. Both an attributed alert and an
-// unattributed one (the real deliver Job is unattributed) are fed.
+// unattributed one (the real clone/verify Job lines are unattributed here) are fed.
 //
 // Mutation: drop the redactAlert call in accept → every assertion fails.
 func TestRelayRedactsCredentialEndToEnd(t *testing.T) {
@@ -224,7 +226,7 @@ func TestRelayRedactsCredentialEndToEnd(t *testing.T) {
 	attributed := `{"updatedTime":"` + base.UTC().Format(time.RFC3339Nano) + `","operation":"Process",` +
 		`"namespaceName":"` + f62Sandbox + `","podName":"` + sandboxPod + `","containerName":"agent",` +
 		`"action":"Block","resource":"` + target + `","data":"syscall=SYS_EXECVE"}`
-	lines := append([]string{attributed}, realDeliverAlertLines(t)...)
+	lines := append([]string{attributed}, realGitCredAlertLines(t)...)
 
 	src := &scriptedSource{attaches: []attachment{{lines: lines}}}
 	relay := f62NewRelay(src)

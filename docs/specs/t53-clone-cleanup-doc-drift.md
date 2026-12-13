@@ -1,6 +1,6 @@
 # Spec: T-64 — T-53 clone-cleanup doc drift in OPERATOR.md + I284A-CLONE-JOB.md
 
-**Status:** proposed (product-owner, 2026-12-11)
+**Status:** accepted (product-owner, 2026-12-11; shipped as T-64 — merged f4f1f66 / #640, 2026-12-12; task accepted 2026-12-13)
 
 **Origin:** refile of **T-59** (same spec, same ACs). T-59's Loop
 (cox-builder-1-t-59-1) stalled at verify: the template's default check

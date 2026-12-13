@@ -103,17 +103,16 @@ func canonicalChecks(t *testing.T) []string {
 	t.Helper()
 	qs := readRepoFile(t, "docs/QUICKSTART.md")
 	const marker = "<!-- T-78: standard dogfood checks block -->"
-	i := strings.Index(qs, marker)
-	if i < 0 {
+	_, rest, ok := strings.Cut(qs, marker)
+	if !ok {
 		t.Fatalf("docs/QUICKSTART.md has no %q marker", marker)
 	}
-	rest := qs[i+len(marker):]
 	m := regexp.MustCompile("(?s)\\A\\s*```checks\\n(.*?)\\n```").FindStringSubmatch(rest)
 	if m == nil {
 		t.Fatalf("docs/QUICKSTART.md: no ```checks fenced block right after the T-78 marker")
 	}
 	var lines []string
-	for _, l := range strings.Split(m[1], "\n") {
+	for l := range strings.SplitSeq(m[1], "\n") {
 		if strings.TrimSpace(l) != "" {
 			lines = append(lines, l)
 		}
@@ -143,7 +142,8 @@ func TestCanonicalChecksBlockDeclaresTheLintChecks(t *testing.T) {
 	}
 	for _, l := range lines {
 		if strings.Contains(l, "make lint") {
-			t.Errorf("canonical checks block runs `make lint` (%q): it writes LOCALBIN under the read-only /verify and needs docker + shellcheck", l)
+			t.Errorf("canonical checks block runs `make lint` (%q): it writes LOCALBIN under "+
+				"the read-only /verify and needs docker + shellcheck", l)
 		}
 	}
 }
@@ -281,7 +281,8 @@ func TestWrapperSeedsCachesAndPropagatesTheExitCode(t *testing.T) {
 	realDir := t.TempDir()
 	real := filepath.Join(realDir, "real-golangci-lint")
 	// The real-binary stub records its args and what it saw in the caches.
-	writeFile(t, real, "#!/bin/sh\necho \"args: $*\"\ncat \"$GOCACHE/ab/ab12-a\"; echo\ncat \"$GOLANGCI_LINT_CACHE/fa/fa34\"; echo\n"+
+	writeFile(t, real, "#!/bin/sh\necho \"args: $*\"\n"+
+		"cat \"$GOCACHE/ab/ab12-a\"; echo\ncat \"$GOLANGCI_LINT_CACHE/fa/fa34\"; echo\n"+
 		"touch \"$GOCACHE/ab/ab12-a\" && echo gocache-entry-writable\nexit \"${STUB_RC:-0}\"\n", 0o755)
 	wrapper := installWrapper(t, warm, real)
 
@@ -379,7 +380,7 @@ func TestDockerfileSmokeLintGatesTheBuild(t *testing.T) {
 	// Join continuation lines so a RUN step is one logical line.
 	logical := strings.ReplaceAll(df, "\\\n", " ")
 	var smoke []string
-	for _, l := range strings.Split(logical, "\n") {
+	for l := range strings.SplitSeq(logical, "\n") {
 		if strings.HasPrefix(l, "RUN ") && strings.Contains(l, "golangci-lint run") {
 			smoke = append(smoke, l)
 		}

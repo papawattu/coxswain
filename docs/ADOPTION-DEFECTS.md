@@ -145,3 +145,32 @@ checks exit 0), and found the defect below.
   restore path.
 - **Status:** fixed by T-68 (`spec.workspace.sizeLimit`; not yet in a
   release).
+
+### Each Loop round opens a new PR instead of updating the open one
+
+- **Symptom:** when a task redelivers after a review round, a NEW PR appears
+  instead of the round landing in the task's existing PR, so one task
+  accumulates parallel PRs and the old one lingers open. T-72: round 1
+  delivered as PR #642, round 2 as PR #649 — same task, two PRs; the
+  reviewer's record and the merge target fragment.
+- **Root cause:** delivery is idempotent PER BRANCH — the deliver Job looks up
+  the open PR whose head is the delivery branch and reuses it (the "reusing
+  open PR" unit in `loop_deliver_job.go`), and the branch is
+  `<prefix><loop-name>-<uid8>` (I81): stable within one Loop instance, unique
+  per instance. If round 2 runs on a NEW Loop instance (recreated after a
+  failed round), the new branch's lookup finds nothing, a second PR is
+  opened, and the first PR — on the old-UID branch — is left open: nothing
+  closes the superseded PR. (Which case T-72 was — a new instance, or a
+  lookup miss on the same branch — needs that round's deliver Job log;
+  I84: not asserted.)
+- **Slice:** not filed — product decision first (carry the task's PR across
+  rounds, or close the superseded one).
+- **Proposed fix:** decide the intended behaviour. If a new instance per
+  round is the norm: either (a) the deliver Job (or the orchestrator) closes
+  the previous open PR of the same-named Loop when a new instance delivers,
+  or (b) the dogfood flow redelivers the EXISTING Loop instance (the
+  redeliver-annotation path) so the branch — and the PR — carries over and
+  the existing per-branch reuse already does the rest. If instead T-72 was a
+  same-branch lookup miss, fix the lookup's failure mode (it fails open to
+  `EXISTING=""` on any curl error).
+- **Status:** open (product decision; not yet sliced).

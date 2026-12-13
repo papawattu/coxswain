@@ -1760,6 +1760,47 @@ spec:
                   per-check exit codes. These are kubelet-recorded, not result.json claims;
                   in envtest (no Job controller) the B-slice tests set them directly.
                 properties:
+                  checkOutputs:
+                    description: |-
+                      checkOutputs is the operator's record of what each acceptance check
+                      printed on the PASSING verify of verifiedCommit (T-73), one entry per
+                      check, read from the verify pod's termination messages (never a pod
+                      log, never a runner claim). It is written in the same status write as
+                      the pass, replaced as a whole, and cleared with the other per-pin
+                      evidence. The output is what the agent's code made the check print, so
+                      it is untrusted text. The delivered PR body shows it only when
+                      verifiedCommit names the current pin.
+                    items:
+                      description: VerifyCheckOutput is one acceptance check's recorded
+                        output (T-73).
+                      properties:
+                        check:
+                          description: |-
+                            check is the verify Job's check container name (check-<i>, the index
+                            into spec.verify.acceptanceChecks).
+                          maxLength: 16
+                          type: string
+                        output:
+                          description: output is the recorded output; empty for a
+                            silent check.
+                          maxLength: 4096
+                          type: string
+                        state:
+                          description: state says how much of the output this is.
+                          enum:
+                          - complete
+                          - truncated
+                          - not-recorded
+                          type: string
+                      required:
+                      - check
+                      - state
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - check
+                    x-kubernetes-list-type: map
                   infraAttempts:
                     description: |-
                       infraAttempts is the number of verify Job attempts the operator has made

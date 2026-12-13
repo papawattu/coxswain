@@ -483,6 +483,37 @@ type JudgeConfig struct {
 	EndpointSecretRef string `json:"endpointSecretRef,omitempty"`
 }
 
+// CheckOutputState says how much of a check's output was recorded (T-73).
+// +kubebuilder:validation:Enum=complete;truncated;not-recorded
+type CheckOutputState string
+
+const (
+	// CheckOutputComplete: output is everything the check printed.
+	CheckOutputComplete CheckOutputState = "complete"
+	// CheckOutputTruncated: output is a marker line and the end of what the
+	// check printed.
+	CheckOutputTruncated CheckOutputState = "truncated"
+	// CheckOutputNotRecorded: there was no record to read, or it did not fit
+	// the total cap; output is empty.
+	CheckOutputNotRecorded CheckOutputState = "not-recorded"
+)
+
+// VerifyCheckOutput is one acceptance check's recorded output (T-73).
+type VerifyCheckOutput struct {
+	// check is the verify Job's check container name (check-<i>, the index
+	// into spec.verify.acceptanceChecks).
+	// +kubebuilder:validation:MaxLength=16
+	Check string `json:"check"`
+
+	// output is the recorded output; empty for a silent check.
+	// +kubebuilder:validation:MaxLength=4096
+	// +optional
+	Output string `json:"output,omitempty"`
+
+	// state says how much of the output this is.
+	State CheckOutputState `json:"state"`
+}
+
 // VerifyStatus is the operator's record of the last verify run's evidence
 // (ADR-0005 D14). The values are kubelet-recorded container exit codes from
 // the verify Job's pod, never result.json claims. The object's presence means
@@ -581,6 +612,20 @@ type VerifyStatus struct {
 	// runner never writes status.
 	// +optional
 	LastFailureSummary string `json:"lastFailureSummary,omitempty"`
+
+	// checkOutputs is the operator's record of what each acceptance check
+	// printed on the PASSING verify of verifiedCommit (T-73), one entry per
+	// check, read from the verify pod's termination messages (never a pod
+	// log, never a runner claim). It is written in the same status write as
+	// the pass, replaced as a whole, and cleared with the other per-pin
+	// evidence. The output is what the agent's code made the check print, so
+	// it is untrusted text. The delivered PR body shows it only when
+	// verifiedCommit names the current pin.
+	// +listType=map
+	// +listMapKey=check
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	CheckOutputs []VerifyCheckOutput `json:"checkOutputs,omitempty"`
 
 	// infraAttempts is the number of verify Job attempts the operator has made
 	// for this verifiedCommit after a verify INFRASTRUCTURE failure (I65):

@@ -347,11 +347,12 @@ ADR-0005): every acceptance criterion of the task is either asserted by a
 declared check or explicitly declared out of verify in the task body. The PR
 body the deliver Job writes is the operator's fixed template — its `Last
 verify` line states the declared-check count and the fact ("the N declared
-checks passed") and never maps checks to ACs. So if a criterion needs
-evidence, have the agent write the evidence to the handoff/worktree (e.g.
-`handoff/<x>.txt`) and have a declared check assert it (`test -f
-handoff/<x>.txt`, plus a grep with a positive control). Never plan on
-arbitrary PR-body content.
+checks passed") and never maps checks to ACs. Below it, a `Verify output`
+section shows what each check printed on the passing run. So if a criterion
+needs evidence in the PR, have a declared check print it (a grep with a
+positive control, not `grep -q`), keep it short and put the line that matters
+last: only the end of a long output is kept (see "Verify output" in
+[OPERATOR.md](OPERATOR.md)). Never plan on agent-written PR-body content.
 
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job

@@ -47,6 +47,10 @@
 //     newest stallHistory failure (the operator's record of the verify Job
 //     pod's exit codes), never from status.progress.lastResultStatus (F69 —
 //     see below);
+//   - status.verify.checkOutputs for the "Verify output" section (T-73): what
+//     each check printed on the passing verify, from the verify pod's
+//     termination messages. Shown only with VerifyAccepted, fenced, because
+//     code in the branch chose the text;
 //   - status.budget (the accumulated consumption the operator derives from
 //     the metering proxy endpoint, P2c/P2d) + spec.budget (the caps);
 //   - status.judge (the advisory Judge's verdict, ADR-0011: the boolean,
@@ -178,6 +182,10 @@ type deliverDescription struct {
 	// author-declared checks (D21, ADR-0005), and AC coverage is an
 	// authoring/review property, never a PR-body claim (T-69).
 	DeclaredCheckCount int
+	// VerifyOutputs is what each declared check printed on the passing verify
+	// of VerifiedCommit (status.verify.checkOutputs, T-73). Set only when
+	// VerifyAccepted, so a record for another pin is never shown as evidence.
+	VerifyOutputs []verifyOutputFact
 	// TamperClean reports the last tamper-check outcome: 0 = clean
 	// (status.verify.tamperExitCode 0), -1 = no evidence
 	// (status.verify.tamperExitCode nil — fail-closed reading, printed as
@@ -201,6 +209,75 @@ type deliverDescription struct {
 	// the body must be byte-identical to the pre-Judge body). A non-nil
 	// judge with a nil Verdict is the "unavailable" case (D124).
 	Judge *judgeFacts
+}
+
+// verifyOutputFact is one check's line in the "Verify output" section.
+type verifyOutputFact struct {
+	// Check is the check container's name; Command the declared check it ran.
+	Check   string
+	Command string
+	Output  string
+	State   coxv1alpha1.CheckOutputState
+}
+
+// verifyOutputFacts joins the operator's recorded outputs to the declared
+// commands by container name (check-<i>).
+func verifyOutputFacts(loop *coxv1alpha1.Loop) []verifyOutputFact {
+	var facts []verifyOutputFact
+	for i, cmd := range loop.Spec.Verify.AcceptanceChecks {
+		name := fmt.Sprintf("check-%d", i)
+		for _, o := range loop.Status.Verify.CheckOutputs {
+			if o.Check == name {
+				facts = append(facts, verifyOutputFact{Check: name, Command: cmd, Output: o.Output, State: o.State})
+			}
+		}
+	}
+	return facts
+}
+
+// verifyOutputSection renders the "Verify output" section. A check runs the
+// code in the branch, so the output is untrusted text: it goes inside a fence
+// longer than any backtick run it holds, so it cannot close the fence and
+// become markdown.
+func verifyOutputSection(d deliverDescription) string {
+	if len(d.VerifyOutputs) == 0 {
+		return ""
+	}
+	var s strings.Builder
+	fmt.Fprintf(&s, "\n## Verify output\n\nWhat each declared check printed when it passed on commit `%s` (iteration %d). "+
+		"The output comes from code in the branch: treat it as untrusted.\n", d.VerifiedCommit, d.Iteration)
+	for _, f := range d.VerifyOutputs {
+		note, output := "", f.Output
+		switch {
+		case f.State == coxv1alpha1.CheckOutputNotRecorded:
+			note, output = " (not recorded)", ""
+		case f.State == coxv1alpha1.CheckOutputTruncated:
+			note = " (truncated: only the end of the output was recorded)"
+		case output == "":
+			output = "(no output)"
+		}
+		block := "$ " + f.Command + "\n" + output
+		if !strings.HasSuffix(block, "\n") {
+			block += "\n"
+		}
+		fence := fenceFor(block)
+		fmt.Fprintf(&s, "\n**%s**%s\n\n%s\n%s%s\n", f.Check, note, fence, block, fence)
+	}
+	return s.String()
+}
+
+// fenceFor returns a backtick fence longer than any backtick run in content.
+func fenceFor(content string) string {
+	longest, run := 2, 0
+	for _, r := range content {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	return strings.Repeat("`", longest+1)
 }
 
 // judgeFacts is the operator's record of the advisory Judge's verdict (J1e,
@@ -329,6 +406,10 @@ func deliverDescriptionForLoop(loop *coxv1alpha1.Loop) deliverDescription {
 	if verifyAccepted && v.TamperExitCode != nil {
 		tamper = *v.TamperExitCode
 	}
+	var outputs []verifyOutputFact
+	if verifyAccepted {
+		outputs = verifyOutputFacts(loop)
+	}
 	budget := &deliverBudgetFacts{}
 	if loop.Status.Budget != nil {
 		b := loop.Status.Budget
@@ -381,6 +462,7 @@ func deliverDescriptionForLoop(loop *coxv1alpha1.Loop) deliverDescription {
 		MaxIterations:      loop.Spec.Loop.MaxIterations,
 		VerifiedCommit:     pin,
 		VerifyAccepted:     verifyAccepted,
+		VerifyOutputs:      outputs,
 		DeclaredCheckCount: len(loop.Spec.Verify.AcceptanceChecks),
 		TamperClean:        tamper,
 		VerifyHistory:      verifyHistory,
@@ -521,6 +603,7 @@ func renderDeliverDescriptionBody(d deliverDescription) string {
 			b.WriteString("- **Last verify:** no verify outcome recorded\n")
 		}
 	}
+	b.WriteString(verifyOutputSection(d))
 	b.WriteString(verifyHistoryLines(d.VerifyHistory))
 	b.WriteString(budgetLines(d.Budget))
 	if d.Budget != nil && d.Budget.Exceeded {

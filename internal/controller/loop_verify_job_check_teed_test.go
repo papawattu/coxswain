@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,7 @@ import (
 // (the verify evidence); the temp file holds the user command's stdout+stderr
 // (the terminationMessage the stall detector hashes).
 func TestCheckTeedExecutesUnderSh(t *testing.T) {
+	const testTailBytes = 100
 	logPath := filepath.Join(t.TempDir(), "termination.log")
 
 	// runScript executes `sh -c <generated>` and returns (exitCode, logBytes).
@@ -78,22 +80,50 @@ func TestCheckTeedExecutesUnderSh(t *testing.T) {
 		return code, logBytes
 	}
 
+	// T-73: the kubelet keeps the last 4 KiB of the file and then only the
+	// first 12 KiB/containers of THAT, so the script bounds the file itself:
+	// a marker line first, then the true tail.
+	printing := func(n, exit int) string {
+		return fmt.Sprintf("printf HEAD; head -c %d /dev/zero | tr '\\0' x; echo TAIL; exit %d", n-len("HEADTAIL\n"), exit)
+	}
+
+	t.Run("output within the budget is recorded as printed", func(t *testing.T) {
+		_, log := runScript(t, checkTeed(printing(testTailBytes, 0), verifyTerminationLogPath, testTailBytes))
+		if want := "HEAD" + strings.Repeat("x", testTailBytes-9) + "TAIL\n"; string(log) != want {
+			t.Fatalf("output of exactly the budget must be untouched, got %d bytes: %q", len(log), log)
+		}
+	})
+
+	for name, exit := range map[string]int{"passing": 0, "failing": 3} {
+		t.Run("output over the budget on a "+name+" check is marker plus true tail", func(t *testing.T) {
+			code, log := runScript(t, checkTeed(printing(testTailBytes+1, exit), verifyTerminationLogPath, testTailBytes))
+			if code != exit {
+				t.Fatalf("exit code %d, want %d", code, exit)
+			}
+			all := "HEAD" + strings.Repeat("x", testTailBytes+1-9) + "TAIL\n"
+			want := checkTruncationMarker(testTailBytes) + "\n" + all[len(all)-testTailBytes:]
+			if string(log) != want {
+				t.Fatalf("got %q\nwant %q", log, want)
+			}
+		})
+	}
+
 	t.Run("true exits 0", func(t *testing.T) {
-		code, log := runScript(t, checkTeed("true", verifyTerminationLogPath))
+		code, log := runScript(t, checkTeed("true", verifyTerminationLogPath, testTailBytes))
 		if code != 0 {
 			t.Fatalf("`true` must exit 0, got %d (log: %s)", code, log)
 		}
 	})
 
 	t.Run("exit 3 exits 3", func(t *testing.T) {
-		code, _ := runScript(t, checkTeed("exit 3", verifyTerminationLogPath))
+		code, _ := runScript(t, checkTeed("exit 3", verifyTerminationLogPath, testTailBytes))
 		if code != 3 {
 			t.Fatalf("`exit 3` must exit 3, got %d (a bad substitution under sh is exit 2; a double-quoted command is 127)", code)
 		}
 	})
 
 	t.Run("failing check with output exits 1 and logs both streams", func(t *testing.T) {
-		code, log := runScript(t, checkTeed("echo out; echo err >&2; false", verifyTerminationLogPath))
+		code, log := runScript(t, checkTeed("echo out; echo err >&2; false", verifyTerminationLogPath, testTailBytes))
 		if code != 1 {
 			t.Fatalf("`echo out; echo err >&2; false` must exit 1 (the user command's code), got %d", code)
 		}
@@ -108,9 +138,24 @@ func TestCheckTeedExecutesUnderSh(t *testing.T) {
 	})
 
 	t.Run("command with spaces and single quotes exits 0", func(t *testing.T) {
-		code, _ := runScript(t, checkTeed(`test 'a b' = 'a b'`, verifyTerminationLogPath))
+		code, _ := runScript(t, checkTeed(`test 'a b' = 'a b'`, verifyTerminationLogPath, testTailBytes))
 		if code != 0 {
 			t.Fatalf("a command with spaces and single quotes (`test 'a b' = 'a b'`) must exit 0; a double-quoted command runs it as one word (127) — got %d", code)
 		}
 	})
+}
+
+// TestCheckTailBytesFitsTheKubeletSlice (T-73): marker + tail never exceeds
+// what the kubelet keeps for one container, for every verify pod shape (at
+// most 7 other inits, 16 checks and the main container).
+func TestCheckTailBytesFitsTheKubeletSlice(t *testing.T) {
+	for n := 1; n <= 24; n++ {
+		b := checkTailBytes(n)
+		if size := len(checkTruncationMarker(b)) + 1 + b; size > min(4096, 12288/n) {
+			t.Errorf("%d containers: the file can be %d bytes, over the %d the kubelet keeps", n, size, min(4096, 12288/n))
+		}
+		if b < 400 {
+			t.Errorf("%d containers: only %d bytes of tail", n, b)
+		}
+	}
 }

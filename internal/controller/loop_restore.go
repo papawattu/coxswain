@@ -1032,7 +1032,7 @@ func clearVerifyPinAtRestore(loop *coxv1alpha1.Loop) bool {
 	loop.Status.CurrentVerify = nil
 	if loop.Status.Verify != nil {
 		if loop.Status.Verify.VerifiedCommit != "" || loop.Status.Verify.TamperExitCode != nil ||
-			loop.Status.Verify.TamperJobUID != "" {
+			loop.Status.Verify.TamperJobUID != "" || loop.Status.Verify.CheckOutputs != nil {
 			cleared = true
 		}
 		// The tamper record is per-pin (F83d's clearTamperRecord also clears

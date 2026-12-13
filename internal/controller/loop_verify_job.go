@@ -84,7 +84,7 @@ const (
 	verifySh = "/bin/sh"
 	// verifyTerminationLogPath is the check container's terminationMessagePath
 	// (P2e): the check's stdout+stderr are teed here so the kubelet records
-	// the failure output (the 4 KB tail) in the terminationMessage the
+	// the check output (bounded by checkTeed) in the terminationMessage the
 	// operator reads for the stall normaliser — NO pod-log read. It lives on
 	// the /tmp check-tmp emptyDir (writable, the readOnlyRootFilesystem
 	// exception). The canary init reuses the SAME path (F94b): when the repo
@@ -197,6 +197,12 @@ func (r *LoopReconciler) verifyJobImage() string {
 // COMMAND'S EXIT CODE (the exit code is the verify evidence — the tee must
 // not mask a non-zero check).
 //
+// T-73: the file is also what the operator records, and the kubelet keeps
+// the last 4 KiB of it and then only the first 12 KiB/containers of those, a
+// middle slice. So when the output is over tailBytes (checkTailBytes) the
+// script rewrites the file as a marker line plus the last tailBytes, which
+// the kubelet keeps whole. stdout still carries everything.
+//
 // POSIX sh only (the container's /bin/sh is dash on alpine and busybox sh on
 // other bases — bash-only features like ${PIPESTATUS[0]} are a bad
 // substitution under sh and exit 2). The command is shell-quoted EXACTLY
@@ -204,13 +210,48 @@ func (r *LoopReconciler) verifyJobImage() string {
 // makes the inner sh -c run the whole command as a single word — exit 127).
 // The log path is the operator constant verifyTerminationLogPath (no user
 // input), so it is unquoted. The exit code is captured into rc BEFORE the
-// cat (which resets $?), and the cat echoes the log back to stdout so the
-// 4 KB tail the kubelet records as the terminationMessage is the check's
-// stdout+stderr.
+// cat (which resets $?), and the cat echoes the log back to stdout (the pod
+// log carries everything).
 //
 //nolint:unparam // logPath is the operator's termination-log constant (verifyTerminationLogPath, the only production value); it is parameterised so the wrapper is pure and the execution test can substitute a temp path — the path is operator-supplied, not hard-coded.
-func checkTeed(cmd, logPath string) string {
-	return fmt.Sprintf("%s -c %s > %s 2>&1; rc=$?; cat %s; exit $rc", verifySh, shellQuote(cmd), logPath, logPath)
+func checkTeed(cmd, logPath string, tailBytes int) string {
+	// The "echo ." keeps the tail's trailing newlines through $(...).
+	return fmt.Sprintf("%[1]s -c %[2]s > %[3]s 2>&1; rc=$?; cat %[3]s; "+
+		"if [ \"$(wc -c < %[3]s)\" -gt %[4]d ]; then t=$(tail -c %[4]d %[3]s; echo .); printf '%%s\\n%%s' %[5]s \"${t%%.}\" > %[3]s; fi; exit $rc",
+		verifySh, shellQuote(cmd), logPath, tailBytes, shellQuote(checkTruncationMarker(tailBytes)))
+}
+
+// checkTruncatedPrefix starts the marker line; the script (checkTeed) and the
+// parser (checkOutputTruncated) both build it with checkTruncationMarker.
+const checkTruncatedPrefix = "# TRUNCATED:"
+
+func checkTruncationMarker(n int) string {
+	return fmt.Sprintf("%s%d showing the last %d bytes of output", checkTruncatedPrefix, n, n)
+}
+
+// checkOutputTruncated reports whether a check's recorded message starts with
+// the script's marker line.
+func checkOutputTruncated(message string) bool {
+	line, _, _ := strings.Cut(message, "\n")
+	var n int
+	if _, err := fmt.Sscanf(line, checkTruncatedPrefix+"%d", &n); err != nil {
+		return false
+	}
+	return line == checkTruncationMarker(n)
+}
+
+// What the kubelet keeps of a termination message: at most 4 KiB per
+// container and 12 KiB per pod, split evenly between all its containers.
+const (
+	kubeletMessageMaxBytes    = 4 * 1024
+	kubeletPodMessageMaxBytes = 12 * 1024
+)
+
+// checkTailBytes is how much output a check may leave in a verify pod of
+// containers containers (inits and main) so that marker plus tail is kept
+// whole.
+func checkTailBytes(containers int) int {
+	return min(kubeletMessageMaxBytes, kubeletPodMessageMaxBytes/containers) - len(checkTruncationMarker(kubeletMessageMaxBytes)) - 1
 }
 
 // verifyDefaultCheckImage is the built-in default for the check-* containers
@@ -1644,12 +1685,10 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// default), NOT on the trusted git image (which has no Go).
 	checkImage := r.verifyCheckImage(loop)
 	checkCts := make([]corev1.Container, 0, len(checks))
-	for i, cmd := range checks {
-		c := cmd
+	for i := range checks {
 		ct := corev1.Container{
 			Name:            fmt.Sprintf("check-%d", i),
 			Image:           checkImage,
-			Command:         []string{verifySh, "-c", checkTeed(c, verifyTerminationLogPath)},
 			WorkingDir:      "/verify",
 			SecurityContext: trustedContainerSecurityContext(),
 			Env:             verifyCheckEnv(),
@@ -1662,8 +1701,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 			// can read the failing check's raw output from the
 			// terminationMessage (NO pod-log read — the stall detector's
 			// normaliser input). The command is teed to the path (see
-			// checkTeed) so the 4 KB tail the kubelet records is the check's
-			// stdout+stderr (the failure output the normaliser hashes).
+			// checkTeed) so the terminationMessage is the check's
+			// stdout+stderr, or a marker line and its end (setCheckCommands).
 			TerminationMessagePath: verifyTerminationLogPath,
 			VolumeMounts: []corev1.VolumeMount{
 				// F53 (D19): the checkout is READ-ONLY in every check
@@ -1844,7 +1883,24 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// placement. Jobs are immutable and short-lived: a flag change re-places
 	// NEW verify Jobs only (documented in OPERATOR.md).
 	r.applyLoopPlacement(&jobSpec.Template.Spec)
+	// Last: each check's output budget depends on the pod's final container
+	// count.
+	setCheckCommands(&jobSpec.Template.Spec, checks)
 	return jobSpec
+}
+
+// setCheckCommands gives each check-<i> init its command, bounded to what the
+// kubelet keeps of a termination message in a pod of this many containers.
+func setCheckCommands(spec *corev1.PodSpec, checks []string) {
+	tailBytes := checkTailBytes(len(spec.InitContainers) + len(spec.Containers))
+	for i := range spec.InitContainers {
+		var k int
+		c := &spec.InitContainers[i]
+		if _, err := fmt.Sscanf(c.Name, "check-%d", &k); err != nil || k >= len(checks) {
+			continue
+		}
+		c.Command = []string{verifySh, "-c", checkTeed(checks[k], verifyTerminationLogPath, tailBytes)}
+	}
 }
 
 // trustedContainerSecurityContext is the hardened profile every verify Job
@@ -2415,7 +2471,8 @@ func recordTamperEvidence(loop *coxv1alpha1.Loop, pod *corev1.Pod, job *batchv1.
 }
 
 // clearTamperRecord drops the per-pin tamper record (F83d, P3-5): the tamper
-// exit code, the pin it was measured at, and the Job UID that produced it.
+// exit code, the pin it was measured at, the Job UID that produced it, and
+// the check outputs recorded for that pin (T-73).
 //
 // Call it wherever the PIN goes away — the pin advance into Verifying (a new
 // verifiedCommit) and the iterate/re-plan (CurrentVerify = nil, the next run
@@ -2436,6 +2493,7 @@ func clearTamperRecord(v *coxv1alpha1.VerifyStatus) {
 	v.TamperExitCode = nil
 	v.VerifiedCommit = ""
 	v.TamperJobUID = ""
+	v.CheckOutputs = nil
 }
 
 // applyVerifyOutcome maps a verifyOutcome to a phase transition (B3). It
@@ -2508,6 +2566,9 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 	// extracted from this function (F60-lint: the nested found/notRun
 	// branches added complexity).
 	recordCheckResults(pod, loop, checkCount)
+	// T-73: the outputs are evidence for a PASS only; written in the same
+	// status write as the pin and iteration above.
+	loop.Status.Verify.CheckOutputs = nil
 	// F94 s4/s5: the canary RAN (preset go) and self-reported a skip (exit 0 +
 	// the skip marker in its termination message — the repo has no *_test.go
 	// at the base or verified commit). Record CanarySkipped=True with the
@@ -2529,6 +2590,7 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 	case verifySucceeded:
 		// F60-lint: the case body moved verbatim to applyVerifySucceeded to
 		// keep this function inside the gocyclo budget.
+		r.recordCheckOutputs(loop, pod, checkCount)
 		return r.applyVerifySucceeded(loop)
 	case verifyInfraFailed:
 		// I65: the verify infrastructure failed (a trusted init died, or the

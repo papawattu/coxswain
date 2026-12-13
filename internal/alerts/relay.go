@@ -218,7 +218,9 @@ func (h *Holder) observe(uid types.UID, al Alert) {
 // UNAVAILABLE state may be rebuilt to Healthy (a full re-read after a failure
 // re-reads the whole current log, which IS complete evidence for a pod whose
 // life started after the relay — pi3 E6); a GAP is never cleared, because the
-// count is genuinely incomplete (I32).
+// count is genuinely incomplete (I32). The gapped count is still recovered at
+// the CONDITION level as a lower bound, not by clearing the state (ADR-0016
+// layer 2).
 func (h *Holder) noteHealthy(uid types.UID) {
 	if h == nil || uid == "" {
 		return
@@ -625,6 +627,10 @@ func (r *Relay) pruneFollowers(current map[string]struct{}) {
 // lines mid-stream (6904 of 9092 real sandbox lines relayed), and a block
 // among them undercounted a healthy Loop. After the boundary is passed (the
 // first line strictly after the boundary time), every line is accepted.
+// ADR-0016: a re-attach whose re-read still contains the last accepted line
+// (the anchor) proves the boundary was covered — it is a resync, not a gap,
+// and the gap is not latched. Every re-attach logs one V(1) outcome line
+// (resynced / gap), including a clean EOF.
 func (r *Relay) follow(ctx context.Context, peer Peer) {
 	log := r.log().WithValues("pod", peer.Namespace+"/"+peer.Pod, "container", peer.Container)
 	retry := r.Retry
@@ -636,6 +642,13 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 	// replay filter skips them on a reattach even at the same instant). It is
 	// reset whenever since moves to a later time. D118.
 	var sinceAtMax map[string]struct{}
+	// anchor is the raw bytes of the last line accepted at the max accepted
+	// time — the same value that drives since/sinceAtMax (D118/I242). ADR-0016:
+	// a re-attach whose re-read still contains this line proves the file kept
+	// the tail from it on, so the re-read covers the whole disconnect window
+	// and the re-attach is a resync, not a gap. It is updated wherever
+	// since/sinceAtMax advance.
+	var anchor string
 	attached := false
 	for {
 		if ctx.Err() != nil {
@@ -665,7 +678,10 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 		// gap → Unknown, never a smaller number. D118 keeps this rule EXACTLY
 		// as it was: the skip branches below are no-ops (continue) on the
 		// skipped lines, so the first NON-REPLAYED line of a reattach is what
-		// trips it.
+		// trips it. ADR-0016: a re-attach whose re-read contains the anchor is
+		// provable — the anchor line is skipped without tripping it (resync),
+		// and every re-attach logs one V(1) outcome line (resynced / gap),
+		// including a clean EOF.
 		gapPending := since != nil
 		// boundary is this attach's reattach point (nil on the first attach):
 		// lines at or before it may be replays of lines already accepted; the
@@ -717,6 +733,20 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 					// that redelivers a line counts it once); any other line at
 					// the same time is a new alert.
 					raw := string(scanner.Bytes())
+					if raw == anchor {
+						// ADR-0016: the re-read contains the last accepted line,
+						// so the file kept the tail from that point on and every
+						// line emitted after the anchor is in this re-read: the
+						// boundary is provably covered (resync). Skip the anchor
+						// itself (a replay of an accepted line), end the filter,
+						// and suppress the gap for this attach — attachedNow has
+						// already cleared the node's flag, so the node is healthy
+						// again with no restart.
+						boundary = nil
+						gapPending = false
+						log.V(1).Info("alert relay: re-attach resynced at the last accepted line")
+						continue
+					}
 					if _, seen := boundarySeen[raw]; seen {
 						continue
 					}
@@ -732,6 +762,7 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 				if gapPending {
 					r.degraded(ctx, peer, HealthGap, ReasonStreamGap)
 					gapPending = false
+					log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
 				}
 			}
 			if since == nil || al.Time.After(*since) {
@@ -740,6 +771,7 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 				// window backwards.
 				since = &al.Time
 				sinceAtMax = map[string]struct{}{string(scanner.Bytes()): {}}
+				anchor = string(scanner.Bytes())
 			} else {
 				// I242: only the max instant is the reattach boundary. A line
 				// strictly earlier than the max is not a replay candidate (the
@@ -751,6 +783,7 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 						sinceAtMax = map[string]struct{}{}
 					}
 					sinceAtMax[string(scanner.Bytes())] = struct{}{}
+					anchor = string(scanner.Bytes())
 				}
 			}
 			r.accept(ctx, peer, al)
@@ -760,6 +793,13 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 		}
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
 			log.V(1).Info("alert relay: stream read ended", "error", err.Error())
+		}
+		if gapPending {
+			// The re-read ended before any new line arrived: the anchor was not
+			// in the re-read. ADR-0016: the outcome line is still logged — a
+			// clean EOF logs nothing else, and the T-65 diagnosis had to rely on
+			// the ABSENCE of log lines.
+			log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
 		}
 		_ = rc.Close()
 		if !sleepCtx(ctx, retry) {
@@ -901,8 +941,13 @@ func (r *Relay) attachedNow(ctx context.Context, peer Peer) {
 		// The engine log carries every sandbox's alerts ON ITS NODE, so a live
 		// engine stream is what lets such a Loop's count be 0 rather than
 		// unknown. A Loop whose stream was already degraded to a GAP stays
-		// degraded (fail-closed); an Unavailable one may recover (a full
-		// re-read is complete evidence — pi3 E6).
+		// degraded in the holder (fail-closed — the count is genuinely
+		// incomplete, I32); its condition recovers as a lower bound
+		// (ADR-0016 layer 2). The relay's own node flag, latched by a prior
+		// gap, is cleared here by the successful attach: it had stayed
+		// degraded until the re-attach proved the boundary (anchor present —
+		// ADR-0016). An Unavailable one may recover (a full re-read is
+		// complete evidence — pi3 E6).
 		r.engineHealthy = true
 		delete(r.engineFailedByNode, peer.Node)
 		sawLine := r.engineLineByNode[peer.Node]

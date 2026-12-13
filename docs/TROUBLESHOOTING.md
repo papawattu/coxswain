@@ -1554,7 +1554,7 @@ Four states, four different meanings:
 
 | `status.policy.blockedCount` | `PolicyBlocked` | Means |
 |---|---|---|
-| a number above 0 | `True`, reason `BlocksObserved` | the stream was healthy; the message names the latest blocked target |
+| a number above 0 | `True`, reason `BlocksObserved` | at least that many actions were blocked; the message names the latest blocked target. If the stream is degraded (a gap or outage) the message says "at least N" and names why — the number is a proven lower bound (ADR-0016) |
 | `0` | `False`, reason `NoBlocksObserved` | the stream was healthy and nothing has been blocked for this Loop |
 | absent | `Unknown` | there is **no trustworthy number** — never read this as "nothing was blocked" (I32) |
 | absent | no condition | the relay has no news for this Loop yet (no sandbox pod, or no stream attached yet) |
@@ -1569,9 +1569,12 @@ Four states, four different meanings:
   namespace/label are the operator's `--kubearmor-agent-namespace` /
   `--kubearmor-agent-pod-label`).
 - `AuditStreamGap` — the stream re-attached (a log rotation, a restarted agent)
-  and the first line arrived later than the last accepted alert: the operator
-  cannot rule out a window it never saw, so it publishes no number rather than a
-  smaller one.
+  and the re-read did not contain the last accepted alert: the operator cannot
+  rule out a window it never saw. With a count of 0 it publishes no number (not a
+  smaller one); with a count above 0 it reports `True` with an "at least N"
+  lower bound (ADR-0016). A re-attach whose re-read does contain the last
+  accepted alert is a resync, not a gap, and recovers without an operator
+  restart.
 - `AuditStreamUndecodable` — a run of lines it could not decode (the engine's
   alert format changed, or the stream is not the one it expected).
 - `AuditStreamNoAlerts` — the engine's log is readable but no KubeArmor alert line has arrived from that node yet (D111). Usually KubeArmor is running with `logPath=none`; see "No KubeArmor line ever arrives" below.

@@ -174,3 +174,21 @@ checks exit 0), and found the defect below.
   same-branch lookup miss, fix the lookup's failure mode (it fails open to
   `EXISTING=""` on any curl error).
 - **Status:** open (product decision; not yet sliced).
+
+### T-73 — a check's output never reaches the PR (the T-64 evidence gap)
+
+- **Symptom:** T-64's AC2 asked for a grep sweep pasted in the PR. Three
+  Loop deliveries (#630, #633, #640) had the right content and no paste, and
+  the Loop reached `max_rounds`; the paste was added by hand.
+- **Root cause:** the deliver body is built from the Loop's spec and status
+  only, and a passing verify recorded no check output (the operator read it
+  only on failure).
+- **Found while fixing:** the kubelet keeps only the first 12 KiB/containers
+  of the last 4 KiB of a termination message, so in a verify pod with several
+  containers a long check's recorded output lost its end, on the failure path
+  too.
+- **Slice:** T-73.
+- **Proposed fix:** record each check's output on a passing verify and show
+  it in the PR body; each check bounds its own termination message to its
+  end.
+- **Status:** fixed by T-73 (2026-12-13; not yet in a release).

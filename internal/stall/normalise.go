@@ -18,7 +18,8 @@
 // controller imports this package, never the reverse).
 //
 // The input is the operator-collected check output: the failing check-*
-// container's termination message (the 4 KB tail Kubernetes records in
+// container's termination message (the output, or a marker line and its end,
+// that Kubernetes records in
 // status.initContainerStatuses[].lastState.terminated.terminationMessage
 // when the container carries a terminationMessagePath) — no pod-log read.
 package stall

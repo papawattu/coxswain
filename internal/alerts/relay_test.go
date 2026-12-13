@@ -27,6 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/zapr"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -419,6 +424,164 @@ func TestRelayGapAfterReattach(t *testing.T) {
 		t.Errorf("the re-attach must pass sinceTime = the last accepted alert (%s), got %v",
 			base.Add(time.Second), since)
 	}
+}
+
+// lockedLogBuffer serializes the zap core's writes with the test's reads.
+type lockedLogBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLogBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLogBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func (l *lockedLogBuffer) Sync() error { return nil }
+
+// v1LogBuffer returns a logr.Logger whose V(1) lines land in its buffer
+// (ADR-0016 AC3: the re-attach outcome line is V(1)).
+func v1LogBuffer() (logr.Logger, *lockedLogBuffer) {
+	buf := &lockedLogBuffer{}
+	core := zapcore.NewCore(
+		zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()),
+		buf,
+		zap.NewAtomicLevelAt(zapcore.DebugLevel),
+	)
+	return zapr.NewLogger(zap.New(core)), buf
+}
+
+// TestRelayResyncOnReattachWithAnchor is ADR-0016 AC1 / spec (a): attach 1
+// accepts lines up to the anchor L; the stream ends; attach 2's re-read
+// contains L followed by new Block lines. The re-read containing the last
+// accepted line proves the disconnect window was covered: the anchor is
+// skipped (not counted twice), the gap is NOT latched, and the new lines are
+// counted — the count is provable (Healthy) with NO restart.
+//
+// Pre-fix (the T-65 finding): the first non-replayed line of ANY re-attach
+// trips degraded(HealthGap) regardless of whether the re-read covered the
+// boundary, so today this spec sees HealthGap.
+//
+// Mutation (T-67 AC4): disable the anchor check (always treat the re-attach
+// as a gap) -> this spec FAILS (the node stays Unknown).
+func TestRelayResyncOnReattachWithAnchor(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second)
+	a := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	anchor := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	c := kubeArmorBlock(t3, "Block", f62Sandbox, f62SandboxP, "/c")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{a, anchor}},
+		{lines: []string{anchor, c}},
+	}}
+	holder := f62Fixture(t, src)
+
+	waitFor(t, "a resynced, provable count of 3", func() bool {
+		s, ok := holder.Snapshot(f62UID)
+		return ok && s.Count == 3 && s.Health == HealthHealthy
+	})
+	if since := src.sinceAt(1); since == nil || !since.Equal(t2) {
+		t.Errorf("re-attach since = %v, want the anchor's time %v", since, t2)
+	}
+}
+
+// TestRelayReattachResyncLogsOutcomeLine is ADR-0016 AC3: a re-attach whose
+// re-read contains the anchor logs ONE V(1) line naming the outcome —
+// "resynced at the last accepted line" — and never the gap line.
+func TestRelayReattachResyncLogsOutcomeLine(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second)
+	a := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	anchor := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	c := kubeArmorBlock(t3, "Block", f62Sandbox, f62SandboxP, "/c")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{a, anchor}},
+		{lines: []string{anchor, c}},
+	}}
+	relay := f62NewRelay(src)
+	lg, buf := v1LogBuffer()
+	relay.Log = lg
+	holder := startTestRelay(t, relay)
+
+	waitFor(t, "the resync outcome line at V(1)", func() bool {
+		return strings.Contains(buf.String(), "resynced at the last accepted line")
+	})
+	if got := buf.String(); strings.Contains(got, "gap: last accepted line not present in the re-read") {
+		t.Errorf("a resynced re-attach must not log the gap outcome:\n%s", got)
+	}
+	waitFor(t, "a healthy count of 3", func() bool {
+		s, ok := holder.Snapshot(f62UID)
+		return ok && s.Count == 3 && s.Health == HealthHealthy
+	})
+}
+
+// TestRelayReattachGapLogsOutcomeLine is ADR-0016 AC3 (no-anchor half): a
+// re-attach whose re-read does NOT contain the anchor (truncated) logs the
+// gap outcome line when its first non-replayed line arrives, and never the
+// resync line. The health stays Unknown (ReasonStreamGap) — the existing
+// TestRelayGapAfterReattach pins the health, this spec pins the LOG.
+func TestRelayReattachGapLogsOutcomeLine(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second)
+	a := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	anchor := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	c := kubeArmorBlock(t3, "Block", f62Sandbox, f62SandboxP, "/c")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{a, anchor}},
+		{lines: []string{c}},
+	}}
+	relay := f62NewRelay(src)
+	lg, buf := v1LogBuffer()
+	relay.Log = lg
+	_ = startTestRelay(t, relay)
+
+	waitFor(t, "the gap outcome line at V(1)", func() bool {
+		return strings.Contains(buf.String(), "gap: last accepted line not present in the re-read")
+	})
+	if got := buf.String(); strings.Contains(got, "resynced at the last accepted line") {
+		t.Errorf("a gap re-attach must not log the resync outcome:\n%s", got)
+	}
+}
+
+// TestRelayReattachCleanEOFLogsGapOutcome is ADR-0016 AC3 (the T-65 case): a
+// re-attach whose re-read holds only already-replayed lines and then ends
+// with a CLEAN EOF (no new line, no error — the 14.5h diagnosis had to rely
+// on the ABSENCE of log lines) still logs the one V(1) outcome line, at
+// stream end: the anchor was not present in the re-read. No new line arrived,
+// so no degraded call fires and the health is unchanged (behaviour
+// unchanged — only the log line is new).
+func TestRelayReattachCleanEOFLogsGapOutcome(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1, t2 := base.Add(time.Second), base.Add(2*time.Second)
+	a := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	anchor := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{a, anchor}},
+		{lines: []string{a}}, // replay only, then a clean EOF
+	}}
+	relay := f62NewRelay(src)
+	lg, buf := v1LogBuffer()
+	relay.Log = lg
+	holder := startTestRelay(t, relay)
+
+	waitFor(t, "the gap outcome line logged at the clean EOF", func() bool {
+		return strings.Contains(buf.String(), "gap: last accepted line not present in the re-read")
+	})
+	if got := buf.String(); strings.Contains(got, "resynced at the last accepted line") {
+		t.Errorf("the anchor was not in the re-read; the resync outcome must not be logged:\n%s", got)
+	}
+	// Behaviour unchanged: with no new line there is nothing to degrade on.
+	waitFor(t, "the unchanged healthy count of 2", func() bool {
+		s, ok := holder.Snapshot(f62UID)
+		return ok && s.Count == 2 && s.Health == HealthHealthy
+	})
 }
 
 // TestRelayReplayedLineIsNotCountedTwice is F62 spec 6's second half: sinceTime
@@ -1107,17 +1270,25 @@ func TestRelayKeepsOutOfOrderLines(t *testing.T) {
 	}
 }
 
-// TestRelayReattachSkipsOnlyReplayedLines is D118's boundary semantics: on a
-// reattach the replay filter applies ONLY to the re-read prefix. Attach 1 sees
-// A (t1) and B (t2). Attach 2 re-reads B (an exact replay, skipped), a
-// DIFFERENT line C at the same boundary time t2 (kept), an out-of-order line
-// A' at t0 < t2 (skipped: before the boundary), and D (t3) — the first line
-// after the boundary, which ends the filter. Exactly A, B, C, D are emitted,
-// each once.
+// TestRelayReattachSkipsOnlyReplayedLines is D118's boundary semantics, with
+// the ADR-0016 refinement. Attach 1 sees A (t1) and B (t2); B is the anchor
+// (last accepted line at the max accepted time). Attach 2 re-reads B (the
+// anchor: resync — skipped, the filter ends), a DIFFERENT line C at the same
+// boundary time t2 (kept), an out-of-order line A' at t0 < t2, and D (t3).
+// ADR-0016: because the re-read CONTAINS the anchor, the file kept the tail
+// from it on, so every line after the anchor in EMISSION order is a live
+// continuation — A' is a real new alert (KubeArmor's updatedTime is
+// non-monotonic; the log-line emission order is the evidence), and it is
+// accepted, not skipped as the pre-ADR boundary filter would have. Exactly
+// A, B, C, A', D are emitted, each once. The anchor-ABSENT case — where the
+// pre-boundary out-of-order line IS still skipped as a possible replay — is
+// pinned by TestRelayReattachGapSkipsPreBoundaryOutOfOrder.
 //
 // Mutation: skip a boundary-time line that is not in the re-read set (drop the
-// boundarySeen dedup) → B is emitted twice; or filter every line strictly
-// after since → C and A' handling flips and this fails.
+// boundarySeen dedup) → the replay of C is emitted twice; or filter every
+// line strictly after since (the pre-D118 defect) → A' is dropped again and
+// this fails; or drop the anchor check → the resync never happens and the
+// gap latches (the ADR-0016 specs catch that).
 func TestRelayReattachSkipsOnlyReplayedLines(t *testing.T) {
 	t0 := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(1 * time.Second)
@@ -1138,18 +1309,18 @@ func TestRelayReattachSkipsOnlyReplayedLines(t *testing.T) {
 	relay.Emit = &lockedWriter{w: &buf, mu: &mu}
 	startTestRelay(t, relay)
 
-	waitFor(t, "four audit lines", func() bool {
+	waitFor(t, "five audit lines", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return strings.Count(buf.String(), "\n") >= 4
+		return strings.Count(buf.String(), "\n") >= 5
 	})
 	mu.Lock()
 	emitted := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	mu.Unlock()
-	if len(emitted) != 4 {
-		t.Fatalf("got %d emitted lines for A, B, C, D, want exactly 4 (B not twice, A' not at all): %v", len(emitted), emitted)
+	if len(emitted) != 5 {
+		t.Fatalf("got %d emitted lines for A, B, C, A', D, want exactly 5 (B not twice): %v", len(emitted), emitted)
 	}
-	wantTargets := []string{"/a", "/b", "/c", "/d"}
+	wantTargets := []string{"/a", "/b", "/c", "/a2", "/d"}
 	for i, line := range emitted {
 		var rec map[string]string
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -1161,5 +1332,127 @@ func TestRelayReattachSkipsOnlyReplayedLines(t *testing.T) {
 		if i < len(wantTargets) && rec["target"] != wantTargets[i] {
 			t.Errorf("emitted line %d: target = %q, want %q: %s", i, rec["target"], wantTargets[i], line)
 		}
+	}
+}
+
+// TestRelayReattachGapSkipsPreBoundaryOutOfOrder pins the anchor-ABSENT half
+// of the D118 boundary semantics that ADR-0016 leaves UNCHANGED: when the
+// re-read does NOT contain the anchor, a line with an updatedTime before the
+// boundary is still skipped as a possible replay (it does not trip the gap),
+// and the first genuinely NEW line (after the boundary) trips the gap. Attach
+// 1 sees A (t1) and B (t2); the anchor is B. Attach 2 re-reads only A' (t0 <
+// t2, skipped: before the boundary, no anchor) and D (t3, the first non-
+// replayed line → gap → Unknown, never a smaller number). Exactly A, B, D
+// are emitted, and the count is not provable.
+func TestRelayReattachGapSkipsPreBoundaryOutOfOrder(t *testing.T) {
+	t0 := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(1 * time.Second)
+	t2 := t0.Add(2 * time.Second)
+	t3 := t0.Add(3 * time.Second)
+	A := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	B := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	A2 := kubeArmorBlock(t0, "Block", f62Sandbox, f62SandboxP, "/a2")
+	D := kubeArmorBlock(t3, "Block", f62Sandbox, f62SandboxP, "/d")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{A, B}},
+		{lines: []string{A2, D}},
+	}}
+	relay := f62NewRelay(src)
+	holder := relay.Holder
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	relay.Emit = &lockedWriter{w: &buf, mu: &mu}
+	startTestRelay(t, relay)
+
+	waitFor(t, "the gap verdict on the count", func() bool {
+		s, ok := holder.Snapshot(f62UID)
+		return ok && s.Health == HealthGap && s.Reason == ReasonStreamGap
+	})
+	waitFor(t, "three audit lines", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Count(buf.String(), "\n") >= 3
+	})
+	mu.Lock()
+	emitted := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	mu.Unlock()
+	if len(emitted) != 3 {
+		t.Fatalf("got %d emitted lines for A, B, D, want exactly 3 (A' skipped as a possible replay): %v", len(emitted), emitted)
+	}
+	wantTargets := []string{"/a", "/b", "/d"}
+	for i, line := range emitted {
+		var rec map[string]string
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("line is not a JSON object: %v (%s)", err, line)
+		}
+		if rec["target"] != wantTargets[i] {
+			t.Errorf("emitted line %d: target = %q, want %q: %s", i, rec["target"], wantTargets[i], line)
+		}
+	}
+	snap, ok := holder.Snapshot(f62UID)
+	if !ok || snap.Health != HealthGap || snap.Reason != ReasonStreamGap {
+		t.Errorf("holder = %v, want Gap/StreamGap (no anchor: the gap is latched, not resynced)", snap)
+	}
+}
+
+// TestRelayReattachGapThenResyncAtNextAttach is ADR-0016 AC2's no-anchor half
+// plus the recovery path: attach 1 accepts a(t1) and L(t2); attach 2's re-read
+// [c(t3)] does NOT contain L (truncated) → gap: Unknown/ReasonStreamGap with
+// the V(1) gap line, and c becomes the new anchor; attach 3's re-read
+// [c, d(t4)] CONTAINS c → resync: the V(1) resync line, no second gap line,
+// and d is accepted — the count is NOT frozen during the Unknown period
+// (2 → 3 → 4), it is only not yet PROVABLE.
+//
+// Holder-level recovery is RULED: the architect rejected clearGap
+// (ruling 4bfd5ad780) — a latched HealthGap is honest because the count is
+// genuinely incomplete (I32), and recovery happens at the CONDITION level as
+// a lower bound (ADR-0016 layer 2, loop_audit.recordBlockedActions). This
+// spec therefore asserts the relay-level recovery (the two outcome lines) and
+// the latch's final state (still Gap, by design).
+//
+// Mutation (T-67 AC4(b)): suppress the degraded call unconditionally (the gap
+// never latches) → the gap outcome line is missing and this FAILS.
+func TestRelayReattachGapThenResyncAtNextAttach(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3, t4 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second), base.Add(4*time.Second)
+	a := kubeArmorBlock(t1, "Block", f62Sandbox, f62SandboxP, "/a")
+	l := kubeArmorBlock(t2, "Block", f62Sandbox, f62SandboxP, "/b")
+	c := kubeArmorBlock(t3, "Block", f62Sandbox, f62SandboxP, "/c")
+	d := kubeArmorBlock(t4, "Block", f62Sandbox, f62SandboxP, "/d")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{a, l}},
+		{lines: []string{c}},
+		{lines: []string{c, d}},
+	}}
+	relay := f62NewRelay(src)
+	lg, logBuf := v1LogBuffer()
+	relay.Log = lg
+	holder := startTestRelay(t, relay)
+
+	waitFor(t, "the gap outcome line at V(1)", func() bool {
+		return strings.Contains(logBuf.String(), "gap: last accepted line not present in the re-read")
+	})
+	if s, ok := holder.Snapshot(f62UID); !ok || s.Health != HealthGap || s.Reason != ReasonStreamGap {
+		t.Fatalf("after the no-anchor re-attach: holder = %v, want Gap/StreamGap (the latch is honest — the count is genuinely incomplete, I32)", s)
+	}
+
+	waitFor(t, "the resync outcome line at V(1)", func() bool {
+		return strings.Contains(logBuf.String(), "resynced at the last accepted line")
+	})
+	waitFor(t, "the count to reach 4 (d accepted; the count is not frozen during the Unknown period)", func() bool {
+		s, ok := holder.Snapshot(f62UID)
+		return ok && s.Count == 4
+	})
+	got := logBuf.String()
+	if n := strings.Count(got, "gap: last accepted line not present in the re-read"); n != 1 {
+		t.Errorf("gap outcome lines = %d, want exactly 1 (attach 2 only):\n%s", n, got)
+	}
+	if n := strings.Count(got, "resynced at the last accepted line"); n != 1 {
+		t.Errorf("resync outcome lines = %d, want exactly 1 (attach 3):\n%s", n, got)
+	}
+	// The architect's ruling (4bfd5ad780): no clearGap — the latch stays,
+	// and the condition recovers as a lower bound (ADR-0016 layer 2).
+	if s, _ := holder.Snapshot(f62UID); s.Health != HealthGap {
+		t.Errorf("holder health = %q, want HealthGap still latched (clearGap was rejected — the count is a lower bound, not a fact)", s.Health)
 	}
 }

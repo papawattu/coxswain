@@ -199,7 +199,7 @@ var _ = Describe("F62: the blocked-action count is relayed into status", func() 
 		Expect(f62Blocks(loop).Message).To(ContainSubstring("3 action(s) blocked"))
 	})
 
-	It("writes UNKNOWN and clears the count when the stream cannot be trusted — never 0 (I32)", func() {
+	It("writes UNKNOWN and clears the count when the stream cannot be trusted and the count is 0 — never 0 (I32; ADR-0016 layer 2)", func() {
 		ns := f62Ns("f62-unknown")
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
 
@@ -208,21 +208,84 @@ var _ = Describe("F62: the blocked-action count is relayed into status", func() 
 		uid := f62NewLoop(ns, name)
 		r := f62Reconciler(audit)
 
-		// A real count first, so the clear is observable.
-		audit.Set(uid, alerts.Snapshot{Count: 4, Health: alerts.HealthHealthy, LatestTarget: "/a"})
+		// The stream re-attached over a window it cannot prove (a real gap),
+		// and nothing has been attributed to this Loop since: the evicted
+		// window cannot be ruled out, so 0 is NOT claimable and the condition
+		// is Unknown with the count cleared (I32).
+		audit.Set(uid, alerts.Snapshot{Count: 0, Health: alerts.HealthGap, Reason: alerts.ReasonStreamGap})
 		loop := s5aReconcile(r, ns, name)
-		Expect(loop.Status.Policy.BlockedCount).NotTo(BeNil())
-
-		// The stream re-attached over a window it cannot prove (a gap).
-		audit.Set(uid, alerts.Snapshot{Count: 4, Health: alerts.HealthGap, Reason: alerts.ReasonStreamGap})
-		loop = s5aReconcile(r, ns, name)
-		Expect(loop.Status.Policy.BlockedCount).To(BeNil(),
-			"an untrusted stream must clear the count rather than republish the last number or 0")
+		if loop.Status.Policy != nil {
+			Expect(loop.Status.Policy.BlockedCount).To(BeNil(),
+				"a gapped 0 must clear the count rather than publish 0 (a 'trustworthy 0' would be false)")
+		}
 		cond := f62Blocks(loop)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 		Expect(cond.Reason).To(Equal(alerts.ReasonStreamGap))
 		Expect(cond.Message).To(ContainSubstring("UNKNOWN, not zero"))
+	})
+
+	It("keeps a gapped count >0 True as a lower bound across a real gap (ADR-0016 layer 2)", func() {
+		ns := f62Ns("f62-gaplb")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "f62gaplb"
+		audit := newF62Audit()
+		uid := f62NewLoop(ns, name)
+		r := f62Reconciler(audit)
+
+		// A real count first, so the transition is observable.
+		audit.Set(uid, alerts.Snapshot{Count: 4, Health: alerts.HealthHealthy, LatestTarget: "/a"})
+		loop := s5aReconcile(r, ns, name)
+		Expect(loop.Status.Policy.BlockedCount).NotTo(BeNil())
+		Expect(f62Blocks(loop).Status).To(Equal(metav1.ConditionTrue))
+
+		// The stream re-attached over a window it cannot prove (a real gap):
+		// the observed 4 is a proven LOWER BOUND (a gap can only under-count),
+		// so the condition stays True, the count is published, and the message
+		// says "at least" plus the gap reason — the gap is surfaced, not
+		// hidden behind Unknown (the T-65 fail-dead case).
+		audit.Set(uid, alerts.Snapshot{Count: 4, Health: alerts.HealthGap, Reason: alerts.ReasonStreamGap, LatestTarget: "/a"})
+		loop = s5aReconcile(r, ns, name)
+		Expect(loop.Status.Policy.BlockedCount).NotTo(BeNil(),
+			"the lower bound is published: hiding a proven >0 behind Unknown is the fail-dead defect")
+		Expect(*loop.Status.Policy.BlockedCount).To(Equal(int64(4)))
+		cond := f62Blocks(loop)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue),
+			"an observed block is a proven block across a real gap")
+		Expect(cond.Reason).To(Equal(policyBlocksObservedReason),
+			"the True reason is BlocksObserved; the gap is surfaced in the message")
+		Expect(cond.Message).To(ContainSubstring("at least 4"),
+			"the count is rendered as a lower bound, not a fact")
+		Expect(cond.Message).To(ContainSubstring("LOWER BOUND"),
+			"the lower-bound nature is named in the message")
+		Expect(cond.Message).To(ContainSubstring("the stream re-attached"),
+			"the gap reason is surfaced in the message prose")
+	})
+
+	It("makes an unavailable count >0 a True lower bound too (the rule is uniform over degraded states)", func() {
+		ns := f62Ns("f62-unavail")
+		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) }()
+
+		name := "f62unavail"
+		audit := newF62Audit()
+		uid := f62NewLoop(ns, name)
+		r := f62Reconciler(audit)
+
+		// An engine death after an observed block must not stop hiding the
+		// block: the count is a lower bound and the block is real.
+		audit.Set(uid, alerts.Snapshot{Count: 2, Health: alerts.HealthUnavailable, Reason: alerts.ReasonStreamUnavailable})
+		loop := s5aReconcile(r, ns, name)
+		Expect(loop.Status.Policy.BlockedCount).NotTo(BeNil())
+		Expect(*loop.Status.Policy.BlockedCount).To(Equal(int64(2)))
+		cond := f62Blocks(loop)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		Expect(cond.Reason).To(Equal(policyBlocksObservedReason))
+		Expect(cond.Message).To(ContainSubstring("at least 2"))
+		Expect(cond.Message).To(ContainSubstring("unavailable"),
+			"the outage reason is surfaced in the message prose")
 	})
 
 	It("writes UNKNOWN with AuditStreamNoAlerts and names logPath=stdout (D111)", func() {

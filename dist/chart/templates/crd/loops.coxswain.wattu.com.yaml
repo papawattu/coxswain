@@ -1596,7 +1596,9 @@ spec:
                     description: |-
                       blockedCount is the number of actions the engine has blocked for this Loop
                       (ADR-0007 Q5 / C8). It is derived by the operator from the engine's alert
-                      stream; a relay outage must surface as "unknown", not zero (I32). +optional
+                      stream; a relay outage must surface as "unknown", not zero (I32). When the
+                      audit stream is degraded (a gap or outage) the count is a proven lower
+                      bound and the PolicyBlocked condition message says so (ADR-0016 layer 2). +optional
                     format: int64
                     type: integer
                   effectiveHash:

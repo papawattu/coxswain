@@ -1144,6 +1144,10 @@ exit 0
 // acceptance checks too — they run /verify as their working dir with no
 // operator control over their argv. import-agent carries a SECOND entry
 // for the source repo /agent-src/.git (different-owner, see its container).
+//
+// T-83 coupling: cloneCredScript's http.extraHeader occupies GIT_CONFIG
+// index 1 because this env holds safe.directory at index 0; do not
+// renumber (TestT83 pins both entries with real git).
 func verifyGitSafeEnv() []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "GIT_CONFIG_COUNT", Value: "1"},
@@ -1966,6 +1970,8 @@ echo "clone-base ok: %s"
 // holds safe.directory at index 0 with GIT_CONFIG_COUNT=1, so the header is
 // appended at index 1 and the count raised to 2 — overwriting index 0 would
 // drop safe.directory and the fetch would fail on the root-owned /verify.
+// http.extraHeader occupies GIT_CONFIG index 1 because the container env
+// holds safe.directory at index 0 (verifyGitSafeEnv); do not renumber.
 func cloneCredScript(repo, baseCommit string) string {
 	return fmt.Sprintf(`
 set -e

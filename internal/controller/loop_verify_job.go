@@ -1466,8 +1466,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// ONLY into the clone-base container (the operator's trusted container,
 	// never the agent's). The secret is a standard kubernetes.io/basic-auth
 	// secret (username + password keys); the cred script reads them and passes
-	// them to git as a basic-auth http.extraHeader (the S3a init-workspace
-	// pattern — nothing is written or persisted).
+	// them to git as a basic-auth http.extraHeader through GIT_CONFIG_* env
+	// (T-83: never on argv; nothing is written or persisted).
 	if loop.Spec.Workspace.GitCredentialSecret != "" {
 		cloneCt.VolumeMounts = append(cloneCt.VolumeMounts, corev1.VolumeMount{
 			Name: "git-cred", MountPath: "/git-cred", ReadOnly: true,
@@ -1959,17 +1959,27 @@ echo "clone-base ok: %s"
 // present: it reads username + password from /git-cred and builds the
 // Basic-auth header (S3a pattern: printf '%s:%s' username password |
 // base64 -w 0). Fetches ONLY baseCommit from origin.
+//
+// T-83: git gets the header through GIT_CONFIG_* env, never a
+// '-c http.extraHeader=...' flag (that put the token on the process argv,
+// which KubeArmor records). The container env (verifyGitSafeEnv) already
+// holds safe.directory at index 0 with GIT_CONFIG_COUNT=1, so the header is
+// appended at index 1 and the count raised to 2 — overwriting index 0 would
+// drop safe.directory and the fetch would fail on the root-owned /verify.
 func cloneCredScript(repo, baseCommit string) string {
 	return fmt.Sprintf(`
 set -e
 # Build the basic-auth header from the two mounted secret files (S3a pattern).
 AUTH="Authorization: Basic $(printf '%%s:%%s' "$(cat /git-cred/username)" "$(cat /git-cred/password)" | base64 -w 0)"
+# The header reaches git as env (index 1; index 0 is the container's
+# safe.directory), never on a process argv.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=http.extraHeader GIT_CONFIG_VALUE_1="$AUTH"
 rm -rf /verify/*
 mkdir -p /verify
 cd /verify
 git init -q
 git remote add origin %s
-git -c http.extraHeader="$AUTH" fetch -q --depth=1 origin %s
+git fetch -q --depth=1 origin %s
 git checkout -q --detach FETCH_HEAD
 echo "clone-base ok"
 `, shellQuote(repo), shellQuote(baseCommit))

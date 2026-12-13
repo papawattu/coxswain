@@ -1195,12 +1195,19 @@ needed; `buildCloneJob`), and the agent container never mounts it (ADR-0006:
 zero credentials in the agent). The agent container therefore holds no model
 key and no git credential at runtime, and the pod sets
 `shareProcessNamespace: false`, so the phase-init container runs in its own
-PID namespace — the agent cannot see its processes or read its memory. Two
-caveats about the clone step, both recorded in the code:
-the Basic-auth header built from the credential is visible in the clone
-git process's argv for that one command (a known limitation noted in
-`buildWorkspaceInitContainer`), and the credential is readable in-process by
-the clone container itself while it runs. The agent container also carries no
+PID namespace — the agent cannot see its processes or read its memory. No
+operator-built script puts a credential on a process argv (T-83): the
+clone Job, the deliver Job and the verify Job's clone-base hand the
+Basic-auth header to git through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
+`GIT_CONFIG_VALUE_n` env (`http.extraHeader`), and the deliver push
+container's provider-API `curl` calls read their `Authorization` header from
+a mode-0600 config file (`curl -K /run/loop-auth/curl.conf`) on a
+memory-backed `deliver-auth` emptyDir mounted in that container only. One
+caveat remains: the credential is readable in-process (in the script's env
+and memory) by the operator's own clone/deliver/verify container while it
+runs. User-authored acceptance checks are not operator-built; the KubeArmor
+relay redacts credential values from every alert before any sink (T-82). The
+agent container also carries no
 service-account token: the pod sets `automountServiceAccountToken: false`
 explicitly (asserted in `loop_c1_hardening_test.go`), so the agent has no API-server
 identity at all.

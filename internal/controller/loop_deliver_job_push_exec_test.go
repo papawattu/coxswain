@@ -161,6 +161,7 @@ func TestDeliverPushScriptExecutes(t *testing.T) {
 	termFile := filepath.Join(t.TempDir(), "termination-log")
 	pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 	pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+	pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 	// Override ONLY the API base (the curl calls): the script records the
 	// fake API's html_url as prURL.
@@ -609,6 +610,7 @@ func TestDeliverPushScriptRefusesDefaultBranch(t *testing.T) {
 	termFile := filepath.Join(t.TempDir(), "termination-log")
 	pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 	pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+	pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 	wantAPIBase := "'" + deliverAPIBase(repoURL, deliverProviderGitea) + "'"
 	if !strings.Contains(pushScript, wantAPIBase) {
@@ -713,6 +715,7 @@ func TestDeliverPushScriptRefusesWhenDefaultBranchLookupFails(t *testing.T) {
 		termFile := filepath.Join(t.TempDir(), "termination-log")
 		pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 		pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+		pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 		pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 		wantAPIBase := "'" + deliverAPIBase(repoURL, deliverProviderGitea) + "'"
 		if !strings.Contains(pushScript, wantAPIBase) {
@@ -862,6 +865,7 @@ func TestDeliverPushScriptRecordsTopLevelJSONFields(t *testing.T) {
 	termFile := filepath.Join(t.TempDir(), "termination-log")
 	pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 	pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+	pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 	wantAPIBase := "'" + deliverAPIBase(repoURL, deliverProviderGitea) + "'"
 	if !strings.Contains(pushScript, wantAPIBase) {
@@ -910,6 +914,7 @@ func TestDeliverPushScriptRecordsTopLevelJSONFields(t *testing.T) {
 	termFile2 := filepath.Join(t.TempDir(), "termination-log")
 	pushScript2 = strings.ReplaceAll(pushScript2, deliverScratchPath, scratch2)
 	pushScript2 = strings.ReplaceAll(pushScript2, "/workspace-creds", credsDir)
+	pushScript2 = strings.ReplaceAll(pushScript2, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	pushScript2 = strings.ReplaceAll(pushScript2, "/dev/termination-log", termFile2)
 	pushScript2 = strings.ReplaceAll(pushScript2, wantAPIBase, "'"+apiBase2+"'")
 	pushPath2 := filepath.Join(t.TempDir(), "push2.sh")
@@ -1033,6 +1038,7 @@ func TestF96PushIgnoresOpenPRForOtherBranch(t *testing.T) {
 		termFile := filepath.Join(t.TempDir(), "termination-log")
 		pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 		pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+		pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 		pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 		wantAPIBase := "'" + deliverAPIBase(testGiteaExampleRepoURL, deliverProviderGitea) + "'"
 		if !strings.Contains(pushScript, wantAPIBase) {

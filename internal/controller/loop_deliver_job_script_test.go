@@ -121,7 +121,8 @@ func TestDeliverCloneImportScriptsInSequence(t *testing.T) {
 	}
 
 	// Push script credential ordering (kind-run s6b finding): the git push
-	// line uses $AUTH via -c http.extraHeader, so the AUTH assignment must
+	// uses $AUTH (T-83: through the exported GIT_CONFIG_VALUE_0, set right
+	// after the assignment), so the AUTH assignment must
 	// come BEFORE the push in the script. A push line preceding the AUTH
 	// definition dies under set -u ('AUTH: parameter not set') before
 	// anything is pushed. The envtests never execute the scripts — this is
@@ -142,9 +143,10 @@ func TestDeliverCloneImportScriptsInSequence(t *testing.T) {
 		t.Fatalf("push script references $AUTH (push at offset %d) before the AUTH assignment (offset %d); set -u kills the push with 'AUTH: parameter not set'", pushIdx, authIdx)
 	}
 	// NO reference to $AUTH anywhere before its assignment: the API auth
-	// header line (API_AUTH=... $AUTH) is a second use the s6b kind run
-	// proved kills the container under set -u. The push-line check above
-	// would pass while the API_AUTH line still precedes the assignment.
+	// setup (T-83: the curl config file write, "Authorization: Basic $AUTH")
+	// is a second use the s6b kind run proved kills the container under set
+	// -u. The push-line check above would pass while that line still
+	// precedes the assignment.
 	before := pushScript[:authIdx]
 	if refIdx := strings.Index(before, "$AUTH"); refIdx >= 0 {
 		t.Fatalf("push script references $AUTH (offset %d) before the AUTH assignment (offset %d); set -u kills the container before anything runs", refIdx, authIdx)

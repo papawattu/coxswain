@@ -7411,16 +7411,18 @@ func (r *LoopReconciler) deliverPushImage() string {
 // Secret with keys 'username' and 'password', the same shape as the samples
 // 'samples-git-cred') is mounted read-only into THIS container ONLY, at
 // /workspace-creds/. Only the fetch needs it: the script builds a Basic-auth
-// header from the mounted files and passes it to that ONE git invocation as
-// -c http.extraHeader="Authorization: Basic $AUTH". Nothing is written and
-// nothing is persisted — a -c flag lives only for that one command (git's
-// credential helpers were not usable here: the 'store' helper writes a lock
-// and erases the entry on success, which a read-only mount refuses with
-// 'unable to get credential storage lock', and an inline '!sh -c' helper is
-// not parsed by busybox ash). The header is visible in that one process's
-// argv inside the clone container only (known limitation, noted in the PR);
-// the agent's workspace carries no credential and the agent container never
-// mounts the credential volume (asserted by the S3a envtest spec).
+// header from the mounted files and, right before the fetch, exports it as
+// git's GIT_CONFIG_COUNT/KEY_0/VALUE_0 env (http.extraHeader; T-83,
+// gitBasicAuthEnv). The token is in the clone script's process env, never on
+// any process argv (/proc/<pid>/cmdline, which KubeArmor records — the old
+// '-c http.extraHeader=...' flag put it there). Nothing is written and
+// nothing is persisted: the env lives only in that shell and its git
+// children (git's credential helpers were not usable here: the 'store'
+// helper writes a lock and erases the entry on success, which a read-only
+// mount refuses with 'unable to get credential storage lock', and an inline
+// '!sh -c' helper is not parsed by busybox ash). The agent's workspace
+// carries no credential and the agent container never mounts the credential
+// volume (asserted by the S3a envtest spec).
 func (r *LoopReconciler) workspaceInitContainer(loop *coxv1alpha1.Loop) corev1.Container {
 	gitImage := r.workspaceGitImage()
 	var initMounts []corev1.VolumeMount
@@ -7468,16 +7470,16 @@ func (r *LoopReconciler) buildWorkspaceInitContainer(loop *coxv1alpha1.Loop, git
 	// (the len(mounts) == 2 check was fragile: any second mount would
 	// silently switch the credential on). When a gitCredentialSecret is
 	// declared, the fetch gets a Basic-auth header built by the script from
-	// the mounted files (authLine, below): only the fetch invocation carries
-	// it. A -c flag lives only for that one command — nothing is written and
-	// nothing is persisted (the credential helpers were not usable: 'store'
-	// writes a lock and erases the entry on success, a read-only mount
-	// refuses that; an inline '!sh -c' helper is not parsed by busybox ash).
+	// the mounted files (authLine, below), exported right before the fetch as
+	// git's GIT_CONFIG_* env (gitBasicAuthEnv, T-83) — never a -c flag, which
+	// would put the token on the process argv. Nothing is written and nothing
+	// is persisted (the credential helpers were not usable: 'store' writes a
+	// lock and erases the entry on success, a read-only mount refuses that;
+	// an inline '!sh -c' helper is not parsed by busybox ash).
 	authLine := ""
-	fetchCred := ""
 	if loop.Spec.Workspace.GitCredentialSecret != "" {
-		authLine = "AUTH=$(printf '%s:%s' \"$(cat " + workspaceCredsMount + "/" + workspaceCredsUsernameKey + ")\" \"$(cat " + workspaceCredsMount + "/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n"
-		fetchCred = gitBasicAuthHeader
+		authLine = "AUTH=$(printf '%s:%s' \"$(cat " + workspaceCredsMount + "/" + workspaceCredsUsernameKey + ")\" \"$(cat " + workspaceCredsMount + "/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n" +
+			gitBasicAuthEnv + "\n"
 	}
 	// GIT_TERMINAL_PROMPT=0: never prompt (the clone container has no TTY; a
 	// missing credential must fail the clone, not hang).
@@ -7555,7 +7557,7 @@ mkdir -p "${DEST}"
 
 git ` + safeDir + ` init "${DEST}"
 git -C "${DEST}" ` + safeDir + ` remote add origin "${REPO}"
-` + authLine + `  git ` + safeDir + ` -C "${DEST}" -c user.name=coxswain -c user.email=coxswain@localhost` + fetchCred + ` fetch origin "${REF}"
+` + authLine + `  git ` + safeDir + ` -C "${DEST}" -c user.name=coxswain -c user.email=coxswain@localhost fetch origin "${REF}"
 git -C "${DEST}" ` + safeDir + ` checkout --detach FETCH_HEAD
 mkdir -p "${DEST}/.coxswain"
 SHA=$(git -C "${DEST}" ` + safeDir + ` rev-parse HEAD)

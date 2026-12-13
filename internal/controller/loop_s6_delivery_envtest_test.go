@@ -122,7 +122,9 @@ func s6EgressProxyAllows(ns, name string) []string {
 // evidence), with the loop name's delivery branch derived from the
 // branchPrefix default. It returns the reconciler (the S5a helper builds
 // its own) and the fresh Succeeded Loop.
-func s6Succeeded(name, ns string, repo string) *LoopReconciler {
+// mutate (optional) adjusts the Loop before it is created (T-83: a deliver
+// Loop with no git credential).
+func s6Succeeded(name, ns string, repo string, mutate ...func(*coxv1alpha1.Loop)) *LoopReconciler {
 	ctx := context.Background()
 	r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 	s5aEnsureSandbox(ns, name)
@@ -130,6 +132,9 @@ func s6Succeeded(name, ns string, repo string) *LoopReconciler {
 	// creation path — drive it manually here: bootstrap to Planning, pin the
 	// base commit, advance through the phases).
 	loop := s6Loop(name, ns, repo)
+	for _, m := range mutate {
+		m(loop)
+	}
 	Expect(k8sClient.Create(ctx, loop)).To(Succeed())
 	s6Reconcile(r, ns, name) // Pending -> Planning
 	// Pin status.baseCommit BEFORE the first reconcile: envtest has no Job

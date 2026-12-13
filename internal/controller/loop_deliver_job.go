@@ -909,6 +909,12 @@ func (r *LoopReconciler) ensureDeliverJob(ctx context.Context, loop *coxv1alpha1
 	err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: loop.Namespace}, existing)
 	switch {
 	case apierrors.IsNotFound(err):
+		// T-79: a failed Job is deleted by its TTL after 24h. The recorded
+		// DeliveryFailed stands (one Job per verifiedCommit, D64): only the
+		// redeliver annotation, which clears the condition, runs it again.
+		if deliveryFailed(loop) {
+			return false, nil
+		}
 		// I72: hold the deliver Job until the egress proxy is Ready when
 		// delivery traverses the proxy. The clone-base container fetches the
 		// base ref's commit over the network (through the egress proxy for an
@@ -965,6 +971,12 @@ func (r *LoopReconciler) ensureDeliverJob(ctx context.Context, loop *coxv1alpha1
 		}
 		return r.deliverJobOutcome(loop, existing)
 	}
+}
+
+// deliveryFailed reports a recorded terminal DeliveryFailed.
+func deliveryFailed(loop *coxv1alpha1.Loop) bool {
+	c := apimeta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.DeliveredCondition)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == coxv1alpha1.ReasonDeliveryFailed
 }
 
 // deliverJobOutcome maps a same-commit deliver Job to (requeue, error):
@@ -1091,8 +1103,9 @@ func (r *LoopReconciler) buildDeliverJobSpec(loop *coxv1alpha1.Loop) batchv1.Job
 	never := corev1.RestartPolicyNever
 	deliverJobFalse := false
 	jobSpec := batchv1.JobSpec{
-		BackoffLimit:          &backoff,
-		ActiveDeadlineSeconds: &deadline,
+		TTLSecondsAfterFinished: jobTTL(),
+		BackoffLimit:            &backoff,
+		ActiveDeadlineSeconds:   &deadline,
 		Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: deliverJobLabels(loop.Name)},
 			Spec: corev1.PodSpec{
@@ -2059,6 +2072,20 @@ func (r *LoopReconciler) deliverReadbackChanged(ctx context.Context, loop *coxv1
 	// Idempotent: a recorded delivery FOR THIS COMMIT is terminal (the read
 	// is done; a new commit re-delivers via the stale guard).
 	if loop.Status.Delivery != nil && loop.Status.Delivery.Commit == loop.Status.CurrentVerify.VerifiedCommit {
+		return false, nil
+	}
+	// T-79: read only while a Job for THIS pin exists. A deleted Job's pod
+	// (stale-pin delete, TTL) can linger for a moment; its termination message
+	// must not record DeliveryFailed for the current pin, which is final once
+	// the Job is absent.
+	job := &batchv1.Job{}
+	if err := r.Get(ctx, types.NamespacedName{Name: deliverJobName(loop.Name), Namespace: loop.Namespace}, job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get deliver Job for read-back of %s: %w", loop.Name, err)
+	}
+	if job.Annotations[verifyCommitAnnotation] != loop.Status.CurrentVerify.VerifiedCommit {
 		return false, nil
 	}
 	// Find the deliver Job's pod (pod-blind: list by the deliver-for label).

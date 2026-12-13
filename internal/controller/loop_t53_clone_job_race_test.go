@@ -257,7 +257,7 @@ var _ = Describe("T-53: cleanupCloneJob must not delete a clone pod the Job has 
 			t53Reconcile(r, ns, name)
 			Expect(t53ListClonePods(ns, name)).To(BeEmpty(),
 				"no new clone pod: the Succeeded Job is terminal and the operator does not re-create the Job after the pin")
-			t53CloneJob(ns, name) // still present (evidence, GC'd with the Loop via the owner ref)
+			t53CloneJob(ns, name) // still present (evidence until its 24h TTL, T-79)
 			Expect(t53SandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning),
 				"the gate stays open across re-reconciles (no flap)")
 		}

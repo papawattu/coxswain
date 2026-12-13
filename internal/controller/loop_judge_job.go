@@ -500,8 +500,9 @@ func (r *LoopReconciler) buildJudgeJob(loop *coxv1alpha1.Loop) (*batchv1.Job, er
 			Labels:    judgeJobLabels(loop.Name),
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoff,
-			ActiveDeadlineSeconds: &deadline,
+			TTLSecondsAfterFinished: jobTTL(),
+			BackoffLimit:            &backoff,
+			ActiveDeadlineSeconds:   &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: judgeJobLabels(loop.Name),

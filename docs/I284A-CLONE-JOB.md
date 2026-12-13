@@ -111,7 +111,8 @@ recreates the Job; the I73 wipe re-clones from the new URL.
   pod is fenced by its own netpol instead.
 - The clone netpol is cleaned up once `status.baseCommit` is pinned **and**
   the clone Job has recorded a terminal outcome (T-53) (the clone will never
-  run again); the Job itself is left as evidence, like the deliver Job.
+  run again); the Job itself is left as evidence, like the deliver Job, until
+  its TTL deletes it 24h after it finishes.
 
 **Surfacing.**
 

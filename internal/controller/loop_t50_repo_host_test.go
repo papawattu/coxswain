@@ -30,7 +30,7 @@ import (
 // A byte comparison (not a Contains) catches any accidental rewording — the
 // rewording is only allowed when the host clause is present.
 const (
-	t50PreT50CloneMsg   = "the clone Job t50clone-clone failed (the git clone did not complete within its retries); the sandbox is held Suspended; delete the clone Job to re-run the clone"
+	t50PreT50CloneMsg   = "the clone Job t50clone-clone failed (the git clone did not complete within its retries); the sandbox is held Suspended; delete the clone Job to re-run the clone now (a finished Job expires after 24h and the clone then runs again)"
 	t50PreT50DeliverMsg = "deliver Job t50deliver-deliver failed (no retry: one Job per verifiedCommit; re-run delivery with the coxswain.io/redeliver annotation — I52)"
 	t50PreT50VerifyMsg  = "the verify Job failed before the acceptance checks ran (no check init terminated; the Job condition is Failed) — the verify infrastructure failed, not the agent's work"
 )

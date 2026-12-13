@@ -239,6 +239,10 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 		Expect(k8sClient.Update(ctx, loop)).To(Succeed())
 		loop = c2GetLoop(name)
 		loop.Status.Phase = coxv1alpha1.LoopPhaseSucceeded
+		// The claim's lessonsAvailable is recorded before the Loop can reach
+		// Succeeded; a pass without it records MemoryWriteSkipped, which is
+		// final (T-79).
+		loop.Status.Progress = &coxv1alpha1.ProgressStatus{LessonsAvailable: true}
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		reconcile(r, name)
 		dj := &batchv1.Job{}
@@ -246,9 +250,6 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 		carryPlacement(dj.Spec.Template.Spec, c2SelectorA, []corev1.Toleration{c2Toleration})
 
 		By("the memory-writer Job (a qualifying terminal outcome: Succeeded + lessonsAvailable)")
-		loop = c2GetLoop(name)
-		loop.Status.Progress = &coxv1alpha1.ProgressStatus{LessonsAvailable: true}
-		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		reconcile(r, name)
 		mj := &batchv1.Job{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-memory-write-1", Namespace: ns}, mj)).To(Succeed())

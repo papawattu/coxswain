@@ -267,6 +267,18 @@ kubectl cox logs <loop> --component verify   # the verify Job log
 kubectl cox logs <loop> --component deliver  # the deliver Job log
 ```
 
+**Finished Jobs are deleted after 24 hours** (`ttlSecondsAfterFinished`), with
+their pods and pod logs: the verify, clone, deliver, judge and memory-writer
+Jobs. Read or save a Job's log within that time. What the operator recorded on
+the Loop (status and conditions) stays. A failed delivery is not retried when
+its Job expires; use the `coxswain.io/redeliver` annotation.
+
+A first clone that failed (`WorkspaceCloneFailed`) is the exception: the
+operator creates the clone Job again once the old one has expired, so the held
+Loop is retried at most once every 24 hours. Delete the clone Job to retry at
+once. To stop the retries, fix the repository, ref or credential, or delete the
+Loop.
+
 ---
 
 ## Shared memory storage (Phase 5)

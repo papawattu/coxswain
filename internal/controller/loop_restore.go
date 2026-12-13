@@ -1463,4 +1463,10 @@ func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int) {
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseFailed))
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseSucceeded))
+	// T-79: these outcomes also describe discarded work, and each stops its
+	// Job from being created again.
+	clearCondition(loop, memoryWriterConditionType)
+	if deliveryFailed(loop) {
+		clearCondition(loop, coxv1alpha1.DeliveredCondition)
+	}
 }

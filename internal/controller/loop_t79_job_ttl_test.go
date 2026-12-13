@@ -72,3 +72,17 @@ func TestRollbackClearsJobOutcomes(t *testing.T) {
 		t.Error("the recorded DeliveryFailed must be cleared, so the re-run can deliver")
 	}
 }
+
+// A recorded DeliveryFailed goes on a rollback even when the delivery record
+// names the restored commit (T-79 with T-80's commit rule).
+func TestRollbackClearsDeliveryFailedForTheRestoredCommit(t *testing.T) {
+	loop := &coxv1alpha1.Loop{}
+	loop.Status.Delivery = &coxv1alpha1.DeliverStatus{Commit: s6HeadCommit}
+	setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionFalse, coxv1alpha1.ReasonDeliveryFailed, "x")
+
+	resetAfterRollback(loop, 0, s6HeadCommit)
+
+	if deliveryFailed(loop) {
+		t.Error("the recorded DeliveryFailed must be cleared, so the re-run can deliver")
+	}
+}

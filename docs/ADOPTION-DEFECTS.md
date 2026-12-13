@@ -192,3 +192,35 @@ checks exit 0), and found the defect below.
   it in the PR body; each check bounds its own termination message to its
   end.
 - **Status:** fixed by T-73 (2026-12-13; not yet in a release).
+## Run 2026-12-13: lint findings only in post-delivery CI (T-72, T-76)
+
+The remote builder's Loops declare their checks in the task body's checks
+block, and none of them runs the project lint: tasks declared `make lint`
+out of verify (T-76's AC4: "prove host-side and paste"). Lint findings then
+appeared in GitHub CI only after delivery: T-72 spent its round 1 on a lint
+finding (#642), and its round-2 fix moved the unparam finding to `delFn`
+(#649); T-76 repeated it. A probe Loop then ran `make lint` as a declared
+check on the homelab cluster (operator `b76e09c`, `main` `e0bb3c7`; T-78's
+BEFORE capture).
+
+### T-78 — the project lint cannot run as a verify check
+
+- **Symptom:** `make lint` as a declared check fails before linting:
+  `mkdir: cannot create directory '/verify/bin': Read-only file system`
+  (`make: *** [Makefile:722: /verify/bin] Error 1`). No module fetch was
+  attempted, so lint findings are seen only in post-delivery CI.
+- **Root cause:** the Makefile's tool directory is `LOCALBIN ?= $(shell
+  pwd)/bin` (`Makefile:720`), under the checkout, which every check container
+  mounts read-only by design (F53, `internal/controller/loop_verify_job.go`).
+  `make lint` also runs a container (`standard-agent-runtime-lint`) and
+  `shellcheck`, which no verify pod has, and the default verify image has no
+  golangci-lint.
+- **Slice:** T-78.
+- **Proposed fix:** an operator-built verify-go check image
+  (`images/verify-go/`) ships the project's custom golangci-lint (built by
+  `make golangci-lint`) and warm module/build caches; the standard dogfood
+  checks block (`docs/QUICKSTART.md`) declares a version guard (the image's
+  linter == the worktree's `GOLANGCI_LINT_VERSION`) and `golangci-lint run`
+  for the root module and `runner/`. The container lint and `shellcheck` stay
+  in CI.
+- **Status:** in progress (builder-1, T-78).

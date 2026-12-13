@@ -600,6 +600,15 @@ docker-push: ## Push docker image with the manager.
 	@IMG="$(IMG)" TARGET=docker-push hack/require-img.sh
 	$(CONTAINER_TOOL) push ${IMG}
 
+# T-78: the verify-go check image (images/verify-go): the default Go verify
+# image plus the project's custom golangci-lint (built by `make golangci-lint`
+# inside the image) and warm caches, for the dogfood Loops' declared lint
+# checks (docs/QUICKSTART.md). BuildKit reads images/verify-go/Dockerfile.dockerignore.
+VERIFY_GO_IMG ?= coxswain-verify-go:dev
+.PHONY: docker-build-verify-go
+docker-build-verify-go: ## Build the verify-go check image (pinned golangci-lint + warm caches).
+	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build -f images/verify-go/Dockerfile -t $(VERIFY_GO_IMG) .
+
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
 # - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/

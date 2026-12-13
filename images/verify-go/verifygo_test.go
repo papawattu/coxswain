@@ -342,3 +342,22 @@ func TestWrapperPassesThroughWithoutSeeding(t *testing.T) {
 		}
 	})
 }
+
+// `make docker-build-verify-go` builds this image from the repo root with
+// BuildKit (the image's own Dockerfile.dockerignore needs it).
+func TestMakefileBuildsTheVerifyGoImage(t *testing.T) {
+	mk := readRepoFile(t, "Makefile")
+	m := regexp.MustCompile(`(?ms)^docker-build-verify-go:[^\n]*\n((?:\t[^\n]*\n)+)`).FindStringSubmatch(mk)
+	if m == nil {
+		t.Fatalf("Makefile has no docker-build-verify-go target")
+	}
+	recipe := m[1]
+	for _, w := range []string{"DOCKER_BUILDKIT=1", "-f images/verify-go/Dockerfile", "$(VERIFY_GO_IMG)"} {
+		if !strings.Contains(recipe, w) {
+			t.Errorf("docker-build-verify-go recipe lacks %q:\n%s", w, recipe)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^VERIFY_GO_IMG \?= \S+`).MatchString(mk) {
+		t.Errorf("Makefile has no overridable VERIFY_GO_IMG ?= default")
+	}
+}

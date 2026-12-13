@@ -15,6 +15,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -291,6 +292,37 @@ var _ = Describe("T-80: a completed rollback re-verifies the restored commit", f
 		// Terminating on a finalizer.
 		Expect(apierrors.IsNotFound(err) || (err == nil && got.DeletionTimestamp != nil)).To(BeTrue(),
 			"the pre-rollback judge Job must be deleted: %v", err)
+	})
+
+	// A rollback can be asked for while the Loop is held for delivery, or after
+	// one: neither record may stand for the restored commit's re-verify.
+	It("does not open delivery before the re-verify, whatever the old conditions said", func() {
+		ns, name, r := t80Setup(ctx)
+		l0 := d84bGetLoop(ctx, ns, name)
+		l0.Spec.Delivery = &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModePullRequest}
+		Expect(k8sClient.Update(ctx, l0)).To(Succeed())
+		d84bStatusUpdate(ctx, ns, name, func(l *coxv1alpha1.Loop) {
+			setCondition(l, string(coxv1alpha1.LoopPhaseVerifying), metav1.ConditionTrue,
+				coxv1alpha1.ReasonVerifyingDelivering, "held for delivery")
+			setCondition(l, coxv1alpha1.DeliveredCondition, metav1.ConditionTrue,
+				coxv1alpha1.ReasonDelivered, "delivered the discarded commit")
+			l.Status.Delivery = &coxv1alpha1.DeliverStatus{Commit: t80OtherPin}
+		})
+
+		d84bCompleteRollback(r, ns, name)
+		after := d84bGetLoop(ctx, ns, name)
+		requested, why := deliveryRequested(after)
+		Expect(requested).To(BeFalse(), why)
+		Expect(apimeta.FindStatusCondition(after.Status.Conditions, coxv1alpha1.DeliveredCondition)).To(BeNil(),
+			"the record is for another commit")
+	})
+
+	It("keeps the Delivered condition when the restored commit is the delivered one", func() {
+		loop := &coxv1alpha1.Loop{}
+		setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionTrue, coxv1alpha1.ReasonDelivered, "x")
+		loop.Status.Delivery = &coxv1alpha1.DeliverStatus{Commit: s5aHeadCommit}
+		resetAfterRollback(loop, 0, s5aHeadCommit)
+		Expect(apimeta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.DeliveredCondition)).NotTo(BeNil())
 	})
 
 	It("holds the re-verify Job until the egress proxy is Ready", func() {

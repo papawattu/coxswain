@@ -711,9 +711,10 @@ func (r *LoopReconciler) deliverClearDeliveredCondition(loop *coxv1alpha1.Loop) 
 // gate re-created the Job on every in-progress pass — stopWorkloadsForRestore
 // deletes it and ensureDeliverAndSettle (which runs after the restore step, not
 // behind its hold) created it again in the same pass, because the pin is
-// deliberately kept until the completion. The completion itself clears the pin
+// deliberately kept until the completion. The completion clears the pin
 // (clearVerifyPinAtRestore) before the deliver step runs, so the queued delivery
-// is dropped from the first in-progress pass and never comes back.
+// is dropped. A rollback then re-pins the restored commit at phase Verifying,
+// where delivery stays closed until that commit's verify passes.
 func deliveryRequested(loop *coxv1alpha1.Loop) (bool, string) {
 	return deliveryRequestedIgnoringRestoreHold(loop, false)
 }
@@ -874,8 +875,9 @@ type deliverOutcome struct {
 const deliverRestoreHoldMessage = "deliver Job held: a workspace restore is in progress (the pinned commit names the workspace the restore is replacing, so no delivery is made for it while the restore runs)"
 
 // clearRestoreDeliverHold removes the hold this file published once it no
-// longer applies — the restore completed (the completion clears the pin, so
-// delivery has nothing to do) or was rejected. Only OUR message is removed: a
+// longer applies — the restore completed (a rollback re-pins the restored
+// commit and verifies it again; a fork seed or lost-PVC restore leaves no pin)
+// or was rejected. Only OUR message is removed: a
 // Delivered=False set by the I72 proxy hold or by a Job outcome stays.
 func clearRestoreDeliverHold(loop *coxv1alpha1.Loop) {
 	c := apimeta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.DeliveredCondition)

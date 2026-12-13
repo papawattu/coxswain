@@ -1511,7 +1511,10 @@ func (r *LoopReconciler) rollbackPin(ctx context.Context, loop *coxv1alpha1.Loop
 // once. The terminal Failed/Succeeded conditions describe discarded work.
 //
 // T-80: it also pins the restored commit, without which no verify Job is
-// created, and resets the per-pin infra counters (I65 P1-B).
+// created, and resets the per-pin infra counters (I65 P1-B). The delivery
+// records of the discarded work go too: a surviving Verifying=True/Delivering
+// would open delivery before the re-verify, and a Delivered condition for
+// another commit would end the next delivery hold at once.
 func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int, verifiedCommit string) {
 	loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: verifiedCommit}
 	if loop.Status.Verify != nil {
@@ -1523,4 +1526,8 @@ func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int, verifiedCommit st
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseFailed))
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseSucceeded))
+	clearCondition(loop, string(coxv1alpha1.LoopPhaseVerifying))
+	if loop.Status.Delivery == nil || loop.Status.Delivery.Commit != verifiedCommit {
+		clearCondition(loop, coxv1alpha1.DeliveredCondition)
+	}
 }

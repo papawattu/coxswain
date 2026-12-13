@@ -104,7 +104,7 @@ Ticked in `docs/REVIEW-PHASE1-R46.md` by this commit:
   is disabled (scratch-worktree mutation, recorded in the PR). The sample's header says the model
   fields must be set.
 
-- [ ] **I213: the homelab k3s verify-cni with D103 is UNPROVEN only because of pi12, and no deployed operator has measured k3s yet**
+- [x] **I213: the homelab k3s verify-cni with D103 is UNPROVEN only because of pi12, and no deployed operator has measured k3s yet** (3aca88b)
 
   **Where:** `.samples/verify-cni-20261104/homelab-k3s-d103.txt` (log 16:56Z; #392
   issuecomment-6636659574), run from merged main `a6f469b` with the owner's approval:

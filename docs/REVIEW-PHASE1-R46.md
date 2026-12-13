@@ -204,7 +204,7 @@ AGENTS I68).
   split-recipe shell, its output is in the fix PR; the `python:3.13-alpine` line is either a
   pull-then-load or an explicit precondition check.
 
-- [ ] **I206: the homelab k3s verify-cni gave all-37 `UNRESOLVED(refused)` including 1.1.1.1:443, and the operator would hold every Loop there**
+- [x] **I206: the homelab k3s verify-cni gave all-37 `UNRESOLVED(refused)` including 1.1.1.1:443, and the operator would hold every Loop there** (3aca88b)
 
   **Where:** log 11-04 09:48Z: "verify-cni: … homelab k3s FAIL/UNPROVEN: all 37 targets
   UNRESOLVED(refused) incl EXTERNAL 1.1.1.1:443 (.samples/verify-cni-20261104/homelab-k3s.txt);

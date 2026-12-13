@@ -162,4 +162,4 @@ checks exit 0), and found the defect below.
 - **Proposed fix:** record each check's output on a passing verify and show
   it in the PR body; each check bounds its own termination message to its
   end.
-- **Status:** open (T-73 in review).
+- **Status:** fixed by T-73 (2026-12-13; not yet in a release).

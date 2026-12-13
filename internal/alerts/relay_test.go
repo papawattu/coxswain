@@ -527,6 +527,13 @@ func TestRelayReattachResyncLogsOutcomeLine(t *testing.T) {
 // gap outcome line when its first non-replayed line arrives, and never the
 // resync line. The health stays Unknown (ReasonStreamGap) — the existing
 // TestRelayGapAfterReattach pins the health, this spec pins the LOG.
+//
+// T-85: the third attach is held open until the test ends. scriptedSource
+// repeats its last attachment, so without the hold a third attach re-reads
+// c — by then the last accepted line — and correctly logs a resync, which
+// raced the assertion below (16/300 FAIL under CPU load, every failure at
+// followCount 3). The spec waits for that held third attach, so the second
+// (gap) attach has fully ended before the log is checked.
 func TestRelayReattachGapLogsOutcomeLine(t *testing.T) {
 	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	t1, t2, t3 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second)
@@ -536,6 +543,7 @@ func TestRelayReattachGapLogsOutcomeLine(t *testing.T) {
 	src := &scriptedSource{attaches: []attachment{
 		{lines: []string{a, anchor}},
 		{lines: []string{c}},
+		{gate: make(chan struct{})}, // never closed: held until ctx ends
 	}}
 	relay := f62NewRelay(src)
 	lg, buf := v1LogBuffer()
@@ -544,6 +552,9 @@ func TestRelayReattachGapLogsOutcomeLine(t *testing.T) {
 
 	waitFor(t, "the gap outcome line at V(1)", func() bool {
 		return strings.Contains(buf.String(), "gap: last accepted line not present in the re-read")
+	})
+	waitFor(t, "the held third attach (the gap attach has ended)", func() bool {
+		return src.followCount() >= 3
 	})
 	if got := buf.String(); strings.Contains(got, "resynced at the last accepted line") {
 		t.Errorf("a gap re-attach must not log the resync outcome:\n%s", got)

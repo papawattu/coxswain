@@ -129,9 +129,11 @@ func foreignKaptOwner() *metav1.OwnerReference {
 }
 
 // newBranchClient builds a fake client seeded with objs and with the given
-// Get/Delete interceptors applied to KubeArmorPolicy GVK objects (nil = pass
-// through). This is the per-test error-injection stand-in for the apiserver's
-// Get/Delete failures the cleanup branches must wrap or tolerate.
+// Get/Create/Delete interceptors applied to KubeArmorPolicy GVK objects (nil
+// = pass through). This is the per-test error-injection stand-in for the
+// apiserver's Get/Create/Delete failures the cleanup branches must wrap or
+// tolerate. delFn is exercised by the egress/judge "Delete error" and "Delete
+// NotFound" specs, which inject the delete failure through the interceptor.
 func newBranchClient(t *testing.T, objs []client.Object, getFn, createFn, delFn func(context.Context, client.WithWatch) error) client.Client {
 	t.Helper()
 	icpt := interceptor.Funcs{}
@@ -439,7 +441,12 @@ func TestCleanupEgressProxyKaptBranches(t *testing.T) {
 
 	t.Run("Delete error (non-NotFound): wrapped", func(t *testing.T) {
 		boom := errors.New("delete exploded")
-		e := &KubeArmorEnforcer{Client: withDeleteError(t, boom, newBranchKapt(egressKaptName, loopKaptOwner()))}
+		// delFn interceptor injects the Delete error the branch must wrap
+		// (exercises the newBranchClient delFn param, the unparam finding at
+		// L135).
+		e := &KubeArmorEnforcer{Client: newBranchClient(t,
+			[]client.Object{newBranchKapt(egressKaptName, loopKaptOwner())},
+			nil, nil, func(context.Context, client.WithWatch) error { return boom })}
 		err := e.cleanupEgressProxyKapt(context.Background(), branchLoop())
 		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "delete egress proxy KubeArmorPolicy") {
 			t.Fatalf("expected wrapped delete error %v, got: %v", boom, err)
@@ -495,6 +502,19 @@ func TestCleanupJudgeProxyKaptBranches(t *testing.T) {
 		err := e.cleanupJudgeProxyKapt(context.Background(), branchLoop())
 		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "delete Judge proxy KubeArmorPolicy") {
 			t.Fatalf("expected wrapped delete error %v, got: %v", boom, err)
+		}
+	})
+
+	t.Run("Delete NotFound: tolerated (delFn interceptor)", func(t *testing.T) {
+		// A second, distinct non-nil delFn injection (a NotFound delete, which
+		// the branch tolerates) so the newBranchClient delFn param has a
+		// second exercising call site (unparam finding at L135).
+		nf := apierrors.NewNotFound(kaptGVR, judgeKaptName)
+		e := &KubeArmorEnforcer{Client: newBranchClient(t,
+			[]client.Object{newBranchKapt(judgeKaptName, loopKaptOwner())},
+			nil, nil, func(context.Context, client.WithWatch) error { return nf })}
+		if err := e.cleanupJudgeProxyKapt(context.Background(), branchLoop()); err != nil {
+			t.Fatalf("Delete NotFound must be tolerated, got: %v", err)
 		}
 	})
 }

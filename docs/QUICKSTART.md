@@ -360,7 +360,24 @@ checks, so lint findings fail verify before delivery instead of surfacing in
 post-delivery CI. Set `spec.verify.image` to the verify-go check image
 (`Dockerfile.verify`: the operator's default Go verify image plus
 the custom golangci-lint that `make golangci-lint` builds, and warm module and
-build caches) and start the task's checks block with these lines:
+build caches), raise the per-check scratch and memory above their defaults,
+and start the task's checks block with these lines:
+
+```yaml
+spec:
+  verify:
+    image: <the verify-go image built by `make docker-build-verify-go`>
+    tmpSizeLimit: 3Gi        # default 1Gi; a lint check uses ~1.9G of /tmp
+    resources:
+      limits:
+        memory: 3Gi          # default 2Gi; a lint run after a change peaks ~1.8G
+```
+
+The sizes are measured (T-78): each lint check seeds the image's warm build
+cache (~1.4G) into its own `/tmp` and extracts the module closure (~370M)
+from the image's `file://` module proxy, so it needs no network. Without
+the warm build cache the scratch is no smaller (the cache regrows to the
+same size) and the root lint takes ~10 minutes instead of ~1 to 4.
 
 <!-- T-78: standard dogfood checks block -->
 ```checks

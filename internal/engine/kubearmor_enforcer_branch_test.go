@@ -379,6 +379,23 @@ func TestCleanupStaleToolKaptBranches(t *testing.T) {
 			t.Fatalf("Get no-match under --allow-unenforced must be skipped (nil), got: %v", err)
 		}
 	})
+
+	t.Run("second distinct stale controlled tool KAP: deleted (tool param)", func(t *testing.T) {
+		// A second, DISTINCT tool name (not the staleToolName const) proves the
+		// setToolSelector tool param is load-bearing (the unparam finding at
+		// L214): a distinct stale controlled tool is also caught and deleted.
+		secondTool := "secondtool"
+		secondName := "coxswain-" + branchTestLoopName + "-tool-" + secondTool
+		obj := newBranchKapt(secondName, loopKaptOwner())
+		setToolSelector(t, obj, secondTool)
+		e := &KubeArmorEnforcer{Client: newBranchClient(t, []client.Object{obj}, nil, nil, nil)}
+		if err := e.cleanupStaleToolKapt(context.Background(), branchLoop(), map[string]bool{}); err != nil {
+			t.Fatalf("second stale controlled tool KAP must be deleted (nil), got: %v", err)
+		}
+		if kaptExists(t, e.Client, secondName) {
+			t.Fatal("second stale controlled tool KAP must be deleted")
+		}
+	})
 }
 
 // ---- cleanupEgressProxyKapt / cleanupJudgeProxyKapt: missing branches ----
@@ -533,6 +550,19 @@ func TestCreateOrUpdateKaptBranches(t *testing.T) {
 		}
 		if !metav1.IsControlledBy(got, loop) {
 			t.Fatal("created KAP must carry the Loop controller reference (owner ref)")
+		}
+	})
+
+	t.Run("create error: wrapped (createFn interceptor)", func(t *testing.T) {
+		// Empty client (no seeded KAP) so the Create path is taken; the
+		// createFn interceptor injects the Create error the branch must wrap.
+		// This pins the load-bearing create-error wrap AND uses the
+		// newBranchClient createFn param (the unparam finding at L135).
+		boom := errors.New("create exploded")
+		e := &KubeArmorEnforcer{Client: newBranchClient(t, nil, nil, func(context.Context, client.WithWatch) error { return boom }, nil)}
+		err := e.createOrUpdateKapt(context.Background(), branchLoop(), newBranchKapt(agentKaptName, nil))
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "create KubeArmorPolicy "+agentKaptName) {
+			t.Fatalf("expected wrapped create error %v, got: %v", boom, err)
 		}
 	})
 }

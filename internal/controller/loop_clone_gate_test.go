@@ -189,14 +189,14 @@ var _ = Describe("I284: the first-clone gate (D146 (a))", func() {
 		Expect(cgSandboxMode(ns, name)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning),
 			"the clone gate must release the sandbox once the clone is done, baseCommit is recorded, and the clone pod is gone")
 
-		By("the clone pod and the clone netpol are cleaned up; the Job is kept as evidence")
+		By("the clone pod and the clone netpol are cleaned up; the Job is kept (until its TTL)")
 		pods := &corev1.PodList{}
 		Expect(k8sClient.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels{cloneForLabel: name})).To(Succeed())
 		Expect(pods.Items).To(BeEmpty(), "the clone pod must be deleted once the clone is done (releases the RWO PVC)")
 		np := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-clone-netpol"}, np)).
 			To(MatchError(SatisfyAll(ContainSubstring("not found"))), "the clone netpol must be deleted once the clone is done")
-		cgCloneJob(ns, name) // still present (evidence, GC'd with the Loop via the owner ref)
+		cgCloneJob(ns, name) // still present (evidence until its 24h TTL, T-79)
 	})
 
 	It("surfaces WorkspaceCloneFailed=True and one Warning Event on a terminally failed clone Job, and keeps the sandbox held", func() {

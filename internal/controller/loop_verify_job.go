@@ -1853,8 +1853,9 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		}
 	}
 	jobSpec := batchv1.JobSpec{
-		BackoffLimit:          &backoff,
-		ActiveDeadlineSeconds: &deadline,
+		TTLSecondsAfterFinished: jobTTL(),
+		BackoffLimit:            &backoff,
+		ActiveDeadlineSeconds:   &deadline,
 		Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: verifyJobLabels(loop.Name)},
 			Spec: corev1.PodSpec{

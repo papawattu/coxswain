@@ -54,6 +54,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -324,6 +325,13 @@ func (r *LoopReconciler) ensureMemoryWriterJobAndNetPolicy(ctx context.Context, 
 	if !apierrors.IsNotFound(err) {
 		return false, fmt.Errorf("get memory-writer job %s: %w", jobName, err)
 	}
+	// T-79: the Job is deleted 24h after it finishes. A recorded outcome, of
+	// any reason, stands: do not create the Job again (the write is
+	// best-effort, ADR-0004, and a finished Loop's helper pods are gone). A
+	// rollback clears the condition (resetAfterRollback).
+	if memoryOutcomeRecorded(loop) {
+		return false, nil
+	}
 
 	// The memory-writer Job runs in the LOOP's namespace under the dedicated
 	// ServiceAccount (coxswain-memory-writer). The SA does NOT exist in the
@@ -447,8 +455,9 @@ func (r *LoopReconciler) buildMemoryWriterJob(loop *coxv1alpha1.Loop, pvcName, o
 			Labels:    memoryWriterJobLabels(loop.Name),
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:          &backoff,
-			ActiveDeadlineSeconds: &deadline,
+			TTLSecondsAfterFinished: jobTTL(),
+			BackoffLimit:            &backoff,
+			ActiveDeadlineSeconds:   &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: memoryWriterJobLabels(loop.Name),
@@ -938,6 +947,12 @@ func setMemoryWriterCondition(loop *coxv1alpha1.Loop, reason, message string) bo
 		}
 	}
 	return cur != prev
+}
+
+// memoryOutcomeRecorded reports whether the MemoryWriteDone condition is
+// present, whatever its reason.
+func memoryOutcomeRecorded(loop *coxv1alpha1.Loop) bool {
+	return meta.FindStatusCondition(loop.Status.Conditions, memoryWriterConditionType) != nil
 }
 
 // memoryWriterSummary returns the Job's bounded summary (the termination

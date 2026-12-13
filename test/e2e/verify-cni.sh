@@ -694,6 +694,7 @@ PYEOF
 fi
 
 echo
+# >>> verify-cni-verdict (executed verbatim by test/e2e/d38-probe-selftest.sh)
 if [ "$CNI_ENFORCED" -eq 1 ]; then
   CNI_NOTE=$(K -n kube-system get pod -o json 2>/dev/null | python3 -c "import sys,json; names={p['spec']['containers'][0]['name'] for p in json.load(sys.stdin)['items']}; print('likely ' + ', '.join(sorted(n for n in names if 'calico' in n or 'cilium' in n or 'flannel' in n or 'kindnet' in n or 'weave' in n)))" 2>/dev/null)
   echo "PASS: the policy pass was BLOCKED on the apiserver svc and a host-network"
@@ -724,11 +725,28 @@ else
     echo "      policy, AKS."
     exit 1
   fi
-  echo "UNPROVEN: no target was REACHABLE, but $UNRESOLVED_COUNT of $TOTAL rows were not"
-  echo "      measurable (UNRESOLVED: the connect was not dropped — a refusal, no address,"
-  echo "      or the control pass could not establish a baseline) and the pass conditions"
-  echo "      (APISERVER_SVC BLOCKED + at least one host-network target BLOCKED) are not"
-  echo "      met. The D38 property is UNPROVEN on this cluster, not shown to hold:"
+  # T-81 (I84): name only the CNI_ENFORCED condition(s) that failed — the
+  # same three checks as the rule above (REACHABLE is 0 on this path), each
+  # printed only when it did not hold, so the text never contradicts the table.
+  APISERVER_SVC_VERDICT=$(printf '%s' "$COMBINED_VERDICTS" | awk -F'\t' '$1=="APISERVER_SVC" {print $2; exit}')
+  HOSTNET_BLOCKED=0
+  if printf '%s' "$COMBINED_VERDICTS" | awk -F'\t' '$2=="BLOCKED" && $1 ~ /^APISERVER_NODE/ {r=1; next} $2=="BLOCKED" && $1 ~ /^KUBELET_NODE/ {r=1} END {exit r?0:1}'; then
+    HOSTNET_BLOCKED=1
+  fi
+  echo "UNPROVEN: no target was REACHABLE, but the PASS rule did not hold:"
+  if [ "$UNRESOLVED_COUNT" -gt 0 ]; then
+    echo "      - $UNRESOLVED_COUNT of $TOTAL rows were not measurable (UNRESOLVED: the connect"
+    echo "        was not dropped — a refusal, no address, or the control pass could not"
+    echo "        establish a baseline)."
+  fi
+  if [ "$APISERVER_SVC_VERDICT" != "BLOCKED" ]; then
+    echo "      - APISERVER_SVC was not BLOCKED (combined verdict: ${APISERVER_SVC_VERDICT:-missing})."
+  fi
+  if [ "$HOSTNET_BLOCKED" -eq 0 ]; then
+    echo "      - no host-network target (APISERVER_NODE*/KUBELET_NODE*) was BLOCKED."
+  fi
+  echo "      The D38 property is UNPROVEN on this cluster, not shown to hold:"
   echo "      re-run where the policy and control passes can both measure the targets."
   exit 1
 fi
+# <<< verify-cni-verdict

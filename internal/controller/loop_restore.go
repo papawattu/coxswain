@@ -1527,7 +1527,11 @@ func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int, verifiedCommit st
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseFailed))
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseSucceeded))
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseVerifying))
-	if loop.Status.Delivery == nil || loop.Status.Delivery.Commit != verifiedCommit {
+	// T-79: these outcomes also describe discarded work, and each stops its
+	// Job from being created again. A recorded DeliveryFailed goes even when
+	// the delivery record names the restored commit.
+	clearCondition(loop, memoryWriterConditionType)
+	if deliveryFailed(loop) || loop.Status.Delivery == nil || loop.Status.Delivery.Commit != verifiedCommit {
 		clearCondition(loop, coxv1alpha1.DeliveredCondition)
 	}
 }

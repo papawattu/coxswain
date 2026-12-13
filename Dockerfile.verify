@@ -9,9 +9,10 @@
 #     Loop's allowlisted proxy.golang.org for a go.mod delta: zero new hosts);
 #   - a warm Go build cache and golangci-lint cache, seeded into the per-check
 #     writable /tmp by the golangci-lint wrapper.
-# Build from the repo root:
-#   docker build -f images/verify-go/Dockerfile -t <img> .
-# (images/verify-go/Dockerfile.dockerignore selects the context.)
+# Build from the repo root (`make docker-build-verify-go`):
+#   DOCKER_BUILDKIT=1 docker build -f Dockerfile.verify -t <img> .
+# (Dockerfile.verify.dockerignore selects the context.) The image's own
+# files (the wrapper, its tests) live in images/verify-go/.
 
 ARG GO_IMAGE=docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
 
@@ -35,10 +36,13 @@ RUN GOMODCACHE=/tmp/tool/mod GOCACHE=/tmp/tool/cache make golangci-lint LOCALBIN
 COPY runner/go.mod ./runner/
 RUN go mod download all && cd runner && go mod download all
 COPY . .
-# Warm the build and lint caches by linting this commit. The result does not
-# gate the image (a finding here is the CI lint job's business); print it.
-RUN /opt/coxswain/bin/golangci-lint run ./... ; echo "warm lint (root) exit $?" ; \
-    cd runner && /opt/coxswain/bin/golangci-lint run ./... ; echo "warm lint (runner) exit $?"
+# Smoke test + cache warm: lint this commit with the baked linter over the
+# SAME two scopes CI lints (Makefile:211-212). It gates the build (architect
+# 00ad096b4d): a broken linter, a cache mismatch or a finding fails here, at
+# image build, not in the first verify pod. It also fills the build and lint
+# caches the wrapper seeds at run time.
+RUN /opt/coxswain/bin/golangci-lint run ./...
+RUN cd runner && /opt/coxswain/bin/golangci-lint run ./...
 
 FROM ${GO_IMAGE}
 COPY --from=build /opt/coxswain/bin/golangci-lint /opt/coxswain/bin/golangci-lint

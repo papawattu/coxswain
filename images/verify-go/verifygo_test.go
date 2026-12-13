@@ -28,9 +28,16 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const repoRoot = "../.."
+
+// verifyDockerfile is the image's Dockerfile, at the repo root beside the
+// operator's own Dockerfile (architect 00ad096b4d: a build-artifact image, not
+// a command, so not under cmd/).
+const verifyDockerfile = "Dockerfile.verify"
 
 func readRepoFile(t *testing.T, rel string) string {
 	t.Helper()
@@ -45,7 +52,7 @@ func readRepoFile(t *testing.T, rel string) string {
 // target, so GOLANGCI_LINT_VERSION (Makefile) is the only version constant: no
 // second, drifting pin in the image build (ruling 7f9e6f71df (2), build side).
 func TestDockerfileBuildsLinterWithTheMakefileTarget(t *testing.T) {
-	df := readRepoFile(t, "images/verify-go/Dockerfile")
+	df := readRepoFile(t, verifyDockerfile)
 	if !regexp.MustCompile(`(?m)^RUN .*\bmake golangci-lint\b`).MatchString(df) {
 		t.Errorf("Dockerfile has no RUN step running `make golangci-lint` (the Makefile lint-tool target)")
 	}
@@ -71,7 +78,7 @@ func TestDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
 		t.Fatalf("cmd/main.go: pinnedVerifyImage not found in the expected \"<repo>@sha256:\" + \"<digest>\" form")
 	}
 	pinned := m[1] + m[2]
-	df := readRepoFile(t, "images/verify-go/Dockerfile")
+	df := readRepoFile(t, verifyDockerfile)
 	arg := regexp.MustCompile(`(?m)^ARG GO_IMAGE=(\S+)$`).FindStringSubmatch(df)
 	if arg == nil {
 		t.Fatalf("Dockerfile has no `ARG GO_IMAGE=<image>` line")
@@ -352,12 +359,80 @@ func TestMakefileBuildsTheVerifyGoImage(t *testing.T) {
 		t.Fatalf("Makefile has no docker-build-verify-go target")
 	}
 	recipe := m[1]
-	for _, w := range []string{"DOCKER_BUILDKIT=1", "-f images/verify-go/Dockerfile", "$(VERIFY_GO_IMG)"} {
+	for _, w := range []string{"DOCKER_BUILDKIT=1", "-f Dockerfile.verify", "$(VERIFY_GO_IMG)"} {
 		if !strings.Contains(recipe, w) {
 			t.Errorf("docker-build-verify-go recipe lacks %q:\n%s", w, recipe)
 		}
 	}
 	if !regexp.MustCompile(`(?m)^VERIFY_GO_IMG \?= \S+`).MatchString(mk) {
 		t.Errorf("Makefile has no overridable VERIFY_GO_IMG ?= default")
+	}
+}
+
+// The build stage lints the tree it baked once with the baked linter (a
+// build-time smoke test, architect 00ad096b4d): a broken linter, a cache
+// mismatch or a finding fails the IMAGE BUILD, not the first verify pod. So
+// each smoke `golangci-lint run` step must gate: no `|| true`, no `; echo`
+// swallowing its exit code.
+func TestDockerfileSmokeLintGatesTheBuild(t *testing.T) {
+	df := readRepoFile(t, verifyDockerfile)
+	// Join continuation lines so a RUN step is one logical line.
+	logical := strings.ReplaceAll(df, "\\\n", " ")
+	var smoke []string
+	for _, l := range strings.Split(logical, "\n") {
+		if strings.HasPrefix(l, "RUN ") && strings.Contains(l, "golangci-lint run") {
+			smoke = append(smoke, l)
+		}
+	}
+	if len(smoke) == 0 {
+		t.Fatalf("%s has no RUN step running `golangci-lint run` (the build-time smoke test)", verifyDockerfile)
+	}
+	var root, runner bool
+	for _, l := range smoke {
+		if regexp.MustCompile(`\|\|\s*(true|:)|;`).MatchString(l) {
+			t.Errorf("smoke lint step swallows the linter's exit code (`|| true` or `;`): %s", l)
+		}
+		if strings.Contains(l, "cd runner") {
+			runner = true
+		} else {
+			root = true
+		}
+	}
+	if !root || !runner {
+		t.Errorf("smoke lint must cover both CI scopes (root and runner/, Makefile:211-212): root=%v runner=%v", root, runner)
+	}
+}
+
+// Every module plugin in .custom-gcl.yml carries an explicit version (AC4,
+// architect c4072879a9): `version: latest` resolves at build time, so the
+// custom linter's bytes would drift with no change in the tree.
+func TestCustomGCLPluginsArePinned(t *testing.T) {
+	var cfg struct {
+		Version string `yaml:"version"`
+		Plugins []struct {
+			Module  string `yaml:"module"`
+			Version string `yaml:"version"`
+			Path    string `yaml:"path"`
+		} `yaml:"plugins"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".custom-gcl.yml")), &cfg); err != nil {
+		t.Fatalf("parse .custom-gcl.yml: %v", err)
+	}
+	if len(cfg.Plugins) == 0 {
+		t.Fatalf(".custom-gcl.yml lists no plugins")
+	}
+	semver := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	for _, p := range cfg.Plugins {
+		if p.Path != "" {
+			continue // a local plugin is pinned by the tree itself
+		}
+		if !semver.MatchString(p.Version) {
+			t.Errorf(".custom-gcl.yml plugin %s version %q: want an explicit vX.Y.Z (never latest/empty)", p.Module, p.Version)
+		}
+	}
+	// The custom build's golangci-lint version is the Makefile pin.
+	mk := regexp.MustCompile(`(?m)^GOLANGCI_LINT_VERSION \?= (\S+)`).FindStringSubmatch(readRepoFile(t, "Makefile"))
+	if mk == nil || cfg.Version != mk[1] {
+		t.Errorf(".custom-gcl.yml version %q != Makefile GOLANGCI_LINT_VERSION %v", cfg.Version, mk)
 	}
 }

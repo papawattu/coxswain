@@ -8,4 +8,8 @@ plugins:
   # logcheck validates structured logging calls and parameters (e.g., balanced key-value pairs)
   - module: "sigs.k8s.io/logtools"
     import: "sigs.k8s.io/logtools/logcheck/gclplugin"
-    version: latest
+    # Pinned (T-78, AC4): 'latest' resolved at build time, so the custom
+    # linter's bytes drifted with no tree change. v0.11.0 is what 'latest'
+    # resolved to on 2026-12-13. images/verify-go/verifygo_test.go rejects
+    # an unpinned plugin.
+    version: v0.11.0

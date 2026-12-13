@@ -208,19 +208,24 @@ BEFORE capture).
 - **Symptom:** `make lint` as a declared check fails before linting:
   `mkdir: cannot create directory '/verify/bin': Read-only file system`
   (`make: *** [Makefile:722: /verify/bin] Error 1`). No module fetch was
-  attempted, so lint findings are seen only in post-delivery CI.
+  attempted, so lint findings are seen only in post-delivery CI. (Reported
+  first as "read-only `/go/pkg`, sumdb blocked"; the BEFORE capture
+  corrected that: the run fails before any fetch, and `GOMODCACHE` is the
+  writable `/tmp/gopath/pkg/mod`.)
 - **Root cause:** the Makefile's tool directory is `LOCALBIN ?= $(shell
   pwd)/bin` (`Makefile:720`), under the checkout, which every check container
   mounts read-only by design (F53, `internal/controller/loop_verify_job.go`).
   `make lint` also runs a container (`standard-agent-runtime-lint`) and
   `shellcheck`, which no verify pod has, and the default verify image has no
-  golangci-lint.
+  golangci-lint. Separately, `.custom-gcl.yml` built the logcheck plugin at
+  `version: latest`, so even CI's linter bytes were not pinned by the tree.
 - **Slice:** T-78.
 - **Proposed fix:** an operator-built verify-go check image
-  (`images/verify-go/`) ships the project's custom golangci-lint (built by
-  `make golangci-lint`) and warm module/build caches; the standard dogfood
+  (`Dockerfile.verify`, files in `images/verify-go/`) ships the project's
+  custom golangci-lint (built by `make golangci-lint`, smoke-run over the
+  tree at image build) and warm module/build caches; the standard dogfood
   checks block (`docs/QUICKSTART.md`) declares a version guard (the image's
   linter == the worktree's `GOLANGCI_LINT_VERSION`) and `golangci-lint run`
-  for the root module and `runner/`. The container lint and `shellcheck` stay
-  in CI.
+  for the root module and `runner/`. The logcheck plugin is pinned
+  (`v0.11.0`). The container lint and `shellcheck` stay in CI.
 - **Status:** in progress (builder-1, T-78).

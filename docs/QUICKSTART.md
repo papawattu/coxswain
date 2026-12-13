@@ -358,7 +358,7 @@ last: only the end of a long output is kept (see "Verify output" in
 this repository can run the project's pinned golangci-lint as declared
 checks, so lint findings fail verify before delivery instead of surfacing in
 post-delivery CI. Set `spec.verify.image` to the verify-go check image
-(`images/verify-go/Dockerfile`: the operator's default Go verify image plus
+(`Dockerfile.verify`: the operator's default Go verify image plus
 the custom golangci-lint that `make golangci-lint` builds, and warm module and
 build caches) and start the task's checks block with these lines:
 

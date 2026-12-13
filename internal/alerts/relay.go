@@ -800,7 +800,6 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 			// clean EOF logs nothing else, and the T-65 diagnosis had to rely on
 			// the ABSENCE of log lines.
 			log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
-			gapPending = false
 		}
 		_ = rc.Close()
 		if !sleepCtx(ctx, retry) {

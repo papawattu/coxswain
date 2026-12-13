@@ -520,8 +520,11 @@ changed after the Loop started; a Secret missing at the start is held earlier,
 with `SecretsUsable=False`, D76) now ends at `Failed:SandboxFailed`, with one attempt per recreate up
 to the bound rather than an unbounded recreate loop. Create or fix the Secret, then run `kubectl cox retry <loop>` (P6d).
 (Since D84b, a completed rollback (`spec.restoreFrom`) also clears the
-terminal `Failed` condition and re-verifies the restored tree at its
-iteration, but it does not fix the cause: create or fix the Secret first.)
+terminal `Failed` condition, sets the verify pin to the checkpoint's recorded
+`verifiedCommit` and runs a fresh verify Job at its iteration, but it does not
+fix the cause: create or fix the Secret first. A checkpoint taken before the
+operator recorded `verifiedCommit` cannot be rolled back to: the rollback is
+rejected with `Restore=False`, reason `NoVerifiedCommit`.)
 
 ## Stricter `ref`, `acceptanceChecks` and delivery-branch validation (F68)
 

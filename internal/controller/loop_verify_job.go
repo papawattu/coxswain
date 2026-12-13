@@ -306,6 +306,10 @@ func (r *LoopReconciler) verifyCanaryImage() string {
 // still taken; the apiserver deletes async).
 var errVerifyStaleDeleted = errors.New("stale verify Job deleted")
 
+// errVerifyJobTerminating: the verify Job is being deleted (T-80). Nothing is
+// decided from it and no new Job can be created until it is gone; requeue.
+var errVerifyJobTerminating = errors.New("verify Job is terminating")
+
 // errVerifyProxyNotReady is the sentinel error ensureVerifyJob returns when
 // the D61 verify-egress hold applies (the repo host is external, so the
 // clone-base fetch traverses the egress proxy) but the egress proxy pod is
@@ -392,6 +396,9 @@ func (r *LoopReconciler) ensureVerifyJob(ctx context.Context, loop *coxv1alpha1.
 		if foreignVerifyJob(job, loop) {
 			r.surfaceForeignVerifyJob(ctx, loop)
 			return nil
+		}
+		if job.DeletionTimestamp != nil {
+			return errVerifyJobTerminating
 		}
 		// Already exists: check the D27 stale-evidence guard. A Job stamped
 		// with a different verifiedCommit is stale (another iteration's
@@ -2544,6 +2551,10 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 	// the namespace. Surface it (R26 I90) and decide nothing.
 	if foreignVerifyJob(job, loop) {
 		r.surfaceForeignVerifyJob(ctx, loop)
+		return false, true
+	}
+	// T-80: a Job being deleted (a rollback stops it) is stale evidence.
+	if job != nil && job.DeletionTimestamp != nil {
 		return false, true
 	}
 	// I65: the Job's batch condition is the Job-level failure evidence the pod

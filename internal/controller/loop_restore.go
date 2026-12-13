@@ -555,23 +555,22 @@ func (r *LoopReconciler) createWorkspacePVCFromSnapshot(ctx context.Context, loo
 	return nil
 }
 
-// stopWorkloadsForRestore deletes the Loop-owned verify and deliver Jobs
-// (the restore's new step 0, the reviewer's P1, the R-B2 review at 6833e2e:
-// the restore logic only waits for the SANDBOX pod (not the verify/deliver
-// Job pods). The verify pods mount the PVC and keep it protected
-// (kubernetes.io/pvc-protection). The restore must also delete or await
-// every Loop-owned pod mounting the PVC (verify and deliver Job pods), as a
-// level-based step with a visible reason).
+// stopWorkloadsForRestore is the restore's step 0: it deletes the Loop's Jobs
+// and waits for their pods, because the restore logic otherwise waits only for
+// the SANDBOX pod and a Job pod mounting the PVC keeps it protected
+// (kubernetes.io/pvc-protection).
 //
-// The verify and deliver Jobs use DIFFERENT label keys than the Loop label
-// (loopLabelKey): the verify Job uses verifyLoopLabel ("coxswain.io/loop"),
-// the deliver Job uses deliverForLabel ("coxswain.io/deliver-for"). The
-// method lists Jobs with BOTH label keys (the verify and deliver Jobs) and
-// deletes them (propagationPolicy=Background, so the Job controller deletes
-// the Pods once the Jobs are gone). The method then lists ALL Pods in the
-// namespace and reports whether any Loop-owned pod mounts the PVC (the pod
-// must carry one of the Loop's labels AND mount the PVC). "Stopped" = no
-// such pod (the Job controller has deleted the Pods).
+// The Jobs are found by label, not by name: those labelled verifyLoopLabel
+// ("coxswain.io/loop": the verify, judge and memory-writer Jobs) plus those
+// labelled deliverForLabel ("coxswain.io/deliver-for": the deliver Jobs). They
+// are deleted with propagationPolicy=Background, so the Job controller deletes
+// the Pods once the Jobs are gone. The judge Job's deletion is load-bearing: a
+// re-verify after a rollback reuses its <loop>-judge-<iteration> name, so a
+// surviving one would give a verdict on another commit (T-80).
+//
+// The method then lists ALL Pods in the namespace and reports whether any
+// Loop-owned pod mounts the PVC (the pod must carry one of the Loop's labels
+// AND mount the PVC). "Stopped" = no such pod.
 //
 // (The envtest has no Job controller, so the spec must manually delete the
 // Pods; the kind cluster has the Job controller, so the Pods are deleted
@@ -1003,7 +1002,7 @@ func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1a
 	clearSandboxInfraEpisode(loop)
 	persist()
 	r.emitRestoreEvent(loop, true, coxv1alpha1.RestoreReasonRestored,
-		restoredEventMessage(target.snapshot, pinCleared))
+		restoredEventMessage(target.snapshot, "", pinCleared))
 	return true, false, false, nil
 }
 
@@ -1026,6 +1025,10 @@ func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1a
 //     Job UID cannot describe the restored workspace, and a stale record would
 //     be rendered into the next delivery body.
 //
+// A fork or lost-PVC restore stops there. A rollback then pins the commit the
+// checkpoint recorded (resetAfterRollback, T-80), so the restored tree is
+// verified again and a PR may be delivered for that commit.
+//
 // Returns whether anything was cleared (for the completion Event's text).
 func clearVerifyPinAtRestore(loop *coxv1alpha1.Loop) bool {
 	cleared := loop.Status.CurrentVerify != nil
@@ -1043,9 +1046,14 @@ func clearVerifyPinAtRestore(loop *coxv1alpha1.Loop) bool {
 }
 
 // restoredEventMessage is the Restored completion Event's text: the snapshot,
-// plus the pin-clear note when a verify pin was dropped (F77: the dropped
-// delivery is announced, not silent).
-func restoredEventMessage(snapshot string, pinCleared bool) string {
+// then what happened to the verify pin. A rollback re-sets it to the restored
+// commit (repinned); a fork or lost-PVC restore only drops it, and the dropped
+// delivery is announced, not silent (F77).
+func restoredEventMessage(snapshot, repinned string, pinCleared bool) string {
+	if repinned != "" {
+		return "workspace PVC restored from " + snapshot +
+			" (the verify pin was re-set to the restored iteration's commit " + repinned + ", which is verified again)"
+	}
 	if !pinCleared {
 		return "workspace PVC restored from " + snapshot
 	}
@@ -1125,6 +1133,18 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 		if loop.Spec.ForkOf != nil || target.kind == b2KindLostPVC {
 			return r.b2ApplyLostPVCRestore(ctx, loop, target, persist)
 		}
+		// T-80: a rollback is verified again, so the commit to verify must be
+		// known BEFORE anything is stopped or deleted. Fail closed without it.
+		pin, refusal, unknown := r.rollbackPin(ctx, loop, target)
+		if unknown {
+			return false, true, true, nil // a failed read is no decision (I49)
+		}
+		if refusal != "" {
+			setRestoreCondition(loop, false, coxv1alpha1.RestoreReasonNoVerifiedCommit, refusal)
+			persist()
+			r.emitRestoreEvent(loop, false, coxv1alpha1.RestoreReasonNoVerifiedCommit, refusal)
+			return true, false, true, nil
+		}
 		// The ROLLBACK (an explicit restoreFrom on a running Loop): the PVC
 		// is present and the sandbox may hold it mounted (pvc-protection).
 		if !r.workspacePVCPresent(ctx, loop) {
@@ -1157,7 +1177,7 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 			// Dropping it here also stops a delivery queued before the rollback:
 			// the restore step runs before ensureDeliverAndSettle in this pass.
 			pinCleared := clearVerifyPinAtRestore(loop)
-			resetAfterRollback(loop, target.iteration)
+			resetAfterRollback(loop, target.iteration, pin)
 			// F48g: a completed restore ends the sandbox-failure episode (the
 			// rollback's PVC is gone and is recreated from the snapshot), so the
 			// count the pre-rollback run accumulated does not carry into the
@@ -1165,10 +1185,10 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 			clearSandboxInfraEpisode(loop)
 			persist()
 			r.emitRestoreEvent(loop, true, coxv1alpha1.RestoreReasonRestored,
-				restoredEventMessage(target.snapshot, pinCleared))
+				restoredEventMessage(target.snapshot, pin, pinCleared))
 			return true, false, false, nil
 		}
-		// Step 0: the Loop-owned verify and deliver Jobs must be STOPPED
+		// Step 0: the Loop-owned Jobs (stopWorkloadsForRestore) must be STOPPED
 		// (the reviewer's P1, the R-B2 review at 6833e2e: the restore logic
 		// only waits for the SANDBOX pod (not the verify/deliver Job pods).
 		// The verify pods mount the PVC and keep it protected
@@ -1452,21 +1472,66 @@ func (r *LoopReconciler) removeForkRetentionLabel(ctx context.Context, fork *cox
 	}
 }
 
+// rollbackPin reads the commit a rollback must verify again from the
+// checkpoint's status entry (T-80). The entry is trusted only as far as
+// checkpointEntryTrusted goes, and the commit must be a bare 40-hex SHA because
+// it is interpolated into the verify Job's scripts. refusal is the reason to
+// reject the rollback; unknown means a read failed and nothing is decided.
+func (r *LoopReconciler) rollbackPin(ctx context.Context, loop *coxv1alpha1.Loop, target *b2RestoreTarget) (commit, refusal string, unknown bool) {
+	refuse := func(why string) (string, string, bool) {
+		return "", "rollback to " + target.snapshot + " rejected: " + why +
+			", so the restored tree could not be verified again; nothing was stopped or deleted", false
+	}
+	for _, cp := range slices.Backward(loop.Status.Checkpoints) {
+		if cp.Name != target.snapshot || cp.Iteration != target.iteration {
+			continue
+		}
+		switch r.checkpointEntryTrusted(ctx, loop, cp) {
+		case checkpointTrusted:
+		case checkpointForeign:
+			return refuse("the status.checkpoints entry is not a checkpoint of this Loop")
+		default:
+			return "", "", true
+		}
+		if cp.VerifiedCommit == "" {
+			return refuse("the checkpoint records no verified commit (it was taken before the operator recorded one)")
+		}
+		if !isCommitSHA(cp.VerifiedCommit) || strings.TrimSpace(cp.VerifiedCommit) != cp.VerifiedCommit {
+			return refuse("the checkpoint's recorded verifiedCommit is not a 40-hex commit SHA")
+		}
+		return cp.VerifiedCommit, "", false
+	}
+	return refuse("status.checkpoints has no entry for it")
+}
+
 // resetAfterRollback is D84(a)/D106 (F77, owner 2026-11-05): a completed
 // rollback to checkpoint iter-N re-verifies the restored tree at iteration N.
 // The phase and iteration used to survive the rollback, so a terminal Loop
 // restored its tree and nothing ran, and a Loop at maxIterations failed at
 // once. The terminal Failed/Succeeded conditions describe discarded work.
-func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int) {
+//
+// T-80: it also pins the restored commit, without which no verify Job is
+// created, and resets the per-pin infra counters (I65 P1-B). The delivery
+// records of the discarded work go too: a surviving Verifying=True/Delivering
+// would open delivery before the re-verify, and a Delivered condition for
+// another commit would end the next delivery hold at once.
+func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int, verifiedCommit string) {
+	loop.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: verifiedCommit}
+	if loop.Status.Verify != nil {
+		loop.Status.Verify.InfraAttempts = 0
+		loop.Status.Verify.InfraJobUID = ""
+	}
 	loop.Status.Iteration = iteration
 	loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseFailed))
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseSucceeded))
+	clearCondition(loop, string(coxv1alpha1.LoopPhaseVerifying))
 	// T-79: these outcomes also describe discarded work, and each stops its
-	// Job from being created again.
+	// Job from being created again. A recorded DeliveryFailed goes even when
+	// the delivery record names the restored commit.
 	clearCondition(loop, memoryWriterConditionType)
-	if deliveryFailed(loop) {
+	if deliveryFailed(loop) || loop.Status.Delivery == nil || loop.Status.Delivery.Commit != verifiedCommit {
 		clearCondition(loop, coxv1alpha1.DeliveredCondition)
 	}
 }

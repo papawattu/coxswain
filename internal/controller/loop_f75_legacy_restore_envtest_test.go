@@ -301,8 +301,9 @@ var _ = Describe("F75/F77: a legacy restore marker and the restore's delivery wi
 		cond = b2RestoreCondition(restored)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Reason).To(Equal(cov.RestoreReasonRestored), "precondition: the rollback completed")
-		Expect(restored.Status.CurrentVerify).To(BeNil(), "the completion cleared the pin")
+		Expect(restored.Status.CurrentVerify).NotTo(BeNil(), "T-80: the rollback re-pins the restored commit")
+		Expect(restored.Status.CurrentVerify.VerifiedCommit).To(Equal(s5aHeadCommit))
 		Expect(meta.FindStatusCondition(restored.Status.Conditions, cov.DeliveredCondition)).To(BeNil(),
-			"the hold condition goes with the hold: a restore that ends without a pin leaves nothing to deliver, so a stale Delivered=False/InProgress would be the misleading steady state")
+			"the hold condition goes with the hold: a restored pin is not verified yet, so a stale Delivered=False/InProgress would be the misleading steady state")
 	})
 })

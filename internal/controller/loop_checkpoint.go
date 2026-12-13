@@ -615,11 +615,16 @@ func (r *LoopReconciler) ensureCheckpoint(ctx context.Context, loop *coxv1alpha1
 	}
 	// Record it: status.checkpoint (latest) + status.checkpoints (the list).
 	at := nowTime(r)
+	verified := "" // the commit the verify that led here passed (T-80)
+	if loop.Status.CurrentVerify != nil {
+		verified = loop.Status.CurrentVerify.VerifiedCommit
+	}
 	entry := coxv1alpha1.CheckpointStatus{
-		Iteration: iteration,
-		Name:      name,
-		Milestone: verifyMilestone(loop), // milestone = all lastCheckResults exit codes are 0
-		At:        at,
+		VerifiedCommit: verified,
+		Iteration:      iteration,
+		Name:           name,
+		Milestone:      verifyMilestone(loop), // milestone = all lastCheckResults exit codes are 0
+		At:             at,
 	}
 	loop.Status.Checkpoint = &entry
 	loop.Status.Checkpoints = append(loop.Status.Checkpoints, entry)

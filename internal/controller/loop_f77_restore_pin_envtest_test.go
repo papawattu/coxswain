@@ -4,7 +4,9 @@ package controller
 // a completed restore replaces the workspace PVC from a snapshot, so the verify
 // pin (status.currentVerify.verifiedCommit / status.verify.verifiedCommit) and
 // the tamper record written for it describe work the restore threw away.
-// Leaving the pin in place had two effects, both fixed here:
+// A rollback then pins the checkpoint's commit (T-80); a fork and a lost-PVC
+// restore leave it unset.
+// Leaving the old pin in place had two effects, both fixed here:
 //
 //   - the old pin still gated delivery (deliveryRequested / deliveryEnabled), so
 //     a delivery queued before the rollback could still push a PR for the
@@ -155,7 +157,7 @@ var _ = Describe("F77: a completed restore clears the verify pin", func() {
 		Expect(found).To(BeTrue(), "the Restored Event must say the verify pin was cleared")
 	}
 
-	It("clears the pin and the tamper record when a ROLLBACK completes", func() {
+	It("replaces the pin and clears the tamper record when a ROLLBACK completes", func() {
 		ns := f77Ns("f77-rb")
 		const name = "f77-rb"
 		Expect(k8sClient.Create(ctx, &cov.Loop{
@@ -191,7 +193,16 @@ var _ = Describe("F77: a completed restore clears the verify pin", func() {
 		cond := b2RestoreCondition(restored)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Reason).To(Equal(cov.RestoreReasonRestored), "the rollback completed")
-		f77ExpectCleared(restored)
+		// T-80: a rollback drops the old pin and its tamper record, then pins the
+		// checkpoint's commit so the restored tree is verified again.
+		Expect(restored.Status.CurrentVerify).NotTo(BeNil())
+		Expect(restored.Status.CurrentVerify.VerifiedCommit).To(Equal(s5aHeadCommit),
+			"T-80: the pin comes from the checkpoint entry, never the discarded one")
+		if restored.Status.Verify != nil {
+			Expect(restored.Status.Verify.VerifiedCommit).NotTo(Equal(f77Pin))
+			Expect(restored.Status.Verify.TamperExitCode).To(BeNil(), "R34 I119(c)")
+			Expect(restored.Status.Verify.TamperJobUID).NotTo(Equal("f77-verify-job-uid"))
+		}
 		f77ExpectPinEvent(rec)
 	})
 

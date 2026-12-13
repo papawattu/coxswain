@@ -31,13 +31,17 @@ once.
 **What changed:** when a rollback (`spec.restoreFrom: iter-N`) completes, the
 operator sets `status.iteration = N`, `phase = Verifying` and
 `desiredPhase = Verifying`, and clears the `Failed` and `Succeeded`
-conditions. The restored tree is re-verified, then follows the normal flow
-(pass → Succeeded/deliver; fail → iterate). A lost-PVC restore or a fork seed
-does NOT reset (spec (f)). The verify pin was already cleared on rollback (the
-F77 pin half). Owner decisions: D84(a) and D106.
+conditions. It also sets the verify pin again, to the commit that was verified
+when the checkpoint was taken (`status.checkpoints[].verifiedCommit`, T-80),
+so a fresh verify Job checks the restored tree and the Loop then follows the
+normal flow (pass → Succeeded/deliver; fail → iterate). A lost-PVC restore or a
+fork seed does NOT reset (spec (f)) and only clears the pin. Owner decisions:
+D84(a) and D106.
 
 **On upgrade:** a rollback on a Failed or Succeeded Loop now runs a verify
-again.
+again. A checkpoint taken before this release records no `verifiedCommit`, so
+a rollback to it is rejected (`Restore=False`, reason `NoVerifiedCommit`; see
+`docs/TROUBLESHOOTING.md`).
 
 ### The status VAP (P6c, #416): non-manager `loops/status` writes are now rejected by admission
 

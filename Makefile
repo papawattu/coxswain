@@ -607,7 +607,7 @@ docker-push: ## Push docker image with the manager.
 VERIFY_GO_IMG ?= coxswain-verify-go:dev
 .PHONY: docker-build-verify-go
 docker-build-verify-go: ## Build the verify-go check image (pinned golangci-lint + warm caches).
-	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build -f Dockerfile.verify -t $(VERIFY_GO_IMG) .
+	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build --build-arg GIT_SHA=$(GIT_SHA) --build-arg IMAGE_CREATED=$(IMAGE_CREATED) -f Dockerfile.verify -t $(VERIFY_GO_IMG) .
 
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:

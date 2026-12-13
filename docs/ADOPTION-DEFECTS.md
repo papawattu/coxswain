@@ -227,5 +227,10 @@ BEFORE capture).
   checks block (`docs/QUICKSTART.md`) declares a version guard (the image's
   linter == the worktree's `GOLANGCI_LINT_VERSION`) and `golangci-lint run`
   for the root module and `runner/`. The logcheck plugin is pinned
-  (`v0.11.0`). The container lint and `shellcheck` stay in CI.
+  (`v0.11.0`). The container lint and `shellcheck` stay in CI. The Loop
+  sets `spec.verify.tmpSizeLimit: 3Gi` and `resources.limits.memory: 3Gi`
+  (measured: ~1.9G of `/tmp` and a ~1.8G memory peak per lint check). A
+  modules-only image (no warm build cache) was measured and rejected: the
+  build cache regrows to the same ~1.4G in the same scratch, and the root
+  lint took 595s instead of 66s.
 - **Status:** in progress (builder-1, T-78).

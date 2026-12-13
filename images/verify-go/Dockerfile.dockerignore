@@ -8,6 +8,6 @@
 .aw
 bin
 dist
-cover.out
+**/cover*.out
 **/node_modules
 agents/standard-agent/runtime/dist

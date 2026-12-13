@@ -30,8 +30,9 @@ RUN GOMODCACHE=/tmp/tool/mod GOCACHE=/tmp/tool/cache make golangci-lint LOCALBIN
  && /opt/coxswain/bin/golangci-lint version \
  && rm -rf /tmp/tool
 
-# The project's module closure (both modules), then the source.
-COPY runner/go.mod runner/go.sum ./runner/
+# The project's module closure (both modules; runner/ has no requirements
+# today, so it has no go.sum), then the source.
+COPY runner/go.mod ./runner/
 RUN go mod download all && cd runner && go mod download all
 COPY . .
 # Warm the build and lint caches by linting this commit. The result does not

@@ -265,6 +265,34 @@ var _ = Describe("T-80: a completed rollback re-verifies the restored commit", f
 		Expect(fresh.UID).NotTo(Equal(job.UID))
 	})
 
+	// The re-verify's iteration maps to the same <loop>-judge-<n> name as a
+	// pre-rollback judge Job, so the restore's delete is what stops a verdict on
+	// another commit from being reused.
+	It("deletes a pre-rollback judge Job when it stops the workloads", func() {
+		ns, name, r := t80Setup(ctx)
+		judge := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      judgeJobName(d84bGetLoop(ctx, ns, name)),
+				Namespace: ns,
+				Labels:    judgeJobLabels(name),
+			},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				RestartPolicy: corev1.RestartPolicyNever,
+				Containers:    []corev1.Container{{Name: "judge", Image: "busybox"}},
+			}}},
+		}
+		Expect(k8sClient.Create(ctx, judge)).To(Succeed())
+
+		b2Reconcile(r, ns, name)
+
+		got := &batchv1.Job{}
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(judge), got)
+		// envtest has no garbage collector, so a delete may leave the Job
+		// Terminating on a finalizer.
+		Expect(apierrors.IsNotFound(err) || (err == nil && got.DeletionTimestamp != nil)).To(BeTrue(),
+			"the pre-rollback judge Job must be deleted: %v", err)
+	})
+
 	It("holds the re-verify Job until the egress proxy is Ready", func() {
 		ns, name, r := t80Setup(ctx)
 		// An external repo, so the verify Job's clone needs the egress proxy.

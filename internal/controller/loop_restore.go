@@ -555,23 +555,22 @@ func (r *LoopReconciler) createWorkspacePVCFromSnapshot(ctx context.Context, loo
 	return nil
 }
 
-// stopWorkloadsForRestore deletes the Loop-owned verify and deliver Jobs
-// (the restore's new step 0, the reviewer's P1, the R-B2 review at 6833e2e:
-// the restore logic only waits for the SANDBOX pod (not the verify/deliver
-// Job pods). The verify pods mount the PVC and keep it protected
-// (kubernetes.io/pvc-protection). The restore must also delete or await
-// every Loop-owned pod mounting the PVC (verify and deliver Job pods), as a
-// level-based step with a visible reason).
+// stopWorkloadsForRestore is the restore's step 0: it deletes the Loop's Jobs
+// and waits for their pods, because the restore logic otherwise waits only for
+// the SANDBOX pod and a Job pod mounting the PVC keeps it protected
+// (kubernetes.io/pvc-protection).
 //
-// The verify and deliver Jobs use DIFFERENT label keys than the Loop label
-// (loopLabelKey): the verify Job uses verifyLoopLabel ("coxswain.io/loop"),
-// the deliver Job uses deliverForLabel ("coxswain.io/deliver-for"). The
-// method lists Jobs with BOTH label keys (the verify and deliver Jobs) and
-// deletes them (propagationPolicy=Background, so the Job controller deletes
-// the Pods once the Jobs are gone). The method then lists ALL Pods in the
-// namespace and reports whether any Loop-owned pod mounts the PVC (the pod
-// must carry one of the Loop's labels AND mount the PVC). "Stopped" = no
-// such pod (the Job controller has deleted the Pods).
+// The Jobs are found by label, not by name: those labelled verifyLoopLabel
+// ("coxswain.io/loop": the verify, judge and memory-writer Jobs) plus those
+// labelled deliverForLabel ("coxswain.io/deliver-for": the deliver Jobs). They
+// are deleted with propagationPolicy=Background, so the Job controller deletes
+// the Pods once the Jobs are gone. The judge Job's deletion is load-bearing: a
+// re-verify after a rollback reuses its <loop>-judge-<iteration> name, so a
+// surviving one would give a verdict on another commit (T-80).
+//
+// The method then lists ALL Pods in the namespace and reports whether any
+// Loop-owned pod mounts the PVC (the pod must carry one of the Loop's labels
+// AND mount the PVC). "Stopped" = no such pod.
 //
 // (The envtest has no Job controller, so the spec must manually delete the
 // Pods; the kind cluster has the Job controller, so the Pods are deleted
@@ -1189,7 +1188,7 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 				restoredEventMessage(target.snapshot, pin, pinCleared))
 			return true, false, false, nil
 		}
-		// Step 0: the Loop-owned verify and deliver Jobs must be STOPPED
+		// Step 0: the Loop-owned Jobs (stopWorkloadsForRestore) must be STOPPED
 		// (the reviewer's P1, the R-B2 review at 6833e2e: the restore logic
 		// only waits for the SANDBOX pod (not the verify/deliver Job pods).
 		// The verify pods mount the PVC and keep it protected

@@ -131,11 +131,14 @@ func (s t83Shims) assertNoCredOnArgv(t *testing.T) {
 	if !strings.Contains(argv, "git [") {
 		t.Fatalf("argv log holds no git invocation; the wrappers did not run (vacuous):\n%s", argv)
 	}
-	for _, secret := range []string{t83B64(), t83Pass} {
-		if strings.Contains(argv, secret) {
-			t.Fatalf("a credential value is on a process argv (AC1/AC2(a)); argv log:\n%s", strings.ReplaceAll(argv, secret, "<SECRET>"))
-		}
+	if strings.Contains(argv, t83B64()) || strings.Contains(argv, t83Pass) {
+		t.Fatalf("a credential value is on a process argv (AC1/AC2(a)); argv log (values masked):\n%s", t83Mask(argv))
 	}
+}
+
+// t83Mask masks both forms of the fake credential in text a test prints.
+func t83Mask(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, t83B64(), "<b64>"), t83Pass, "<password>")
 }
 
 // assertGitEnvHeader is AC2(c): the git invocation whose argv contains sub
@@ -334,9 +337,7 @@ func TestT83DeliverPushCredsOffArgv(t *testing.T) {
 			c := r.deliverPushContainer(loop, verifySHA, branch, baseBranch)
 			script := deliverContainerScript(t, c)
 			assertNoArgvFlagText(t, "deliver push", script)
-			if n := strings.Count(script, "-K "+deliverCurlConfig); n != 3 {
-				t.Fatalf("push script has %d curl -K %s; want 3 (repo GET, PR lookup, PR create)", n, deliverCurlConfig)
-			}
+			kCount := strings.Count(script, "-K "+deliverCurlConfig)
 
 			apiBase, posts := newFakeGiteaAPI(t, "samples", "gocli", "http", "gitea.example:3000", baseBranch)
 			wantAPIBase := "'" + deliverAPIBase(tc.repo, tc.prov) + "'"
@@ -360,13 +361,16 @@ func TestT83DeliverPushCredsOffArgv(t *testing.T) {
 			cmd := exec.Command("sh", path)
 			cmd.Env = shims.env()
 			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("push script failed: %v\n%s", err, strings.ReplaceAll(string(out), t83B64(), "<b64>"))
+				t.Fatalf("push script failed: %v\n%s", err, t83Mask(string(out)))
 			}
 			if got, err := exec.Command("git", "-C", remoteGit, "rev-parse", "refs/heads/"+branch).CombinedOutput(); err != nil || strings.TrimSpace(string(got)) != verifySHA {
 				t.Fatalf("remote %s = %q (err %v); want %s", branch, strings.TrimSpace(string(got)), err, verifySHA)
 			}
 			shims.assertNoCredOnArgv(t)
 			shims.assertGitEnvHeader(t, "push origin", "0", "1")
+			if kCount != 3 {
+				t.Fatalf("push script has %d curl -K %s; want 3 (repo GET, PR lookup, PR create)", kCount, deliverCurlConfig)
+			}
 
 			// AC2(b): the -K file holds exactly the header line; (d) mode 0600.
 			conf := filepath.Join(authDir, filepath.Base(deliverCurlConfig))

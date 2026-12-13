@@ -169,6 +169,10 @@ docker save --platform linux/amd64 -o img.tar <image>
 kind load image-archive img.tar
 ```
 
+After any load, verify the full image set on **every** node (Step 5b):
+`kind load` silently leaves a set on only some nodes, and a Loop sandbox then
+fails with `ErrImagePull` on the nodes missing it.
+
 ## 3. The GitHub token Secret
 
 The deliver Job (the operator-owned Job that opens the Loop's PR) opens the
@@ -336,6 +340,18 @@ What you will see, in order:
 4. If the verify keeps failing, the Loop hits its `maxIterations` budget and
    stops with the iteration history in `status` (read it back with
    `kubectl cox history <loop>`).
+
+**Writing the acceptance checks (and AC coverage).** The declared checks
+(`spec.verify.acceptanceChecks`) are the whole of verify's contract (D21,
+ADR-0005): every acceptance criterion of the task is either asserted by a
+declared check or explicitly declared out of verify in the task body. The PR
+body the deliver Job writes is the operator's fixed template — its `Last
+verify` line states the declared-check count and the fact ("the N declared
+checks passed") and never maps checks to ACs. So if a criterion needs
+evidence, have the agent write the evidence to the handoff/worktree (e.g.
+`handoff/<x>.txt`) and have a declared check assert it (`test -f
+handoff/<x>.txt`, plus a grep with a positive control). Never plan on
+arbitrary PR-body content.
 
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job
@@ -748,6 +764,60 @@ ssh <vm> "
   done
 "
 ```
+
+### Step 5b: Verify the full image set on every node (lab runbook step, T-70)
+
+`kind load` targets every node, but a partial or silent failure leaves a
+cluster where the image set is only on some nodes — a Loop sandbox scheduled
+onto a node without it fails with `ErrImagePull` while the operator (on
+another node) looks healthy. Observed on kind-coxswain (2026-12-12, QA T-70):
+`local/coxswain/*:6b65dda` was present on worker2 only, and
+`coxswain-tool-proxy:6b65dda` was on no node at all. After loading, verify
+**every** node (replace the cluster name for your lab):
+
+```bash
+for n in $(kind get nodes --name coxswain-ref); do
+  echo "== $n"; docker exec "$n" crictl images --digests
+done
+```
+
+The expected set: the five local builds (the operator's deployment args),
+the three pinned public defaults (hardcoded in `cmd/main.go` and
+`internal/cni/fence_wait.go`; the operator uses them unless the Loop spec
+overrides), and the two lab-install images:
+
+| Image | Referenced by |
+|---|---|
+| `local/coxswain/main:<tag>` | `--memory-writer-image`, `--dns-forwarder-image` |
+| `local/coxswain/coxswain-runner:<tag>` | `--runner-image` |
+| `local/coxswain/coxswain-model-proxy:<tag>` | `--proxy-image` |
+| `local/coxswain/coxswain-tool-proxy:<tag>` | `--tool-proxy-image` |
+| `local/coxswain/coxswain-egress-proxy:<tag>` | `--egress-proxy-image` |
+| `docker.io/library/golang:1.26@sha256:dd1390…` | verify Job default (`pinnedVerifyImage`) |
+| `docker.io/library/python:3.13-alpine@sha256:bf12ec…` | CNI self-test probe default (`pinnedCNIProbeImage`) |
+| `docker.io/alpine/git:v2.54.0@sha256:e8ceed…` | workspace clone default (`pinnedWorkspaceGitImage`) |
+| `registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.4` | lab install (Makefile `kind-up` pre-load) |
+| `docker.io/rancher/local-path-provisioner:v0.0.31` | `hack/rwx-storage.sh` (RWX memory) |
+
+Matching rules (crictl quirks observed in T-70):
+
+- Local builds print as `docker.io/local/coxswain/...` with `DIGEST <none>`
+  (kind-loaded images carry no registry digest metadata) — match by
+  **repository + tag**. Provenance from the built commit is the
+  `org.opencontainers.image.revision` label (the builds pass `GIT_SHA` as an
+  OCI label: `docker image inspect --format '{{index .Config.Labels
+  "org.opencontainers.image.revision"}}' <image>`).
+- The three pinned images are matched by the **pinned digest itself**:
+  containerd satisfies a digest-pinned pull (`repo@sha256:...`) by the digest
+  reference in the node's containerd, so the `DIGEST` column must show the
+  pinned digest. `kind load docker-image repo:tag@sha256:...` exits 0 but
+  registers the archive's manifest digest, **not** the pinned digest (observed
+  in T-70) — the image then still gets pulled from the network (or fails
+  offline). For those, pull the exact digest node-side (`docker exec <node>
+  ctr -n k8s.io images pull <ref>@<digest>`) or load a tagged image and check
+  the digest column.
+- The Calico/KubeArmor/kube-proxy images are pulled by their install manifests
+  at cluster install time; they are not part of this set.
 
 ### Step 6: Install the operator (NO escape hatches)
 

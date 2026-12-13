@@ -314,7 +314,8 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 	// advanceRepin re-seeds the Verifying phase at iteration iter with a pin
 	// (the Implementing -> Verifying advance shape, seeded directly): the
 	// next verify is the NEW Job <loop>-verify-<iter>.
-	advanceRepin := func(ns, name string, iter int, commit string) {
+	advanceRepin := func(ns, name string, iter int) {
+		const commit = p2eHeadCommit
 		l := getLoop(ns, name)
 		l.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 		l.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
@@ -341,7 +342,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		// Three consecutive identical verify failures (three distinct Jobs:
 		// <loop>-verify-1/2/3). The 3rd entry fires the detector (k=3).
 		for iter := 1; iter <= 3; iter++ {
-			advanceRepin(ns, "stalllp", iter, p2eHeadCommit)
+			advanceRepin(ns, "stalllp", iter)
 			createP2eVerifyPod(ns, "stalllp", iter, true, aFailedCheck)
 			reconcileOnce(r, ns, "stalllp")
 			l := getLoop(ns, "stalllp")
@@ -374,7 +375,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		By("the resumed agent produces the SAME failing output: the 4th Job extends the run to k=4 (>=3) and the stall RE-fires")
 		// The resume re-iterates (the iterate bookkeeping that the Pause
 		// deferred): the next advance is iteration 4, the 4th verify Job.
-		advanceRepin(ns, "stalllp", 4, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 4)
 		createP2eVerifyPod(ns, "stalllp", 4, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		l = getLoop(ns, "stalllp")
@@ -393,7 +394,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		reconcileOnce(r, ns, "stalllp")
 
 		for iter := 1; iter <= 3; iter++ {
-			advanceRepin(ns, "stalllp", iter, p2eHeadCommit)
+			advanceRepin(ns, "stalllp", iter)
 			createP2eVerifyPod(ns, "stalllp", iter, true, aFailedCheck)
 			reconcileOnce(r, ns, "stalllp")
 			l := getLoop(ns, "stalllp")
@@ -409,7 +410,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 			"a stall Event must fire: %v", events)
 
 		By("the 4th iteration is allowed (the cap is the maxIterations one, unchanged)")
-		advanceRepin(ns, "stalllp", 4, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 4)
 		createP2eVerifyPod(ns, "stalllp", 4, true,
 			corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}})
 		reconcileOnce(r, ns, "stalllp")
@@ -431,10 +432,10 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		// hash (verify-3, simulated by writing the entry directly, as the
 		// S4/B3 tests do: the v1->v2 upgrade is out of band for this spec).
 		// The consecutive count must be 1 (a fresh v1 run), not 3.
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		createP2eVerifyPod(ns, "stalllp", 1, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
-		advanceRepin(ns, "stalllp", 2, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 2)
 		createP2eVerifyPod(ns, "stalllp", 2, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 
@@ -460,7 +461,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 
 		// A 4th NEW v1 entry (verify-4, the same output): the trailing v1 run
 		// is 1 (the v2 entry broke it) — NOT 3 — so no fire.
-		advanceRepin(ns, "stalllp", 4, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 4)
 		createP2eVerifyPod(ns, "stalllp", 4, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 
@@ -481,7 +482,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		primeP2eProxy(ns, "stalllp")
 		reconcileOnce(r, ns, "stalllp")
 
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		createP2eVerifyPod(ns, "stalllp", 1, true,
 			corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}) // the check is RUNNING
 		reconcileOnce(r, ns, "stalllp")
@@ -502,7 +503,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		primeP2eProxy(ns, "stalllp")
 		reconcileOnce(r, ns, "stalllp")
 
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		// The tamper + artifact inits are not terminated (initDone=false):
 		// the kubelet has not advanced them yet.
 		createP2eVerifyPod(ns, "stalllp", 1, false,
@@ -525,7 +526,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		primeP2eProxy(ns, "stalllp")
 		reconcileOnce(r, ns, "stalllp")
 
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		createP2eVerifyPod(ns, "stalllp", 1, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		l := getLoop(ns, "stalllp")
@@ -567,11 +568,11 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		createP2ePlanLoopNoStallAfter(ns, "stalllp")
 		primeP2eProxy(ns, "stalllp")
 		reconcileOnce(r, ns, "stalllp")
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		createP2eVerifyPod(ns, "stalllp", 1, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		Expect(getLoop(ns, "stalllp").Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "iteration 1: no fire (k=1 < 2)")
-		advanceRepin(ns, "stalllp", 2, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 2)
 		createP2eVerifyPod(ns, "stalllp", 2, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		l := getLoop(ns, "stalllp")
@@ -585,7 +586,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		primeP2eProxy(ns, "stalllp5")
 		reconcileOnce(r2, ns, "stalllp5")
 		for iter := 1; iter <= 3; iter++ {
-			advanceRepin(ns, "stalllp5", iter, p2eHeadCommit)
+			advanceRepin(ns, "stalllp5", iter)
 			createP2eVerifyPod(ns, "stalllp5", iter, true, aFailedCheck)
 			reconcileOnce(r2, ns, "stalllp5")
 			l := getLoop(ns, "stalllp5")
@@ -603,7 +604,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		primeP2eProxy(ns, "stalllp")
 		reconcileOnce(r, ns, "stalllp")
 		for iter := 1; iter <= 3; iter++ {
-			advanceRepin(ns, "stalllp", iter, p2eHeadCommit)
+			advanceRepin(ns, "stalllp", iter)
 			createP2eVerifyPod(ns, "stalllp", iter, true, aFailedCheck)
 			reconcileOnce(r, ns, "stalllp")
 		}
@@ -666,7 +667,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		// Iteration 1: the check fails with the same output (no fire yet —
 		// the run is 1). The budget reading is adopted on this reconcile
 		// (no delta, no decision).
-		advanceRepin(ns, "stalllp", 1, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 1)
 		createP2eVerifyPod(ns, "stalllp", 1, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		Expect(getLoop(ns, "stalllp").Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "iteration 1: no fire yet (k=1)")
@@ -678,7 +679,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		// verify/stall decisions: the phase is still Verifying when it runs,
 		// so the Pause action takes it to Paused (pausedReason=Budget).
 		// This is the pre-3rd-failure state the plan's spec 15 builds to.
-		advanceRepin(ns, "stalllp", 2, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 2)
 		createP2eVerifyPod(ns, "stalllp", 2, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 		l := getLoop(ns, "stalllp")
@@ -693,7 +694,7 @@ var _ = Describe("P2e: stall gate plan specs (envtest-first, plan P2e 3/5/8/9/10
 		Expect(l.Status.Budget.ExceededReason).To(Equal(coxv1alpha1.BudgetExceededTokens))
 
 		By("the 3rd identical failure's reconcile: the stall decision (k=3) is evaluated BEFORE the budget step's DECISION (item 8's precedence) — Failed:Stalled")
-		advanceRepin(ns, "stalllp", 3, p2eHeadCommit)
+		advanceRepin(ns, "stalllp", 3)
 		createP2eVerifyPod(ns, "stalllp", 3, true, aFailedCheck)
 		reconcileOnce(r, ns, "stalllp")
 

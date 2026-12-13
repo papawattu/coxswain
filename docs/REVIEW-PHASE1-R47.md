@@ -133,6 +133,23 @@ Ticked in `docs/REVIEW-PHASE1-R46.md` by this commit:
   explained first. The first deployed-operator run on k3s records its `NetworkEnforced` condition
   with the command and output.
 
+  **Owner resolution (2026-12-12, mail 95ca86c7a0, amended 071af96eaa):** the
+  cause is recorded and extends back to the 2026-11-04 run above: pi12
+  (192.168.1.52) was already down or degraded by then (owner-confirmed), and has
+  been completely offline since 2026-11-28 ~10:20Z (kubelet stopped reporting; no
+  ping, no LAN ARP entry, ssh No route to host), cordoned, stuck pods cleaned up,
+  physical power cycle pending. The 11-04 and the 2026-12-07
+  BLOCKED-with-no-policy results are explained by the host's state; the CNI, the
+  NetworkPolicy and coxswain are not involved. pi12 stays cordoned with its Node
+  object retained (owner: do not delete it). Re-scoped per the owner (superseding
+  "pi12 must be fixed first" for this run): a homelab verify-cni verdict of PASS
+  follows from a re-run asserting the nodes that are up (every up node's rows
+  measured; the two pi12 rows UNRESOLVED as a named, explained exception; the
+  script's mechanical verdict line recorded as printed), and the first
+  deployed-operator run on k3s (hermes; operator b76e09c per T-62) records its
+  `NetworkEnforced` condition with command and output. Any finding that depends
+  on pi12 itself waits until it returns. The box ticks when both are recorded.
+
 - [ ] **I214: the D103 builder sessions repeated the R45/R46 slip classes in every slice; the reviewer's mutations caught each one before merge**
 
   **Where:** all from the log, 11-04:

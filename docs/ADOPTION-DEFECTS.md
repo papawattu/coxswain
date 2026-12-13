@@ -115,3 +115,33 @@ and became its own fix task (the slice with the same ID).
 - **Proposed fix:** mark a truncated plan (and/or raise or make configurable
   the 4 KiB cut), so an approved plan is never silently incomplete.
 - **Status:** open.
+
+## Run 2026-12-12: A0.2 step 4 probe (compile the controller in a Loop)
+
+After the homelab operator was given `--runner-limits=memory=2Gi,cpu=1`
+(homelab#173, A0.2 step 3), the aw Loop templates turned the `go-toolchain`
+policy back on. Two probe Loops in `aw-coxswain` built `main` (`b3ef8bb`)
+with the checks `go build ./...` and `go vet ./internal/controller/`.
+`probe-a02-compile` was evicted: the agent's `/tmp` passed the 1Gi default
+with the Go caches, and the templates now set `spec.agent.tmpSizeLimit` and
+`spec.verify.tmpSizeLimit` to 4Gi. `probe-a02-compile-2` Succeeded (both
+checks exit 0), and found the defect below.
+
+### T-68 — the workspace PVC is a fixed 1Gi; compiling the controller fills it
+
+- **Symptom:** mid-Implementing, `probe-a02-compile-2` was blocked with
+  `commit failed: git reset failed: fatal: sha1 file
+  '/workspace/.git/index.lock' write error. Out of diskspace`. It recovered
+  after an agent restart and Succeeded, but a task with a larger change can
+  fill the workspace and stall.
+- **Root cause:** `workspacePVCSpec` (`internal/controller/loop_controller.go`)
+  requests a fixed 1Gi with no override. The agent's `/tmp` (T-26) and each
+  check's `/tmp` (T-20) are already configurable (`tmpSizeLimit`); the
+  workspace is the last fixed scratch.
+- **Slice:** T-68.
+- **Proposed fix:** a Loop field for the workspace PVC's size (e.g.
+  `spec.workspace.sizeLimit`; unset keeps 1Gi), immutable like
+  `tmpSizeLimit`, used by `workspacePVCSpec` and so by the checkpoint
+  restore path.
+- **Status:** fixed by T-68 (`spec.workspace.sizeLimit`; not yet in a
+  release).

@@ -228,6 +228,28 @@ type Workspace struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	GitCredentialSecret string `json:"gitCredentialSecret,omitempty"`
+
+	// sizeLimit is the requested capacity of the Loop's workspace PVC (the RWO
+	// volume the sandbox mounts at /workspace: the clone, the agent's working
+	// tree and the phase artifacts). When set, the operator requests the PVC
+	// at this size (workspacePVCSpec), and the checkpoint restore path
+	// recreates it at the same size (the restore reuses workspacePVCSpec, so
+	// the restore keeps the Loop's size). When unset, the platform default
+	// (1Gi) applies. T-68: the A0.2 step 4 probe (docs/ADOPTION-DEFECTS.md)
+	// filled the fixed 1Gi mid-compile (git index write "Out of diskspace"),
+	// so compile-heavy work should declare ~2-4Gi.
+	//
+	// Immutable once set, like the tmpSizeLimit fields (T-20/T-26): changing
+	// or removing it is rejected, because the operator never rewrites an
+	// existing PVC's spec, so a new value could not take effect on it — a
+	// human recreates the Loop (or a fork) with the larger size. Adding it to
+	// a Loop created without it is accepted, but the existing PVC keeps its
+	// size; only a PVC created afterwards (a restore) uses the added value.
+	// No min/max bounds.
+	// +optional
+	// +kubebuilder:validation:Pattern="^[0-9]+(Mi|Gi|T)?$"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="sizeLimit is immutable (the workspace PVC size cannot change)"
+	SizeLimit string `json:"sizeLimit,omitempty"`
 }
 
 // VerifyConfig declares the acceptance checks — the only gate to Succeeded.
@@ -973,6 +995,7 @@ type AgentEnvVar struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.agent) || !has(oldSelf.agent.tmpSizeLimit) || (has(self.agent) && has(self.agent.tmpSizeLimit) && self.agent.tmpSizeLimit == oldSelf.agent.tmpSizeLimit)",message="agent.tmpSizeLimit is immutable (removing spec.agent is rejected)"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom == oldSelf.restoreFrom)",message="restoreFrom is immutable (removing the key is rejected)"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)",message="forkOf is immutable (removing the key is rejected)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.workspace.sizeLimit) || (has(self.workspace.sizeLimit) && self.workspace.sizeLimit == oldSelf.workspace.sizeLimit)",message="workspace.sizeLimit is immutable (the workspace PVC size cannot change)"
 type LoopSpec struct {
 	// goal is the natural-language objective for this Loop.
 	// +kubebuilder:validation:Required

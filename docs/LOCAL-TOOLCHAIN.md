@@ -27,7 +27,7 @@ $ PATH=/usr/local/go/bin:$PATH ./bin/golangci-lint-v2.13.1 run ./internal/egress
 supported version 4 ...   (typecheck, exit 1)
 ```
 
-**Workaround (verified).** Pin the toolchain the gate uses to a v4-emitting one:
+**Workaround (verified; only needed before the v2.16.0 pin, see below).** Pin the toolchain the gate uses to a v4-emitting one:
 
 ```
 env PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=go1.26.5 make lint
@@ -36,24 +36,28 @@ env PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=go1.26.5 make lint
 `make lint` then exits 0 on main (this is what the devops merge gates have been running
 since 2026-12-08, and what a builder should use for any local lint gate on this box).
 
-**Fix path (open task).** Bumping the pin to v2.16.0 (built with go1.27.4; its x/tools
-reads v5) clears the typecheck error — verified locally with a v2.16.0 custom build:
-`run ./internal/egress/...` → 0 issues. Two more things are required for the bump to be
-a clean change:
+**Fix path (landed, T-66).** Bumping the pin to v2.16.0 (built with go1.27.4; its
+x/tools reads v5) clears the typecheck error — verified locally with a v2.16.0 custom
+build: `run ./internal/egress/...` → 0 issues. The two remaining pieces landed with the
+bump:
 
 1. The plugin build (`Makefile:776`, `golangci-lint custom`) must be given
    `--version $(GOLANGCI_LINT_VERSION)`. Without it, `custom` resolves the golangci-lint
    module to the plugin's MVS minimum (v2.13.1 today) and silently builds a v2.13.1-based
    binary, voiding the bump (observed: a `custom` build launched from a v2.16.0 binary
    still reported `v2.13.1-custom`).
-2. v2.16.0 surfaces 24 new `unparam` findings in the root module (the `runner` module is
-   clean at 0). They must be fixed in the same change so lint stays green.
+2. v2.16.0 reports 24 `unparam` findings in the root module (the `runner` module is
+   clean at 0), all in `internal/controller` test helpers. Each is fixed in code: the
+   always-constant parameter became a local value inside the helper, or the unused
+   result was removed, with every call site updated. No `//nolint` was added for them.
 
-Until that lands, use the `GOTOOLCHAIN=go1.26.5` workaround above.
+With the v2.16.0 pin in place, the `GOTOOLCHAIN=go1.26.5` workaround above is no longer
+needed: a plain `make lint` typechecks under go1.27.4 because the bundled x/tools reads
+export data version 5.
 
 ## golangci-lint binary layout under `bin/` (local, never committed)
 
-`bin/golangci-lint` must be a symlink to `bin/golangci-lint-v2.13.1`, and that file must
+`bin/golangci-lint` must be a symlink to `bin/golangci-lint-v2.16.0`, and that file must
 be a **custom** build carrying the `logcheck` plugin (`.custom-gcl.yml`, imported by
 `.golangci.yml`). If the symlink is missing or the file was replaced by a plain
 download, the `make lint` install check rebuilds both (a plain `go install` plus the
@@ -66,8 +70,9 @@ Error: build linters: plugin(logcheck): plugin "logcheck" not found
 Rebuild the custom binary in place:
 
 ```
-PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=go1.26.5 \
-  ./bin/golangci-lint-v2.13.1 custom --destination ./bin --name golangci-lint-custom
-mv -f bin/golangci-lint-custom bin/golangci-lint-v2.13.1
-ln -sf golangci-lint-v2.13.1 bin/golangci-lint
+PATH=/usr/local/go/bin:$PATH \
+  ./bin/golangci-lint-v2.16.0 custom --version v2.16.0 --destination ./bin \
+  --name golangci-lint-custom
+mv -f bin/golangci-lint-custom bin/golangci-lint-v2.16.0
+ln -sf golangci-lint-v2.16.0 bin/golangci-lint
 ```

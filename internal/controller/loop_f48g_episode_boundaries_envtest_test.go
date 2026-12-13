@@ -62,7 +62,8 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 
 	// f48gSeedCount writes the state the leak leaves behind: the previous run's
 	// count and the episode key it belongs to.
-	f48gSeedCount := func(ns, name string, attempts int32, episode string) {
+	f48gSeedCount := func(ns, name string, episode string) {
+		const attempts int32 = 2
 		loop := f48gGet(ns, name)
 		loop.Status.Agent = &cov.AgentStatus{
 			InfraAttempts: attempts, InfraSandboxUID: "episode-one-sandbox", InfraEpisode: episode,
@@ -94,7 +95,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		loop.Status.DesiredPhase = cov.LoopPhaseImplementing
 		loop.Status.Iteration = 2
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		f48gSeedCount(ns, name, 2, "1/Verifying")
+		f48gSeedCount(ns, name, "1/Verifying")
 
 		By("one failure in the new run is attempt 1, not 3")
 		fresh := f48gGet(ns, name)
@@ -169,7 +170,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		// iterate moves to 2), and the assertion below then pinned that
 		// impossible key instead of the live one.
 		seedKey := sandboxRunKey(f48gGet(ns, name))
-		f48gSeedCount(ns, name, 2, seedKey)
+		f48gSeedCount(ns, name, seedKey)
 
 		By("check-0 fails: the operator iterates (Verifying -> Implementing, iteration 2)")
 		s5aVerifyPod(ctx, ns, name, jobName, 1)
@@ -228,7 +229,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		By("the pre-restore run's count is in place (a restore does not move the run key)")
 		loop := f48gGet(ns, name)
 		key := loop.Status.Iteration
-		f48gSeedCount(ns, name, 2, sandboxRunKey(loop))
+		f48gSeedCount(ns, name, sandboxRunKey(loop))
 
 		b2Reconcile(r, ns, name)
 
@@ -276,7 +277,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		rbLoop.Spec.RestoreFrom = "iter-0"
 		Expect(k8sClient.Update(ctx, rbLoop)).To(Succeed())
 		seeded := f48gGet(ns, name)
-		f48gSeedCount(ns, name, 2, sandboxRunKey(seeded))
+		f48gSeedCount(ns, name, sandboxRunKey(seeded))
 
 		By("the level-based rollback (stop -> delete -> create) drives restoreFrom to Restored")
 		b2Reconcile(r, ns, name)          // step 1: stop the sandbox
@@ -522,7 +523,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 			LastTransitionTime: now,
 		}}
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		f48gSeedCount(ns, name, 2, fmt.Sprintf("%d/%s", loop.Status.Iteration, cov.LoopPhaseAwaitingApproval))
+		f48gSeedCount(ns, name, fmt.Sprintf("%d/%s", loop.Status.Iteration, cov.LoopPhaseAwaitingApproval))
 
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		r.wireApprovalGate()
@@ -569,7 +570,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		}}
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		holdKey := sandboxRunKey(f48gGet(ns, name))
-		f48gSeedCount(ns, name, 2, holdKey)
+		f48gSeedCount(ns, name, holdKey)
 
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		r.wireApprovalGate()
@@ -638,7 +639,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		loop.Status.DesiredPhase = cov.LoopPhaseAwaitingApproval
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		holdKey := sandboxRunKey(loop)
-		f48gSeedCount(ns, name, 2, holdKey)
+		f48gSeedCount(ns, name, holdKey)
 
 		r := &LoopReconciler{CNIProber: testCNIProber(), Client: k8sClient, Scheme: k8sClient.Scheme(), apiReader: k8sClient}
 		r.wireApprovalGate()
@@ -668,7 +669,7 @@ var _ = Describe("F48g: the sandbox-failure count belongs to a run", func() {
 		loop.Status.DesiredPhase = cov.LoopPhaseImplementing
 		loop.Status.Iteration = 2
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		f48gSeedCount(ns, name, 2, "1/Verifying")
+		f48gSeedCount(ns, name, "1/Verifying")
 
 		var msgs []string
 		tctx := logf.IntoContext(ctx, logr.New(&f48hLogSink{msgs: &msgs}))

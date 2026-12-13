@@ -109,7 +109,8 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	// — exactly the shape the kubelet leaves between a blocked run and the
 	// restarted agent's new run: the live reader's fallback re-reads the
 	// SAME claim from LastTerminationState.
-	writeAgentRunningWithLastTermination := func(ns, name, message string, at time.Time, rc int32) {
+	writeAgentRunningWithLastTermination := func(ns, name string, at time.Time, rc int32) {
+		message := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
 		pod := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-sandbox", Namespace: ns}, pod)).To(Succeed())
 		terminated := int32(0)
@@ -138,9 +139,9 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	}
 
 	// pbPrime drives a fresh Loop from Pending to Implementing via the live
-	// reader and returns the reconciler, its recorder, the loop, the
+	// reader and returns the reconciler, its recorder, the
 	// NamespacedName, the clock pointer and a cleanup the spec defers.
-	pbPrime := func() (*LoopReconciler, *record.FakeRecorder, *coxv1alpha1.Loop, types.NamespacedName, *time.Time, func()) {
+	pbPrime := func() (*LoopReconciler, *record.FakeRecorder, types.NamespacedName, *time.Time, func()) {
 		ns := "pb-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 
@@ -171,7 +172,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		cleanup := func() {
 			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
 		}
-		return r, recorder, loop, nn, &clock, cleanup
+		return r, recorder, nn, &clock, cleanup
 	}
 
 	// reconcileOnce runs the operator's Reconcile (no fake clock; the spec
@@ -185,7 +186,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	}
 
 	It("sets the PhaseBlocked condition (the offender in the message) and one Warning Event per transition on a blocked Implementing claim; holds the phase", func() {
-		r, recorder, _, nn, clock, cleanup := pbPrime()
+		r, recorder, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 
 		// The runner ended IMPLEMENTING blocked: the commitWorkspace size-cap
@@ -237,7 +238,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("clears the PhaseBlocked condition and the episode count when the phase produces a success claim", func() {
-		r, _, _, nn, _, cleanup := pbPrime()
+		r, _, nn, _, cleanup := pbPrime()
 		defer cleanup()
 
 		// Set: a blocked Implementing claim (the commit-cap refusal).
@@ -270,7 +271,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("bounds the count on DISTINCT terminations: holds below the bound, and fails the Loop terminally with the distinct PhaseBlocked reason at the bound", func() {
-		r, recorder, _, nn, _, cleanup := pbPrime()
+		r, recorder, nn, _, cleanup := pbPrime()
 		defer cleanup()
 
 		// Each attempt is a NEW blocked run: a distinct termination (a new
@@ -336,7 +337,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("never counts the re-read of the SAME termination: the agent is RUNNING with the blocked claim in its LastTerminationState (the reader's fallback), whatever the clock does", func() {
-		r, recorder, _, nn, clock, cleanup := pbPrime()
+		r, recorder, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 
 		// The first blocked run ends: the claim is the CURRENT termination.
@@ -358,8 +359,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		// they surface nothing new, and they NEVER count — one stable
 		// blocked run must not fast-forward the bound.
 		*clock = clock.Add(31 * time.Second)
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name,
-			`{"observedPhase":"Implementing","status":"blocked","blockedReason":"`+commitRefusal+`"}`, at1, 1)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at1, 1)
 		loop = reconcileOnce(r, nn)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
 			"the hold persists while the restarted agent runs")
@@ -390,7 +390,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("one blocked termination re-read 4 times over 120s (Running + LastTerminationState) never advances the count (identity, not time)", func() {
-		r, _, _, nn, clock, cleanup := pbPrime()
+		r, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
 		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
@@ -399,7 +399,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		writeAgentTerminationAt(nn.Namespace, nn.Name, claim, at1, 0)
 		loop := reconcileOnce(r, nn)
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at1, 1)
 		for i := range 4 {
 			*clock = clock.Add(31 * time.Second)
 			loop = reconcileOnce(r, nn)
@@ -409,7 +409,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("a kubelet-faithful 2nd termination (Terminated rc=1 -> Waiting CrashLoopBackOff -> Running rc=2) counts ONCE", func() {
-		r, _, _, nn, clock, cleanup := pbPrime()
+		r, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
 		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
@@ -421,7 +421,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		loop := reconcileOnce(r, nn)
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)))
 		// instance #2 (rc 1) running, LTS = #1
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at1, 1)
 		*clock = clock.Add(31 * time.Second)
 		loop = reconcileOnce(r, nn)
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(1)), "running #2: %v", loop.Status.PhaseBlock)
@@ -443,7 +443,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "backoff of #2: %v", loop.Status.PhaseBlock)
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "backoff of #2: %v", loop.Status.PhaseBlock)
 		// instance #3 (rc 2) running, LTS = #2
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at2, 2)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at2, 2)
 		*clock = clock.Add(31 * time.Second)
 		loop = reconcileOnce(r, nn)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "running #3: %v", loop.Status.PhaseBlock)
@@ -451,7 +451,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("counts a new termination when the pod is RECREATED (a new UID) even with the same FinishedAt (the UID is part of the identity key)", func() {
-		r, _, _, nn, clock, cleanup := pbPrime()
+		r, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
 		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
@@ -493,7 +493,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("never counts a Waiting (CrashLoopBackOff) agent container with the claim in its LastTerminationState", func() {
-		r, _, _, nn, clock, cleanup := pbPrime()
+		r, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 
 		// First blocked run: counted.
@@ -534,7 +534,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("counts a new termination even when the operator is restarted (a fresh reconciler with the same pod state)", func() {
-		r1, _, _, nn, clock, cleanup := pbPrime()
+		r1, _, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 
 		// First blocked run under the original reconciler: counted.
@@ -567,7 +567,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("clears a stale PhaseBlocked hold when a ModelUnavailable claim takes over (I89 keeps its own surface)", func() {
-		r, recorder, _, nn, _, cleanup := pbPrime()
+		r, recorder, nn, _, cleanup := pbPrime()
 		defer cleanup()
 
 		// Set: a general blocked claim (the commit-cap refusal) surfaces the
@@ -603,7 +603,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("clears the stale PhaseBlocked surface when the Loop is failed by ANOTHER path while held (budget/stall/reject)", func() {
-		r, _, _, nn, _, cleanup := pbPrime()
+		r, _, nn, _, cleanup := pbPrime()
 		defer cleanup()
 
 		// Set: a general blocked claim surfaces the hold.
@@ -642,7 +642,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 	})
 
 	It("leaves the special cases untouched: ModelUnavailable keeps I89, PlanMismatch/PlanChanged keep their own handling (no PhaseBlocked surface or count)", func() {
-		r, recorder, _, nn, _, cleanup := pbPrime()
+		r, recorder, nn, _, cleanup := pbPrime()
 		defer cleanup()
 
 		// (a) The ModelUnavailable claim (the I89 special case): it keeps its
@@ -720,7 +720,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		// termination. The in-flight re-run re-reads the SAME claim: it
 		// holds and never counts; each new blocked termination counts, so an
 		// un-remedied block still ends terminal after the bound.
-		r, recorder, _, nn, clock, cleanup := pbPrime()
+		r, recorder, nn, clock, cleanup := pbPrime()
 		defer cleanup()
 		claim := `{"observedPhase":"Implementing","status":"blocked","blockedReason":"` + commitRefusal + `"}`
 		at1 := time.Date(2026, 12, 4, 12, 1, 0, 0, time.UTC)
@@ -742,7 +742,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		// blocked claim in LastTerminationState). Its prompt carries the
 		// refusal (runner side, unit-tested in runner/phase_a2_test.go). Its
 		// re-read of the SAME claim is a hold, never a count.
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at1, 1)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at1, 1)
 		*clock = clock.Add(31 * time.Second)
 		loop = reconcileOnce(r, nn)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "A2 re-run #1 in flight: %v", loop.Status.PhaseBlock)
@@ -770,7 +770,7 @@ var _ = Describe("I47 follow-up (#570): the blocked-claim surface + bounded coun
 		Expect(loop.Status.PhaseBlock.Attempts).To(Equal(int32(2)), "back-off of #2: %v", loop.Status.PhaseBlock)
 
 		// A2 re-run #2 starts (Running, rc 2, LTS = #2): a hold, no count.
-		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, claim, at2, 2)
+		writeAgentRunningWithLastTermination(nn.Namespace, nn.Name, at2, 2)
 		*clock = clock.Add(31 * time.Second)
 		loop = reconcileOnce(r, nn)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "A2 re-run #2 in flight: %v", loop.Status.PhaseBlock)

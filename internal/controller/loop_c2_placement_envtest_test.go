@@ -98,7 +98,7 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 	// proxy for the workspace init clone; no endpointSecretRef — no model
 	// proxy hold; no policy refs — no tool proxies), the shape the F48 specs
 	// use.
-	c2Loop := func(name string) *coxv1alpha1.Loop {
+	c2Loop := func(name string) {
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: coxv1alpha1.LoopSpec{
@@ -107,7 +107,6 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		return loop
 	}
 
 	c2GetSandbox := func(name string) *sandboxv1beta1.Sandbox {
@@ -184,7 +183,7 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 	// c2ModelLoop creates a Loop with an endpointSecretRef (the model proxy
 	// exists: the operator-owned bare proxy pod with the spec-hash
 	// delete+recreate contract).
-	c2ModelLoop := func(name string) *coxv1alpha1.Loop {
+	c2ModelLoop := func(name string) {
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: coxv1alpha1.LoopSpec{
@@ -199,7 +198,6 @@ var _ = Describe("C2: operator Loop node placement (flags pin every Loop workloa
 			},
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		return loop
 	}
 
 	// c2GetLoop re-reads the Loop (fresh resourceVersion for the status

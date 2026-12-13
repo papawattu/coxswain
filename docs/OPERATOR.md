@@ -516,6 +516,17 @@ Settling the hold does not delete the `Verifying` condition: it becomes
 `DeliveryFailed`), so `kubectl cox describe` still shows that verify passed
 and why the hold ended.
 
+**Writing the acceptance checks (AC coverage).** The declared checks
+(`spec.verify.acceptanceChecks`) are the whole of verify's contract (D21,
+ADR-0005): every acceptance criterion of the task is either asserted by a
+declared check or explicitly declared out of verify in the task body. The
+deliver PR body is the operator's fixed template — its `Last verify` line
+states the declared-check count and the fact ("the N declared checks
+passed") and never maps checks to ACs. Evidence for a criterion belongs in
+the handoff/worktree (e.g. `handoff/<x>.txt`), asserted by a declared check
+(`test -f handoff/<x>.txt`, plus a grep with a positive control); never
+plan on arbitrary PR-body content.
+
 ### Key conditions to watch
 
 | Condition | What it means |
@@ -671,6 +682,14 @@ are not affected. A value above
 `spec.verify.resources.limits.ephemeral-storage` is meaningless — the pod
 limit fires first — and the Loop is held by `VerifyScratchValid=False`
 (the conditions table above).
+
+The other scratch bounds are sized the same way: the agent's `/tmp` by
+`spec.agent.tmpSizeLimit`, and the workspace PVC (`/workspace`: the clone,
+the working tree and the phase artifacts) by `spec.workspace.sizeLimit`
+(default 1Gi). A full workspace shows as a commit failing with `Out of
+diskspace`. Compiling a Go controller wants about 2-4Gi. Once set,
+`spec.workspace.sizeLimit` cannot be changed or removed; recreate the Loop
+with a larger value. Adding it to an existing Loop does not resize its PVC.
 
 ### 3. Read the agent log
 
@@ -865,8 +884,9 @@ operator-owned clone pod, not the agent; for an IP-literal host a `/32`
 IPBlock; external repo: the egress proxy peer — NetworkPolicy cannot name
 a hostname, so the clone's git fetch traverses the proxy's SNI allowlist,
 `workspaceInitProxyCreated`; the F55 gate above waits for that proxy to be
-Ready). Once `status.baseCommit` is pinned the clone pod and its netpol are
-deleted and no pod in the Loop can reach the repo host at all.
+Ready). Once `status.baseCommit` is pinned **and** the clone Job has recorded
+a terminal outcome (T-53) the clone pod and its netpol are deleted and no
+pod in the Loop can reach the repo host at all.
 
 The tool proxies. The allowlist adds one egress peer per tool proxy, one per
 tool in the effective policy (the `toolProxyNetpolPeer` rule in

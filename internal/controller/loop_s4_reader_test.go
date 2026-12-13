@@ -272,24 +272,22 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		}
 	}
 
-	oneShotRun := func(r *LoopReconciler, nn types.NamespacedName, claimed coxv1alpha1.LoopPhase, withStatus bool) *coxv1alpha1.Loop {
+	oneShotRun := func(r *LoopReconciler, nn types.NamespacedName, claimed coxv1alpha1.LoopPhase) *coxv1alpha1.Loop {
 		createStandinPod(nn.Namespace, nn.Name)
-		if withStatus {
-			// The runner's REAL claim shape (ADR-0004): the phase the runner
-			// EXECUTED (the current phase — the runner never reports the next
-			// phase), the status of that execution, and an empty
-			// blockedReason on success. This is the exact strict-JSON object
-			// the live runner writes to /dev/termination-log.
-			msg := fmt.Sprintf(`{"observedPhase":"%s","status":"success","blockedReason":""`, claimed)
-			if claimed == coxv1alpha1.LoopPhaseImplementing {
-				// S5a (B3 MVP gate): a success Implementing claim carries the
-				// 40-hex headCommit (the post-S5a runner always commits + reports
-				// the head), or the operator will not advance to Verifying.
-				msg += `,"headCommit":"` + b1HeadCommit + `"`
-			}
-			msg += `}`
-			writeAgentTermination(nn.Namespace, nn.Name, msg)
+		// The runner's REAL claim shape (ADR-0004): the phase the runner
+		// EXECUTED (the current phase — the runner never reports the next
+		// phase), the status of that execution, and an empty
+		// blockedReason on success. This is the exact strict-JSON object
+		// the live runner writes to /dev/termination-log.
+		msg := fmt.Sprintf(`{"observedPhase":"%s","status":"success","blockedReason":""`, claimed)
+		if claimed == coxv1alpha1.LoopPhaseImplementing {
+			// S5a (B3 MVP gate): a success Implementing claim carries the
+			// 40-hex headCommit (the post-S5a runner always commits + reports
+			// the head), or the operator will not advance to Verifying.
+			msg += `,"headCommit":"` + b1HeadCommit + `"`
 		}
+		msg += `}`
+		writeAgentTermination(nn.Namespace, nn.Name, msg)
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).NotTo(HaveOccurred())
 		ensureSandboxObject(nn.Namespace, nn.Name)
@@ -523,7 +521,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
 		By("claim 1: the runner executed Planning (the claim names the CURRENT phase, status=success) — the completed phase advances one step")
-		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning, true)
+		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
 			"a success claim for the current phase completes that phase (Planning -> Implementing)")
 		Expect(loop.Status.DesiredPhase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
@@ -534,7 +532,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		Expect(loop.Status.Progress.LastActivityTime).NotTo(BeNil(), "the operator must record WHEN the claim arrived (the pin is the operator's, not the claim's)")
 
 		By("claim 2: the runner executed Implementing (success claim for the current phase) — completes Implementing and advances to Verifying")
-		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing, true)
+		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying), "a success claim for the current phase completes that phase (Implementing -> Verifying)")
 		Expect(loop.Status.DesiredPhase).To(Equal(coxv1alpha1.LoopPhaseVerifying))
 		Expect(loop.Status.ObservedPhase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
@@ -543,7 +541,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 		By("claim 3: a success claim naming Verifying (a phase the runner does not execute) — the operator holds at Verifying and ignores the claim entirely")
 		progressBefore := loop.Status.Progress.DeepCopy()
-		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseVerifying, true)
+		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseVerifying)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying))
 		Expect(loop.Status.DesiredPhase).To(Equal(coxv1alpha1.LoopPhaseVerifying))
 		Expect(loop.Status.ObservedPhase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
@@ -635,9 +633,9 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 		// Drive the Loop to Implementing first (the completed-Planning
 		// advance), then stand in for the completed Implementing run.
-		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning, true)
+		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "claim 1 must advance to Implementing first")
-		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing, true)
+		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing)
 		By("completing Implementing (success claim for the current phase) and advancing to Verifying")
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying),
 			"{observedPhase:Implementing,status:success} must advance Implementing -> Verifying (B3 then gates the exit)")
@@ -755,9 +753,9 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 		// Drive the machine to Verifying: two one-shot success runs
 		// (Planning -> Implementing -> Verifying).
-		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning, true)
+		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
-		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing, true)
+		loop = oneShotRun(r, nn, coxv1alpha1.LoopPhaseImplementing)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseVerifying), "the machine must land at Verifying before the hold is asserted")
 		progressAtVerifying := loop.Status.Progress.DeepCopy()
 
@@ -1095,7 +1093,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 
 		// Advance Planning -> Implementing (claim 1); the status update
 		// succeeds (the Conflict is armed for the NEXT Loop status update).
-		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning, true)
+		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
 		_ = drainEvents(recorder)
 
@@ -1218,7 +1216,7 @@ var _ = Describe("S4: ADR-0004 claim reader + phase machine advance", func() {
 		Expect(k8sClient.Get(ctx, nn, pins)).To(Succeed())
 		pins.Status.BaseCommit = s3BaseCommitSHA
 		Expect(k8sClient.Status().Update(ctx, pins)).To(Succeed())
-		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning, true)
+		loop := oneShotRun(r, nn, coxv1alpha1.LoopPhasePlanning)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
 			"the setup must reach Implementing before the stale-claim case")
 		return nn

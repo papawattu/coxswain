@@ -147,7 +147,8 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 	// S4 claim machine would have made. The base commit is seeded (I284: the
 	// clone is not the gate under test), so the sandbox is not held for an
 	// unrelated reason.
-	runToImplementing := func(r *LoopReconciler, ns, name string) {
+	runToImplementing := func(r *LoopReconciler, ns string) {
+		const name = "i279-p"
 		loop := createLoop(ns, name)
 		seedLoopBaseCommit(ctx, k8sClient, name, ns) // I284: the clone is not the gate under test
 		primeProxy(r, loop)
@@ -165,7 +166,8 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 
 	// pauseViaSuspend flips spec.suspend=true and reconciles until the P2f
 	// entry has taken the Loop to Paused.
-	pauseViaSuspend := func(r *LoopReconciler, ns, name string) {
+	pauseViaSuspend := func(r *LoopReconciler, ns string) {
+		const name = "i279-p"
 		setSuspend(ns, name, true)
 		reconcile(r, ns, name)
 		Expect(getLoop(ns, name).Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused),
@@ -181,11 +183,11 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		defer deleteNS(ctx, ns)
 		recorder := record.NewFakeRecorder(64)
 		r := i279Reconciler(recorder)
-		runToImplementing(r, ns, "i279-p")
+		runToImplementing(r, ns)
 
 		setTrueCondition(getLoop(ns, "i279-p"), coxv1alpha1.SandboxFenceNotReadyCondition,
 			"FenceNotReady", "the sandbox pod's fence-wait ran out of budget")
-		pauseViaSuspend(r, ns, "i279-p")
+		pauseViaSuspend(r, ns)
 		reconcile(r, ns, "i279-p") // the clear pass
 
 		c := holdCond(getLoop(ns, "i279-p"), coxv1alpha1.SandboxFenceNotReadyCondition)
@@ -202,11 +204,11 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		defer deleteNS(ctx, ns)
 		recorder := record.NewFakeRecorder(64)
 		r := i279Reconciler(recorder)
-		runToImplementing(r, ns, "i279-p")
+		runToImplementing(r, ns)
 
 		setTrueCondition(getLoop(ns, "i279-p"), coxv1alpha1.SandboxNotStartingCondition,
 			"SandboxNotStarting", "the sandbox pod has been Pending for over 5m with no container started")
-		pauseViaSuspend(r, ns, "i279-p")
+		pauseViaSuspend(r, ns)
 		reconcile(r, ns, "i279-p") // the clear pass
 
 		c := holdCond(getLoop(ns, "i279-p"), coxv1alpha1.SandboxNotStartingCondition)
@@ -269,8 +271,8 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		defer deleteNS(ctx, ns)
 		recorder := record.NewFakeRecorder(64)
 		r := i279Reconciler(recorder)
-		runToImplementing(r, ns, "i279-p")
-		pauseViaSuspend(r, ns, "i279-p")
+		runToImplementing(r, ns)
+		pauseViaSuspend(r, ns)
 
 		l := getLoop(ns, "i279-p")
 		rv := l.ResourceVersion
@@ -288,7 +290,7 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		defer deleteNS(ctx, ns)
 		recorder := record.NewFakeRecorder(64)
 		r := i279Reconciler(recorder)
-		runToImplementing(r, ns, "i279-p")
+		runToImplementing(r, ns)
 
 		// Already cleared by the set-path reasons (the common shape: the
 		// condition fired and cleared while active, then the Loop was paused).
@@ -300,7 +302,7 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 				Reason: "Started", Message: "the sandbox pod is no longer Pending without a started container", LastTransitionTime: metav1.Now()},
 		)
 		Expect(k8sClient.Status().Update(ctx, l)).To(Succeed())
-		pauseViaSuspend(r, ns, "i279-p")
+		pauseViaSuspend(r, ns)
 
 		l = getLoop(ns, "i279-p")
 		rv := l.ResourceVersion
@@ -349,11 +351,11 @@ var _ = Describe("I279: the sandbox-hold conditions clear on the Paused and term
 		defer deleteNS(ctx, ns)
 		recorder := record.NewFakeRecorder(64)
 		r := i279Reconciler(recorder)
-		runToImplementing(r, ns, "i279-p")
+		runToImplementing(r, ns)
 
 		setTrueCondition(getLoop(ns, "i279-p"), coxv1alpha1.SandboxFenceNotReadyCondition,
 			"FenceNotReady", "the sandbox pod's fence-wait ran out of budget")
-		pauseViaSuspend(r, ns, "i279-p")
+		pauseViaSuspend(r, ns)
 		reconcile(r, ns, "i279-p") // the clear pass
 		c := holdCond(getLoop(ns, "i279-p"), coxv1alpha1.SandboxFenceNotReadyCondition)
 		Expect(c.Status).To(Equal(metav1.ConditionFalse), "precondition: cleared while Paused")

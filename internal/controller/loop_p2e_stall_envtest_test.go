@@ -109,26 +109,26 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 		}
 	}
 
-	getLoop := func(ns, name string) *coxv1alpha1.Loop {
+	getLoop := func(ns string) *coxv1alpha1.Loop {
+		const name = "stalllp"
 		got := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, got)).To(Succeed())
 		return got
 	}
 
 	// createStallLoop creates a Loop in ns with the given spec (status set to
-	// Verifying/iteration 1) and returns it.
-	createStallLoop := func(ns string, spec coxv1alpha1.LoopSpec) *coxv1alpha1.Loop {
+	// Verifying/iteration 1).
+	createStallLoop := func(ns string, spec coxv1alpha1.LoopSpec) {
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: "stalllp", Namespace: ns},
 			Spec:       spec,
 		}
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		l := getLoop(ns, "stalllp")
+		l := getLoop(ns)
 		l.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 		l.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
 		l.Status.Iteration = 1
 		Expect(k8sClient.Status().Update(ctx, l)).To(Succeed())
-		return l
 	}
 
 	// conditionTrue returns the condition of the given type with status True
@@ -148,7 +148,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 	runFailures := func(r *LoopReconciler, ns string, n int) bool {
 		var fired bool
 		for iter := 1; iter <= n; iter++ {
-			loop := getLoop(ns, "stalllp")
+			loop := getLoop(ns)
 			loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 			loop.Status.Iteration = iter
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
@@ -168,7 +168,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 		fired := runFailures(r, ns, 3)
 		Expect(fired).To(BeTrue(), "the 3rd consecutive identical failure must fire (N=3)")
 
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 		cond := conditionTrue(loop, string(coxv1alpha1.LoopPhaseFailed))
 		Expect(cond).ToNot(BeNil())
@@ -184,7 +184,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 
 		fired := runFailures(r, ns, 3)
 		Expect(fired).To(BeTrue())
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
 		Expect(loop.Status.PausedReason).To(Equal(coxv1alpha1.PausedReasonStall))
 		cond := conditionTrue(loop, string(coxv1alpha1.StalledCondition))
@@ -200,7 +200,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 
 		fired := runFailures(r, ns, 3)
 		Expect(fired).To(BeFalse(), "stallAction=Continue keeps the loop iterating (does not take the decision)")
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		Expect(loop.Status.Phase).ToNot(Equal(coxv1alpha1.LoopPhaseFailed))
 		cond := conditionTrue(loop, string(coxv1alpha1.StalledCondition))
 		Expect(cond).ToNot(BeNil(), "the Stalled condition is set even when the loop keeps going")
@@ -217,7 +217,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 
 		for i, out := range outputs {
 			r := newP2eReconciler(out)
-			loop := getLoop(ns, "stalllp")
+			loop := getLoop(ns)
 			loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 			loop.Status.Iteration = i + 1
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
@@ -225,7 +225,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 			Expect(fired).To(BeFalse(), "output %d (A/B alternating) must not fire", i)
 		}
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		Expect(loop.Status.Phase).ToNot(Equal(coxv1alpha1.LoopPhaseFailed))
 	})
 
@@ -238,7 +238,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 
 		var fired bool
 		for iter := 1; iter <= 12; iter++ {
-			loop := getLoop(ns, "stalllp")
+			loop := getLoop(ns)
 			loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 			loop.Status.Iteration = iter
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
@@ -246,7 +246,7 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		}
 		Expect(fired).To(BeFalse(), "N=999 never fires")
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		Expect(loop.Status.StallHistory).To(HaveLen(10), "the ring is capped at the last 10")
 		Expect(loop.Status.StallHistory[0].JobName).To(Equal("stalllp-verify-3"))
 		Expect(loop.Status.StallHistory[9].JobName).To(Equal("stalllp-verify-12"))
@@ -259,17 +259,17 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 		spec := aVerifyingLoop(999, coxv1alpha1.StallActionFail).Spec
 		createStallLoop(ns, spec)
 
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 		loop.Status.Iteration = 1
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		// Two reads of the SAME verify Job (same jobName) → one entry.
 		r.applyStallGate(ctx, loop, aFailingPod(), s5aCheck0)
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		loop = getLoop(ns, "stalllp")
+		loop = getLoop(ns)
 		r.applyStallGate(ctx, loop, aFailingPod(), s5aCheck0)
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		loop = getLoop(ns, "stalllp")
+		loop = getLoop(ns)
 		Expect(loop.Status.StallHistory).To(HaveLen(1), "a re-read of the same jobName appends no entry")
 	})
 
@@ -287,14 +287,14 @@ var _ = Describe("P2e: stall gate (N consecutive identical verify failures)", fu
 		base.Loop.MaxIterations = maxIter
 		createStallLoop(ns, base)
 
-		loop := getLoop(ns, "stalllp")
+		loop := getLoop(ns)
 		loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
 		loop.Status.Iteration = 1
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		fired := r.applyStallGate(ctx, loop, aFailingPod(), s5aCheck0)
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 		Expect(fired).To(BeTrue(), "the stall gate fires before the budget cap (stall wins)")
-		loop = getLoop(ns, "stalllp")
+		loop = getLoop(ns)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 		cond := conditionTrue(loop, string(coxv1alpha1.LoopPhaseFailed))
 		Expect(cond.Reason).To(Equal("Stalled"), "stall wins: Failed:Stalled, not the budget reason")

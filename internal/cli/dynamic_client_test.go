@@ -48,18 +48,6 @@ func seedDynLoop() *unstructured.Unstructured {
 	}}
 }
 
-// newDynClientFor builds the REAL dynamicLoopClient (same package, so the
-// unexported struct is constructed directly) over the fake dynamic client,
-// pre-seeded with seedDynLoop() in dynNS. The spec calls the fake "the
-// dynamic/fake NewSimpleClientForObjects"; on client-go v0.37.0 that
-// constructor is fake.NewSimpleDynamicClient (the alias is not part of the
-// upstream API). Each spec uses its own namespace so the routing specs are
-// independent.
-func newDynClientFor(t *testing.T, ns string) *dynamicLoopClient {
-	t.Helper()
-	return &dynamicLoopClient{ns: ns, c: newDynFake(t)}
-}
-
 // newDynFake builds the fake dynamic client the specs drive the real
 // dynamicLoopClient over (the same package, so the unexported struct is
 // constructed directly). It is the k8s.io/client-go/dynamic/fake client
@@ -90,13 +78,18 @@ func dynGet(t *testing.T, c *dynamicLoopClient, ns string) *unstructured.Unstruc
 func dynPatchSubresource(t *testing.T, c *dynamicLoopClient) string {
 	t.Helper()
 	actions := c.c.(*fake.FakeDynamicClient).Actions()
-	for i := len(actions) - 1; i >= 0; i-- {
-		if pa, ok := actions[i].(ktesting.PatchActionImpl); ok {
-			return pa.GetSubresource()
+	var subresource string
+	found := false
+	for _, a := range actions {
+		if pa, ok := a.(ktesting.PatchActionImpl); ok {
+			subresource = pa.GetSubresource()
+			found = true
 		}
 	}
-	t.Fatalf("no Patch action recorded on the fake dynamic client")
-	return ""
+	if !found {
+		t.Fatalf("no Patch action recorded on the fake dynamic client")
+	}
+	return subresource
 }
 
 // dynUpdateSubresource returns the subresource recorded on the last Update
@@ -104,12 +97,15 @@ func dynPatchSubresource(t *testing.T, c *dynamicLoopClient) string {
 func dynUpdateSubresource(t *testing.T, c *dynamicLoopClient) (string, bool) {
 	t.Helper()
 	actions := c.c.(*fake.FakeDynamicClient).Actions()
-	for i := len(actions) - 1; i >= 0; i-- {
-		if ua, ok := actions[i].(ktesting.UpdateActionImpl); ok {
-			return ua.GetSubresource(), true
+	var subresource string
+	found := false
+	for _, a := range actions {
+		if ua, ok := a.(ktesting.UpdateActionImpl); ok {
+			subresource = ua.GetSubresource()
+			found = true
 		}
 	}
-	return "", false
+	return subresource, found
 }
 
 // TestDynamicLoopClient_Get pins the GVR/namespace routing and the not-found
@@ -251,7 +247,7 @@ func TestDynamicLoopClient_Patch(t *testing.T) {
 		// If the statusSubresource constant were ever emptied (or the routing
 		// collapsed the two paths), main-resource and status writes would become
 		// indistinguishable — this guards the constant the routing depends on.
-		if "" == statusSubresource {
+		if statusSubresource == "" {
 			t.Fatal("statusSubresource constant is empty; main-resource and status writes are indistinguishable")
 		}
 	})

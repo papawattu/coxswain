@@ -2074,6 +2074,20 @@ func (r *LoopReconciler) deliverReadbackChanged(ctx context.Context, loop *coxv1
 	if loop.Status.Delivery != nil && loop.Status.Delivery.Commit == loop.Status.CurrentVerify.VerifiedCommit {
 		return false, nil
 	}
+	// T-79: read only while a Job for THIS pin exists. A deleted Job's pod
+	// (stale-pin delete, TTL) can linger for a moment; its termination message
+	// must not record DeliveryFailed for the current pin, which is final once
+	// the Job is absent.
+	job := &batchv1.Job{}
+	if err := r.Get(ctx, types.NamespacedName{Name: deliverJobName(loop.Name), Namespace: loop.Namespace}, job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get deliver Job for read-back of %s: %w", loop.Name, err)
+	}
+	if job.Annotations[verifyCommitAnnotation] != loop.Status.CurrentVerify.VerifiedCommit {
+		return false, nil
+	}
 	// Find the deliver Job's pod (pod-blind: list by the deliver-for label).
 	reader := r.apiReader
 	if reader == nil {

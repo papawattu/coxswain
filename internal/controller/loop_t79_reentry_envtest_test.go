@@ -102,6 +102,26 @@ var _ = Describe("T-79: a finished Job deleted by its TTL", func() {
 		Entry("withheld", lessonsWithheldReason),
 	)
 
+	// A just-deleted stale Job can still be served by the cache: its pod must
+	// not be read while the Job there is stamped for another commit.
+	It("does not read a deliver pod while the Job is stamped for another commit", func() {
+		ns := t79Ns("t79-readback")
+		const name = "t79-readback"
+		r := s6Succeeded(name, ns, "")
+		s6Reconcile(r, ns, name)
+		s6GetJob(ns, name)
+		loop := get(ns, name)
+		s6DeliverPod(ns, name, corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: s6ValidTermination(loop)},
+		})
+
+		loop.Status.CurrentVerify.VerifiedCommit = s6OtherCommit
+		changed, err := r.deliverReadbackChanged(ctx, loop)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(changed).To(BeFalse(), "the old pin's pod records nothing for the new pin")
+	})
+
 	// failedDelivery drives a Loop to a terminal, quiescent Succeeded with a
 	// FAILED delivery: no helper pods, no deliver Job after the TTL.
 	failedDelivery := func(ns, name string) *LoopReconciler {

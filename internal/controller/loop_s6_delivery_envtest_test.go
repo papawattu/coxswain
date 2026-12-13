@@ -1022,6 +1022,14 @@ var _ = Describe("S6: delivery (deliver Job) (envtest)", func() {
 		// asynchronously, and the delete has already landed by the time the
 		// reconcile returned).
 		Expect(res.RequeueAfter).ToNot(BeZero(), "the stale deliver Job delete (for the recorded-but-other commit) must requeue")
+		// T-79: the old pin's pod outlives its Job for a moment (envtest has
+		// no GC, so here it stays). Its termination message must not be read
+		// as the NEW pin's failure: a recorded DeliveryFailed is final once
+		// the Job is absent.
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+		_, _, reason := s6Cond(loop)
+		Expect(reason).ToNot(Equal(coxv1alpha1.ReasonDeliveryFailed),
+			"the deleted Job's pod must not fail the new pin's delivery")
 
 		By("reconciling after the async delete lands: a fresh Job is created for the NEW pin")
 		// The delete lands asynchronously (envtest); reconcile until the fresh

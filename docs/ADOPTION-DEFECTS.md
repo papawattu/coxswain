@@ -233,4 +233,4 @@ BEFORE capture).
   modules-only image (no warm build cache) was measured and rejected: the
   build cache regrows to the same ~1.4G in the same scratch, and the root
   lint took 595s instead of 66s.
-- **Status:** in progress (builder-1, T-78).
+- **Status:** fixed by T-78 (#655, 457c642, 2026-12-14; not yet in a release).

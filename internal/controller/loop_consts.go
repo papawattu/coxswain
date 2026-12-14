@@ -34,10 +34,23 @@ const (
 	// reference in their credential-helper scripts.
 	workspaceCredsMount = "/workspace-creds"
 
-	// gitBasicAuthHeader is the git -c flag that injects the Basic-auth
-	// credential into a single git command (the workspace-init fetch and the
-	// verify import both build it).
-	gitBasicAuthHeader = ` -c http.extraHeader="Authorization: Basic $AUTH"`
+	// gitBasicAuthEnv (T-83) hands the Basic-auth header built in $AUTH to
+	// every later git call in the script through git's GIT_CONFIG_* env, not
+	// a '-c http.extraHeader=...' flag: a -c flag is on the process argv,
+	// which /proc/<pid>/cmdline and KubeArmor record (T-82 found the deliver
+	// Job's token in the operator audit log). Used by the workspace-init
+	// fetch and both deliver git containers, whose container env carries no
+	// GIT_CONFIG_* of its own; the verify clone-base, whose env already holds
+	// safe.directory at index 0, appends at index 1 (cloneCredScript).
+	gitBasicAuthEnv = `export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $AUTH"`
+
+	// deliverAuthVol / deliverAuthPath / deliverCurlConfig (T-83): the push
+	// container's curl calls read the provider API header from a 0600 curl
+	// config file (-K) on a memory-backed emptyDir mounted in the push
+	// container only, never from a -H argument on argv.
+	deliverAuthVol    = "deliver-auth"
+	deliverAuthPath   = "/run/loop-auth"
+	deliverCurlConfig = deliverAuthPath + "/curl.conf"
 
 	// githubHost is the GitHub delivery host (the deliver provider + the
 	// egress-proxy SNI allowlist + api.github.com all key off it).

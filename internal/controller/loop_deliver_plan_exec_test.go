@@ -122,6 +122,7 @@ func TestDeliverPlanCarriedFromPVCNotCheckout(t *testing.T) {
 	termFile := filepath.Join(t.TempDir(), "termination-log")
 	pushScript = strings.ReplaceAll(pushScript, deliverScratchPath, scratch)
 	pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
+	pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
 	// The push script's REPO is the Gitea URL; the push uses 'origin' (the
 	// local bare remote), and the PR calls go to the fake API. The facts body

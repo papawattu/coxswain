@@ -367,19 +367,21 @@ var _ = Describe("S3: workspace init container + agent execution (GAP 1)", func(
 		// success — the live 'unable to get credential storage lock: Read-only
 		// file system' failure; the inline '!sh -c' helper form is not parsed
 		// by busybox ash), so the script builds a Basic-auth header from the
-		// mounted files and passes it to THAT ONE fetch invocation via
-		// -c http.extraHeader — nothing is written or persisted (a -c flag
-		// lives only for that one command).
+		// mounted files and exports it as git's GIT_CONFIG_* env
+		// (http.extraHeader) right before the fetch — nothing is written or
+		// persisted, and (T-83) the token is never on a process argv.
 		Expect(cmd).NotTo(ContainSubstring("git config --global"),
 			"the clone script must not use git config --global (a global .gitconfig in /workspace would persist the credential into the agent's workspace)")
 		Expect(cmd).NotTo(ContainSubstring("credential.helper"),
 			"the clone script must not use any git credential helper ('store' refuses the read-only mount; the inline form is not parsed by busybox ash)")
 		Expect(cmd).NotTo(ContainSubstring("-c credential.helper"),
 			"the clone script must not set the credential helper (-c form; 'store' writes a lock and erases the entry on success — a read-only mount refuses both)")
-		Expect(cmd).To(ContainSubstring("http.extraHeader"),
-			"the clone script must pass the Basic-auth header to the fetch via -c http.extraHeader")
-		Expect(cmd).To(ContainSubstring("Authorization: Basic $AUTH"),
+		Expect(cmd).To(ContainSubstring("GIT_CONFIG_KEY_0=http.extraHeader"),
+			"the clone script must pass the Basic-auth header to the fetch as GIT_CONFIG_* env (http.extraHeader)")
+		Expect(cmd).To(ContainSubstring(`GIT_CONFIG_VALUE_0="Authorization: Basic $AUTH"`),
 			"the fetch's http.extraHeader must be the Authorization: Basic header built from the mounted credential files")
+		Expect(cmd).NotTo(ContainSubstring("-c http.extraHeader"),
+			"T-83: a -c flag puts the token on the git process argv (KubeArmor records argv)")
 		Expect(cmd).To(ContainSubstring("base64 -w 0"),
 			"the script must base64 the credential on one line via 'base64 -w 0' (busybox and GNU base64 both support -w; no tr, which would corrupt the base64 output)")
 		Expect(cmd).NotTo(ContainSubstring("tr -d"),

@@ -1083,7 +1083,14 @@ func (r *LoopReconciler) buildDeliverJobSpec(loop *coxv1alpha1.Loop) batchv1.Job
 				SecretName: loop.Spec.Workspace.GitCredentialSecret,
 				Items:      deliverCredItems(),
 			}},
-		})
+		},
+			// T-83: the push container's curl config file (the provider API
+			// header, read with -K, never on argv). Memory-backed so the token
+			// never lands on node disk; mounted in the push container only.
+			corev1.Volume{
+				Name:         deliverAuthVol,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}},
+			})
 	}
 	// A4: the operator-built facts body (the deliver description ConfigMap,
 	// <loop>-deliver-description). Mounted into the push container ONLY
@@ -1148,19 +1155,19 @@ func deliverCredItems() []corev1.KeyToPath {
 	}
 }
 
-// deliverCredLines returns the git containers' basic-auth header lines (the
-// workspace clone container's pattern: the header is built from the mounted
-// files and passed via a per-command -c flag — nothing is persisted; the
-// inline 'credential.helper' forms are not usable: the 'store' helper writes
-// a lock a read-only mount refuses, and a '!sh -c' helper is not parsed by
-// busybox ash).
-func deliverCredLines(creds bool) (string, string) {
+// deliverCredLines returns the git containers' basic-auth lines (the
+// workspace clone container's pattern): the header is built from the mounted
+// files and exported as git's GIT_CONFIG_* env (gitBasicAuthEnv, T-83), so
+// every later git call in the script sends it and none carries it on argv.
+// Nothing is persisted; the inline 'credential.helper' forms are not usable:
+// the 'store' helper writes a lock a read-only mount refuses, and a '!sh -c'
+// helper is not parsed by busybox ash.
+func deliverCredLines(creds bool) string {
 	if !creds {
-		return "", ""
+		return ""
 	}
-	authLine := "AUTH=$(printf '%s:%s' \"$(cat /workspace-creds/" + workspaceCredsUsernameKey + ")\" \"$(cat /workspace-creds/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n"
-	fetchCred := gitBasicAuthHeader
-	return authLine, fetchCred
+	return "AUTH=$(printf '%s:%s' \"$(cat /workspace-creds/" + workspaceCredsUsernameKey + ")\" \"$(cat /workspace-creds/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n" +
+		gitBasicAuthEnv + "\n"
 }
 
 // deliverSafeDir is the per-command safe.directory flag for the scratch
@@ -1252,7 +1259,7 @@ func (r *LoopReconciler) deliverCloneBaseContainer(loop *coxv1alpha1.Loop) corev
 	base := deliverBaseBranch(loop)
 	repo := loop.Spec.Workspace.Repo
 	creds := loop.Spec.Workspace.GitCredentialSecret != ""
-	authLine, fetchCred := deliverCredLines(creds)
+	authLine := deliverCredLines(creds)
 	safe := deliverSafeDir()
 	hooks := " -c core.hooksPath=/dev/null"
 	env := r.deliverProxyEnv(loop)
@@ -1262,17 +1269,13 @@ func (r *LoopReconciler) deliverCloneBaseContainer(loop *coxv1alpha1.Loop) corev
 		// (backoffLimit 0) — so the whole clone step runs under the bounded
 		// retry. The step is idempotent: it wipes and re-inits the scratch
 		// .git on every attempt (a retried fetch re-runs the whole step).
-		authHead := ""
-		if creds {
-			authHead = authLine + "\n"
-		}
 		script := `#!/bin/sh
 set -eu
 export GIT_TERMINAL_PROMPT=0
 DEST=` + deliverScratchPath + `
 REPO=` + shellQuote(repo) + `
 BASE=` + shellQuote(base) + `
-` + authHead + deliverProxyRetryShell() + `# The clone step: wipe + re-init + fetch + detach. Idempotent — the fetch
+` + authLine + deliverProxyRetryShell() + `# The clone step: wipe + re-init + fetch + detach. Idempotent — the fetch
 # is the proxy-dialed step; init/remote/checkout are local and re-run
 # before every fetch attempt.
 clone_step() {
@@ -1281,7 +1284,7 @@ clone_step() {
   mkdir -p "${DEST}"
   git ` + safe + hooks + ` init "${DEST}"
   git -C "${DEST}" ` + safe + hooks + ` remote add origin "${REPO}"
-  git ` + safe + hooks + ` -C "${DEST}"` + fetchCred + ` fetch origin "${BASE}"
+  git ` + safe + hooks + ` -C "${DEST}" fetch origin "${BASE}"
   git -C "${DEST}" ` + safe + hooks + ` checkout --detach FETCH_HEAD
 }
 dpr_run clone_step || {
@@ -1305,7 +1308,7 @@ if [ -d "${DEST}/.git" ]; then rm -rf "${DEST}/.git"; fi
 mkdir -p "${DEST}"
 git ` + safe + hooks + ` init "${DEST}"
 git -C "${DEST}" ` + safe + hooks + ` remote add origin "${REPO}"
-` + authLine + `  git ` + safe + hooks + ` -C "${DEST}"` + fetchCred + ` fetch origin "${BASE}"
+` + authLine + `git ` + safe + hooks + ` -C "${DEST}" fetch origin "${BASE}"
 git -C "${DEST}" ` + safe + hooks + ` checkout --detach FETCH_HEAD
 echo "deliver clone-base: base ${BASE} at $(git -C "${DEST}" ` + safe + hooks + ` rev-parse HEAD)"
 `
@@ -1447,20 +1450,37 @@ echo "deliver import-agent: imported ${PINNED} from the agent workspace PVC"
 	}
 }
 
-// deliverPushAPIAuthExpr is the API auth setup line(s) for the push script's
-// PR-call section (emitted AFTER the git push — the only place $AUTH may be
-// referenced is after its assignment; see the script's comment). GitHub:
-// the Secret's PASSWORD as a Bearer token (read directly — no $AUTH); Gitea:
-// the basic pair as a Basic header ($AUTH, assigned before the push).
+// deliverPushAPIAuthExpr is the push script's provider-API auth setup
+// (emitted after the AUTH assignment — a reference above it dies under set
+// -u; see the script's comment). T-83: the header goes into a curl config
+// file on the memory-backed deliver-auth volume, written with shell builtins
+// only (umask + printf: no process argv ever holds the token) and read by
+// every curl call with -K (deliverCurlAuthFlag) — a -H argument would be on
+// the process argv, which KubeArmor records. GitHub: the Secret's PASSWORD
+// as a Bearer token; Gitea: the basic pair as a Basic header ($AUTH). The
+// file is mode 0600 (umask 077, in a subshell so the rest of the script
+// keeps its umask). The header value is double-quoted in curl's config
+// syntax; a base64 token or a GitHub token holds no '"' or '\'. No
+// credential: no file.
 func deliverPushAPIAuthExpr(creds bool, prov deliverProvider) string {
-	switch {
-	case creds && prov == deliverProviderGitHub:
-		return "API_AUTH=\"Authorization: Bearer $(cat /workspace-creds/" + workspaceCredsPasswordKey + ")\"\n"
-	case creds:
-		return "API_AUTH=\"Authorization: Basic $AUTH\"\n"
-	default:
-		return "API_AUTH=\"\"\n"
+	if !creds {
+		return ""
 	}
+	value := "Basic $AUTH"
+	if prov == deliverProviderGitHub {
+		value = "Bearer $(cat /workspace-creds/" + workspaceCredsPasswordKey + ")"
+	}
+	return "( umask 077; printf 'header = \"%s\"\\n' \"Authorization: " + value + "\" > " + deliverCurlConfig + " )\n"
+}
+
+// deliverCurlAuthFlag is the push script's curl auth argument (T-83): -K and
+// the config file path (deliverPushAPIAuthExpr), never the header itself.
+// No credential: no flag (the old empty -H "" is gone).
+func deliverCurlAuthFlag(creds bool) string {
+	if !creds {
+		return ""
+	}
+	return " -K " + deliverCurlConfig
 }
 
 // deliverPushContainer pushes the imported commit to the delivery branch
@@ -1500,11 +1520,13 @@ func (r *LoopReconciler) deliverPushContainer(loop *coxv1alpha1.Loop, verified, 
 	if creds {
 		mounts = append(mounts, corev1.VolumeMount{Name: workspaceCredsVolume, MountPath: "/workspace-creds", ReadOnly: true})
 	}
-	gitCredFlag := ""
 	if creds {
-		gitCredFlag = gitBasicAuthHeader
+		// T-83: the curl config file's memory-backed volume, in this
+		// container only (the root filesystem is read-only).
+		mounts = append(mounts, corev1.VolumeMount{Name: deliverAuthVol, MountPath: deliverAuthPath})
 	}
 	apiAuthExpr := deliverPushAPIAuthExpr(creds, prov)
+	curlAuth := deliverCurlAuthFlag(creds)
 	env := r.deliverProxyEnv(loop)
 
 	// T-21 (ADR-0014 part 2): when the Job routes through the egress proxy
@@ -1518,25 +1540,25 @@ func (r *LoopReconciler) deliverPushContainer(loop *coxv1alpha1.Loop, verified, 
 	if needsProxy {
 		retryShell = deliverProxyRetryShell()
 	}
-	defaultBranchUnit := `DEFAULT_BRANCH=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
+	defaultBranchUnit := `DEFAULT_BRANCH=$(curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
 	if needsProxy {
 		defaultBranchUnit = `repo_get() {
-  curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}"
+  curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}"
 }
 REPO_JSON=$(dpr_run repo_get) || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }
 DEFAULT_BRANCH=$(printf '%s' "${REPO_JSON}" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("default_branch"); print(v if isinstance(v,str) else "")') || { echo "deliver push: cannot determine the default branch (repo GET failed); refusing"; exit 1; }`
 	}
-	pushUnit := "git -C \"${SRC}\" " + deliverSafeDir() + " -c core.hooksPath=/dev/null" + gitCredFlag + " push origin \"${PINNED}:refs/heads/${BRANCH}\""
+	pushUnit := "git -C \"${SRC}\" " + deliverSafeDir() + " -c core.hooksPath=/dev/null push origin \"${PINNED}:refs/heads/${BRANCH}\""
 	if needsProxy {
 		pushUnit = `push_ref() {
-  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` push origin "${PINNED}:refs/heads/${BRANCH}"
+  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null push origin "${PINNED}:refs/heads/${BRANCH}"
 }
 dpr_run push_ref || { echo "deliver push: git push failed (see the attempt log above); refusing to report delivery"; exit 1; }
 # A push that neither applied nor retried into success must not be reported
 # delivered — verify the remote ref carries the pinned commit BEFORE anything
 # is recorded (fail-closed, D27).
 remote_ref() {
-  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null` + gitCredFlag + ` ls-remote origin "refs/heads/${BRANCH}"
+  git -C "${SRC}" ` + deliverSafeDir() + ` -c core.hooksPath=/dev/null ls-remote origin "refs/heads/${BRANCH}"
 }
 REMOTE_REF=$(dpr_run remote_ref) || { echo "deliver push: could not verify the remote ref (ls-remote failed); refusing to report delivery"; exit 1; }
 REMOTE_SHA=$(printf '%s\n' "${REMOTE_REF}" | head -n 1 | cut -f1)
@@ -1545,17 +1567,17 @@ if [ "${REMOTE_SHA}" != "${PINNED}" ]; then
   exit 1
 fi`
 	}
-	existingUnit := `EXISTING=$(curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""`
+	existingUnit := `EXISTING=$(curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""`
 	if needsProxy {
 		existingUnit = `pulls_lookup() {
-  curl -sfS -H "$API_AUTH" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}"
+  curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}"
 }
 EXISTING=$(dpr_run pulls_lookup) || EXISTING=""`
 	}
-	createdUnit := `  CREATED=$(curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
+	createdUnit := `  CREATED=$(curl -sfS -X POST` + curlAuth + ` -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
 	if needsProxy {
 		createdUnit = `pulls_create() {
-  curl -sfS -X POST -H "$API_AUTH" -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls"
+  curl -sfS -X POST` + curlAuth + ` -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls"
 }
 CREATED=$(dpr_run pulls_create) || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
 	}
@@ -1586,7 +1608,7 @@ esac
 # set -u with 'AUTH: parameter not set').
 ` + (func() string {
 		if creds {
-			return "AUTH=$(printf '%s:%s' \"$(cat /workspace-creds/" + workspaceCredsUsernameKey + ")\" \"$(cat /workspace-creds/" + workspaceCredsPasswordKey + ")\" | base64 -w 0)\n"
+			return deliverCredLines(true)
 		}
 		return ""
 	})() + apiAuthExpr + retryShell + `

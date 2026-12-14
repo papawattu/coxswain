@@ -39,7 +39,9 @@ fence-wait, not the agent's).
   same script: the I73 wipe of an interrupted
   first run, the I77 skip of a completed clone (the `.coxswain/base-commit`
   marker, shape-validated, no git invocation while the credential is
-  mounted), the single Basic-auth `-c http.extraHeader` for the one fetch,
+  mounted), the Basic-auth `http.extraHeader` for the fetch (exported as
+  `GIT_CONFIG_*` env just before it since T-83 — never a `-c` flag, which
+  would put the token on the process argv),
   the SHA written to `.coxswain/base-commit` and to the termination log.
 - The git credential Secret (`spec.workspace.gitCredentialSecret`) is
   mounted into the Job pod only (ADR-0006: zero credentials in the agent —

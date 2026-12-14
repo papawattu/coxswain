@@ -274,6 +274,7 @@ func TestDeliverPushProxyRetryExecutes(t *testing.T) {
 		script = fastRetryScript(t, script)
 		script = strings.ReplaceAll(script, deliverScratchPath, scratch)
 		script = strings.ReplaceAll(script, "/workspace-creds", credsDir)
+		script = strings.ReplaceAll(script, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 		termFile = filepath.Join(t.TempDir(), "termination-log")
 		script = strings.ReplaceAll(script, "/dev/termination-log", termFile)
 		wantAPIBase := "'" + deliverAPIBase(loop.Spec.Workspace.Repo, deliverProviderGitea) + "'"
@@ -414,6 +415,7 @@ func TestDeliverPushRemoteRefMismatchRefuses(t *testing.T) {
 	script = fastRetryScript(t, script)
 	script = strings.ReplaceAll(script, deliverScratchPath, scratch)
 	script = strings.ReplaceAll(script, "/workspace-creds", credsDir)
+	script = strings.ReplaceAll(script, deliverAuthPath, t.TempDir()) // T-83: the curl -K config file's tmpfs stand-in
 	termFile := filepath.Join(t.TempDir(), "termination-log")
 	script = strings.ReplaceAll(script, "/dev/termination-log", termFile)
 	wantAPIBase := "'" + deliverAPIBase(loop.Spec.Workspace.Repo, deliverProviderGitea) + "'"

@@ -354,6 +354,49 @@ positive control, not `grep -q`), keep it short and put the line that matters
 last: only the end of a long output is kept (see "Verify output" in
 [OPERATOR.md](OPERATOR.md)). Never plan on agent-written PR-body content.
 
+**Linting in verify: the standard dogfood checks block (T-78).** A Loop on
+this repository can run the project's pinned golangci-lint as declared
+checks, so lint findings fail verify before delivery instead of surfacing in
+post-delivery CI. Set `spec.verify.image` to the verify-go check image
+(`Dockerfile.verify`: the operator's default Go verify image plus
+the custom golangci-lint that `make golangci-lint` builds, and warm module and
+build caches), raise the per-check scratch and memory above their defaults,
+and start the task's checks block with these lines:
+
+```yaml
+spec:
+  verify:
+    image: <the verify-go image built by `make docker-build-verify-go`>
+    tmpSizeLimit: 3Gi        # default 1Gi; a lint check uses ~1.9G of /tmp
+    resources:
+      limits:
+        memory: 3Gi          # default 2Gi; a lint run after a change peaks ~1.8G
+```
+
+The sizes are measured (T-78): each lint check seeds the image's warm build
+cache (~1.4G) into its own `/tmp` and extracts the module closure (~370M)
+from the image's `file://` module proxy, so it needs no network. Without
+the warm build cache the scratch is no smaller (the cache regrows to the
+same size) and the root lint takes ~10 minutes instead of ~1 to 4.
+
+<!-- T-78: standard dogfood checks block -->
+```checks
+v=$(golangci-lint version --json | sed -n 's/.*"version":"\(v[0-9][0-9.]*\)-custom-gcl-.*/\1/p'); p=$(sed -n 's/^GOLANGCI_LINT_VERSION ?= //p' Makefile); echo "golangci-lint ${v:-?} (custom build), worktree Makefile GOLANGCI_LINT_VERSION ${p:-?}"; test -n "$p" && test "$v" = "$p"
+golangci-lint run ./...
+cd runner && golangci-lint run ./...
+```
+
+The first line is the drift guard: it passes only when the image's linter is
+the custom (plugin) build of exactly the worktree Makefile's
+`GOLANGCI_LINT_VERSION`, so a version bump without an image rebuild fails
+verify. The other two are the golangci-lint part of `make lint` (the root
+module and `runner/`, `Makefile:211-212`), with the worktree's own
+`.golangci.yml`. Do not declare `make lint` itself: its tool recipe writes
+`bin/` under the checkout, which is read-only in every check container
+(F53), and it also runs a container (`standard-agent-runtime-lint`) and
+`shellcheck`, neither of which a verify pod has. Those two stay out of verify;
+GitHub CI's lint job runs them. The task's own checks follow these lines.
+
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job
 asks the model whether the change meets the goal without gaming the

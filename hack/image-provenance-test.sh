@@ -94,6 +94,12 @@ want "$T/docker.log" "--build-arg GIT_SHA=$SHA" "runner-build passes the checkou
 want "$T/docker.log" "-t coxswain-runner:dev" "runner-build -t"
 want "$T/docker.log" "-f cmd/runner/Dockerfile" "runner-build -f"
 
+run_make docker-build-verify-go VERIFY_GO_IMG=coxswain-verify-go:provtest CONTAINER_TOOL=docker
+want "$T/docker.log" "--build-arg GIT_SHA=$SHA" "docker-build-verify-go passes the checkout's HEAD"
+grep -Eq -- "$CREATED_RE" "$T/docker.log" || fail "docker-build-verify-go: no IMAGE_CREATED build-arg"
+want "$T/docker.log" "-t coxswain-verify-go:provtest" "docker-build-verify-go -t"
+want "$T/docker.log" "-f Dockerfile.verify" "docker-build-verify-go -f"
+
 run_make agent-images AGENTS=pi CONTAINER_TOOL=docker
 want "$T/docker.log" "--build-arg GIT_SHA=$SHA" "agent-images passes the checkout's HEAD"
 want "$T/docker.log" "-f agents/Dockerfile" "agent-images -f"
@@ -185,7 +191,7 @@ done
 
 # The ARG defaults make a build without the provenance args visible
 # (label `unknown`), not silently empty.
-for f in Dockerfile cmd/egress-proxy/Dockerfile cmd/model-proxy/Dockerfile cmd/proxy-standin/Dockerfile cmd/runner/Dockerfile cmd/tool-proxy/Dockerfile hack/images/usage-reader/Dockerfile; do
+for f in Dockerfile Dockerfile.verify cmd/egress-proxy/Dockerfile cmd/model-proxy/Dockerfile cmd/proxy-standin/Dockerfile cmd/runner/Dockerfile cmd/tool-proxy/Dockerfile hack/images/usage-reader/Dockerfile; do
   grep -Fq -- 'ARG GIT_SHA=unknown' "$f" || fail "$f: missing the ARG GIT_SHA=unknown default"
   grep -Fq -- 'ARG IMAGE_CREATED=unknown' "$f" || fail "$f: missing the ARG IMAGE_CREATED=unknown default"
 done
@@ -269,6 +275,7 @@ print("OK %s (%d stage(s) checked)" % (path, len(targets)))
 PY
 }
 py_check Dockerfile last
+py_check Dockerfile.verify last
 py_check cmd/egress-proxy/Dockerfile last
 py_check cmd/model-proxy/Dockerfile last
 py_check cmd/proxy-standin/Dockerfile last

@@ -1,0 +1,36 @@
+#!/bin/sh
+# golangci-lint wrapper in the verify-go check image (T-78, ruling 7f9e6f71df).
+#
+# The image ships the project's custom golangci-lint (built by the repo's own
+# `make golangci-lint`, so the Makefile pin is the only version) at $REAL, and
+# warm caches under $WARM. The verify check containers run with a read-only
+# root filesystem and the operator points GOCACHE / XDG_CACHE_HOME at the
+# per-check writable /tmp emptyDir (verifyCheckEnv), which starts empty. Go's
+# build cache must be writable (it updates entries' mtimes), so before `run`
+# this wrapper seeds those empty caches from the warm copies; then it execs
+# the real binary with the same args, so its exit code (1 on findings) is the
+# check's. Modules need no seeding: the image's GOPROXY serves its warm module
+# download cache via file:// first, then the Loop's allowlisted proxy.
+set -eu
+
+WARM=/opt/coxswain/warm
+REAL=/opt/coxswain/bin/golangci-lint
+
+# seed SRC DST: copy SRC's contents into DST once (a marker records it), as
+# the current user so every entry is writable.
+seed() {
+	[ -d "$1" ] || return 0
+	[ -n "$2" ] || return 0
+	[ -e "$2/.cox-seeded" ] && return 0
+	mkdir -p "$2"
+	cp -R "$1/." "$2/"
+	chmod -R u+w "$2"
+	: >"$2/.cox-seeded"
+}
+
+if [ "${1:-}" = run ]; then
+	seed "$WARM/gocache" "${GOCACHE:-$(go env GOCACHE 2>/dev/null || true)}"
+	seed "$WARM/golangci-lint" "${GOLANGCI_LINT_CACHE:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/golangci-lint}"
+fi
+
+exec "$REAL" "$@"

@@ -109,9 +109,13 @@ declared check that cannot run in the sandbox is a declared gap, not a check.
    authoring rule in QUICKSTART/OPERATOR is updated to match.
 6. **The record catches up.** `docs/ADOPTION-DEFECTS.md` gains the
    lint-in-sandbox entry (symptom, root cause, this task as slice, status), and
-   the project norms hold: `make test` + `make lint` green, and a kind run with
-   real output before merge (R42/D91(b)); a pod-script or image change gets the
-   kind run the norms require for its class.
+   the project norms hold: `make test` + `make lint` green, and a live cluster
+   run with real output before merge (a dogfood Loop under the real operator,
+   `# sha:`-headed capture, R25 I84) — the live run is the cluster evidence.
+   A kind run is owed only when the change touches operator code or a pod
+   script (R42/D91(b), R55 I263(c)); this change is a verify image plus docs,
+   so the live runs stand in for it. (AC6 reworded per the PO's ruling
+   2b24620ed6, conveyed by the orchestrator 2026-12-14.)
 
 ## Notes for the builder
 

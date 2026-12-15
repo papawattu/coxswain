@@ -9,10 +9,12 @@ package main
 
 import (
 	"flag"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/papawattu/coxswain/internal/cni"
+	ctrl "github.com/papawattu/coxswain/internal/controller"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -38,6 +40,8 @@ func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
 	fs.StringVar(&workspaceGitImage, "workspace-git-image", pinnedWorkspaceGitImage, "")
 	fs.StringVar(&runnerImage, "runner-image", "", "")
 	fs.StringVar(&verifyImage, "verify-image", pinnedVerifyImage, "")
+	var verifyDeadlineSeconds int64
+	fs.Int64Var(&verifyDeadlineSeconds, "verify-deadline-seconds", ctrl.VerifyJobActiveDeadlineDefault, "")
 	fs.StringVar(&toolProxyImage, "tool-proxy-image", "", "")
 	fs.StringVar(&egressProxyImage, "egress-proxy-image", "", "")
 	fs.StringVar(&dnsForwarderImage, "dns-forwarder-image", "", "")
@@ -79,6 +83,10 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 	}
 	if opts.VerifyImage != pinnedVerifyImage {
 		t.Errorf("VerifyImage = %q; want the --verify-image default %q", opts.VerifyImage, pinnedVerifyImage)
+	}
+	if opts.VerifyDeadlineSeconds != ctrl.VerifyJobActiveDeadlineDefault {
+		t.Errorf("VerifyDeadlineSeconds = %d with the default flags; want the shipped default %d (T-90)",
+			opts.VerifyDeadlineSeconds, ctrl.VerifyJobActiveDeadlineDefault)
 	}
 	for name, got := range map[string]string{
 		"MemoryStorageClass": opts.MemoryStorageClass,
@@ -123,6 +131,35 @@ func TestBuildLoopReconcilerOptionsSecretOptInFalse(t *testing.T) {
 	}
 	if opts.SecretOptInRequired {
 		t.Errorf("SecretOptInRequired = true with --secret-opt-in=false; the escape hatch must map to false")
+	}
+}
+
+// TestT90VerifyDeadlineFlag: T-90 AC2 — --verify-deadline-seconds must
+// exist, default to the shipped default, and map through the options (a
+// dropped or mistyped mapping fails here, not a production install). The
+// flag's default is the shipped default (not 0) so the config surface
+// advertises the value that is actually stamped on the Job.
+func TestT90VerifyDeadlineFlag(t *testing.T) {
+	fs := registerTestOperatorFlags(t)
+	f := fs.Lookup("verify-deadline-seconds")
+	if f == nil {
+		t.Fatalf("main must register --verify-deadline-seconds (T-90: deadline is configurable)")
+	}
+	if got := f.DefValue; got != strconv.FormatInt(ctrl.VerifyJobActiveDeadlineDefault, 10) {
+		t.Errorf("--verify-deadline-seconds default = %s; want %d (the shipped default)",
+			got, ctrl.VerifyJobActiveDeadlineDefault)
+	}
+	if err := fs.Set("verify-deadline-seconds", "777"); err != nil {
+		t.Fatalf("fs.Set: %v", err)
+	}
+	opts, err := buildLoopReconcilerOptions(fs)
+	if err != nil {
+		t.Fatalf("buildLoopReconcilerOptions: %v", err)
+	}
+	if opts.VerifyDeadlineSeconds != 777 {
+		t.Errorf("VerifyDeadlineSeconds = %d with --verify-deadline-seconds=777; want 777 "+
+			"(the mapping must reach the options)",
+			opts.VerifyDeadlineSeconds)
 	}
 }
 

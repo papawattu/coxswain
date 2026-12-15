@@ -109,7 +109,7 @@ func (r *LoopReconciler) verifyMountFailureEvent(ctx context.Context, job *batch
 // names the kubelet's reason and message (bounded, like the sandbox's F48b
 // message) and the Job's own deadline (the verifyInfraFailureMessage rule).
 func verifyDeadlineMountFailureMessage(job *batchv1.Job, ev *corev1.Event) string {
-	deadlineSeconds := verifyJobActiveDeadlineSeconds
+	deadlineSeconds := VerifyJobActiveDeadlineDefault
 	if job != nil && job.Spec.ActiveDeadlineSeconds != nil {
 		deadlineSeconds = *job.Spec.ActiveDeadlineSeconds
 	}

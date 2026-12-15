@@ -371,6 +371,14 @@ type LoopReconciler struct {
 	// readCheckOutput seam, P2e item 2).
 	readCheckOutput func(pod *corev1.Pod, checkName string) (string, bool)
 
+	// VerifyPodLogTail is the T-90 (AC1) seam for reading the dying verify
+	// check's last output (the pod log, the check container's own stream):
+	// the verify-infra failure decision calls it best effort, and a nil seam
+	// (a bare test reconciler) or an error (the pod is gone — the read races
+	// the Job deletion) degrade the clause to "tail not available". main
+	// wires it to the pods/log API.
+	VerifyPodLogTail func(ctx context.Context, pod *corev1.Pod, container string) (string, error)
+
 	// CNIProber is the network-layer seam the operator uses (D38), analogous to
 	// Enforcer (D30). When set, the operator gates the sandbox on the CNI probe
 	// result (NetworkEnforced condition): a CNI that does not police pod ->
@@ -423,6 +431,15 @@ type LoopReconciler struct {
 	// workload carries (the pool's NoSchedule taint). Empty (the default) =
 	// no tolerations.
 	LoopTolerations []corev1.Toleration
+
+	// VerifyDeadlineSeconds is the operator's configured activeDeadlineSeconds
+	// for the verify Job (--verify-deadline-seconds, T-90 AC2). 0 (the
+	// default) = the shipped VerifyJobActiveDeadlineDefault (1800s, sized for
+	// a cold download+build+test — the old 900s was tight under contention,
+	// T-89). It is stamped on the Job's spec, and a Job created by an older
+	// build keeps the deadline it was created with (the failure message reads
+	// the Job's own spec, not this field).
+	VerifyDeadlineSeconds int64
 
 	// MemoryWriterImage is the image every operator-binary container runs
 	// (the memory-writer Job, the verify-scan init and judge Job, and — D154

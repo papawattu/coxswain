@@ -270,6 +270,18 @@ func main() {
 		"The image the verify Job's check-* acceptance-check containers run when a Loop does not set spec.verify.image. "+
 			"Must carry a POSIX shell. Default: "+pinnedVerifyImage+" (the acceptance checks may be Go commands, "+
 			"and the trusted git image has no Go toolchain; F65 pins it by digest because it runs agent-authored code).")
+	// T-90 (AC2): the verify Job's activeDeadlineSeconds. The shipped default
+	// (1800s) is sized for a cold download+build+test — the old 900s was tight
+	// under contention (T-89: five hermes verify cases died mid-check, with
+	// go build alone taking 142s on an idle host). Lower it only when the
+	// verify image's module cache is warm; the Job is stamped with this value
+	// and a failure message reads the Job's own spec.
+	var verifyDeadlineSeconds int64
+	flag.Int64Var(&verifyDeadlineSeconds, "verify-deadline-seconds",
+		controller.VerifyJobActiveDeadlineDefault,
+		"The activeDeadlineSeconds the verify Job is stamped with (T-90 AC2). Default: 1800 "+
+			"(30 minutes, sized for a cold go-module download + go build + go test). 0 or a negative "+
+			"value falls back to the shipped default.")
 	// D41c (ADR-0008): the image the per-tool tool proxy pods run. The
 	// reconciler default is a Go dev stand-in; an e2e or operator that wants
 	// the real cmd/tool-proxy binary (the rule engine, credential injection,
@@ -553,6 +565,28 @@ func main() {
 	// the flag->options mapping is the function buildLoopReconcilerOptions
 	// (same file); both are executed by cmd tests — a missed wiring of any
 	// flag fails the test, not a production install.
+	// T-90 (AC1): the dying verify check's stderr tail — the pods/log API for
+	// the check's own container (the last 100 lines; the operator clips it to
+	// the condition-message budget). Best effort: the read races the Job
+	// deletion, so an error degrades the clause to "tail not available" and
+	// never blocks the verify-infra failure decision.
+	var verifyLogTail func(ctx context.Context, pod *corev1.Pod, container string) (string, error)
+	if verifyLogClient, err := kubernetes.NewForConfig(mgr.GetConfig()); err == nil {
+		verifyLogTail = func(ctx context.Context, pod *corev1.Pod, container string) (string, error) {
+			tailLines := int64(100)
+			data, err := verifyLogClient.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{
+				Container: container,
+				TailLines: &tailLines,
+			}).DoRaw(ctx)
+			if err != nil {
+				return "", err
+			}
+			return string(data), nil
+		}
+	} else {
+		setupLog.Error(err, "verify log-tail clientset unavailable; the dying-check tail "+
+			"degrades to not available (T-90 AC1, best effort)")
+	}
 	loopReconciler := newLoopReconciler(mgr.GetClient(), mgr.GetScheme(),
 		// GetEventRecorderFor is deprecated in controller-runtime v0.25 in
 		// favour of GetEventRecorder (new events.k8s.io/v1 API) — but that
@@ -561,7 +595,7 @@ func main() {
 		// record.EventRecorder). Keep the old (v1 Event, still fully
 		// supported) API until the recorder is ported.
 		mgr.GetEventRecorderFor("loop-controller"), //nolint:staticcheck
-		loopOptions, kaEnforcer, cniProber, cniRegateSrc, auditHolder)
+		loopOptions, kaEnforcer, cniProber, cniRegateSrc, auditHolder, verifyLogTail)
 	if err := loopReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "loop")
 		os.Exit(1)

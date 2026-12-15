@@ -262,8 +262,8 @@ func TestVerifyInfraFailureMessageCarriesTheKubeletReason(t *testing.T) {
 }
 
 // pi3 prereview-306 note 4: the deadline in the message is the JOB's own
-// spec.activeDeadlineSeconds, not this build's constant. A Job created by an
-// older build keeps the deadline it was created with, so the constant would
+// spec.activeDeadlineSeconds, not this build's default. A Job created by an
+// older build keeps the deadline it was created with, so the default would
 // name a value that did not kill it.
 func TestVerifyInfraFailureMessageNamesTheJobsOwnDeadline(t *testing.T) {
 	job := &batchv1.Job{Spec: batchv1.JobSpec{ActiveDeadlineSeconds: new(int64(60))}}
@@ -271,13 +271,13 @@ func TestVerifyInfraFailureMessageNamesTheJobsOwnDeadline(t *testing.T) {
 	if !strings.Contains(msg, "(60s)") {
 		t.Fatalf("the message must name the Job's own deadline (60s):\n%s", msg)
 	}
-	if strings.Contains(msg, fmt.Sprintf("(%ds)", verifyJobActiveDeadlineSeconds)) {
-		t.Fatalf("the message must not substitute this build's constant (%ds) for the Job's value:\n%s",
-			verifyJobActiveDeadlineSeconds, msg)
+	if strings.Contains(msg, fmt.Sprintf("(%ds)", VerifyJobActiveDeadlineDefault)) {
+		t.Fatalf("the message must not substitute this build's default (%ds) for the Job's value:\n%s",
+			VerifyJobActiveDeadlineDefault, msg)
 	}
 
-	// The constant is the fallback only when the Job snapshot is gone.
-	if got := verifyInfraFailureMessage(nil, nil, "", 0, true, "", ""); !strings.Contains(got, fmt.Sprintf("(%ds)", verifyJobActiveDeadlineSeconds)) {
+	// The default is the fallback only when the Job snapshot is gone.
+	if got := verifyInfraFailureMessage(nil, nil, "", 0, true, "", ""); !strings.Contains(got, fmt.Sprintf("(%ds)", VerifyJobActiveDeadlineDefault)) {
 		t.Fatalf("with no Job snapshot the constant is the only value available:\n%s", got)
 	}
 }

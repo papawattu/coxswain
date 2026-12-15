@@ -46,8 +46,9 @@ import (
 //     a ref of `-f` makes `git fetch origin <ref>` take a different fetch
 //     (measured for `--upload-pack` in .samples/f68/01-ref-option-parse.txt);
 //   - acceptanceChecks: at most 16, each 1..4096 characters and not blank. The
-//     checks run serially in one verify Job whose deadline is 900s (F53, per
-//     Job not per check).
+//     checks run serially in one verify Job whose deadline is the shipped
+//     VerifyJobActiveDeadlineDefault (1800s, operator-configurable via
+//     --verify-deadline-seconds; T-90), per Job not per check.
 //
 // Every spec creates the Loop through the API server, so the CRD validation is
 // what decides — a marker dropped from the Go type would accept the object and

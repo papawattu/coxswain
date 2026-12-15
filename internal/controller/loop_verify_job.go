@@ -1962,8 +1962,10 @@ func init() {
 // t93CloneRetryShell returns the T-93 (AC1) clone-base fetch logic: a bounded
 // retry on a transient connection failure (the egress proxy is deleted/recreated
 // when its spec drifts, or a network fence drops the fetch), with the git stderr
-// captured to /dev/termination_log (the container termination message) and the
-// pod log so the cause survives the pod's deletion. A non-connection failure (a
+// captured to the container termination message ($TERMINATION_MESSAGE_PATH, the
+// verify pod's /tmp/termination.log — the pod runs non-root with a read-only
+// rootfs, so a hand-created /dev/termination_log is not writable) and the pod
+// log so the cause survives the pod's deletion. A non-connection failure (a
 // terminal git error: a bad SHA, auth, a 404) fails fast without retrying — its
 // git stderr is surfaced the same way (T-87's "could not read Username" shape
 // must not be looped on as if transient). The retry budget is env-overridable
@@ -1994,7 +1996,10 @@ t93_clone_step() {
   # subshell before its stderr is captured).
   t93_err=$(git fetch -q --depth=1 origin "$BASE" 2>&1) && t93_fetch_rc=0 || t93_fetch_rc=$?
   if [ "$t93_fetch_rc" -ne 0 ]; then
-    printf '%s\n' "$t93_err" > /dev/termination_log
+    # The container's terminationMessagePath is the operator's /tmp/termination.log
+    # (injected as TERMINATION_MESSAGE_PATH); /dev/termination_log is not writable
+    # in the verify pod (non-root, read-only rootfs).
+    printf '%s\n' "$t93_err" > "${TERMINATION_MESSAGE_PATH:-/tmp/termination.log}"
     printf '%s\n' "$t93_err" >&2
     return "$t93_fetch_rc"
   fi
@@ -3331,7 +3336,8 @@ func initTerminatedReason(pod *corev1.Pod, name string) string {
 // initTerminatedMessage returns the kubelet's Terminated.Message for the named init
 // container, or "" when the container is absent, still running, or terminated
 // without a message. T-93 (AC1): the clone-base script writes the git fetch's stderr
-// here (via /dev/termination_log), so this is the durable carrier of the clone-base
+// here (via $TERMINATION_MESSAGE_PATH, the verify pod's /tmp/termination.log), so
+// this is the durable carrier of the clone-base
 // failure cause — the operator copies it into the VerifyInfraRetry/VerifyInfraFailed
 // condition message so an exit 128 is diagnosable after the pod is deleted (the T-89
 // cox-t28-step-limit shape: the fetch failed, the pod was gone, and only "reason

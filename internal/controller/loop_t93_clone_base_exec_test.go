@@ -27,17 +27,19 @@ import (
 // T-93 (AC1): the trusted verify clone-base base fetch is retried on a transient
 // connection failure (the egress proxy is deleted/recreated when its spec drifts,
 // or a network fence drops the fetch) and the git stderr is written to the
-// container termination message (/dev/termination_log) so a clone-base exit 128
-// is diagnosable after the pod is deleted (the T-89 cox-t28-step-limit case). A
-// non-connection failure (a terminal git error) fails fast — its stderr is
-// surfaced the same way, but it is not looped on as if transient.
+// container termination message (the verify pod's /tmp/termination.log, injected
+// as TERMINATION_MESSAGE_PATH) so a clone-base exit 128 is diagnosable after the
+// pod is deleted (the T-89 cox-t28-step-limit case). A non-connection failure
+// (a terminal git error) fails fast — its stderr is surfaced the same way, but
+// it is not looped on as if transient.
 //
 // These are the AGENTS execution tests: each runs the REAL generated clone-base
 // script with sh, with a logging stub for `git` on PATH. The stub intercepts
 // the `fetch` (logging each call and, when T93_FETCH_ERR is set, injecting a
 // controlled failure instead of dialing a remote) and delegates every other
-// command to the real git. The script's pod paths (/verify, /dev/termination_log)
-// are substituted with temp paths (the test does not run as root).
+// command to the real git. The script's pod paths (/verify -> a temp clone dir)
+// are substituted, and TERMINATION_MESSAGE_PATH is pointed at a temp file (the
+// test does not run as root, so the pod's /tmp/termination.log is not used).
 
 // t93GitShim is a PATH dir with a stub `git` and its fetch-call log.
 type t93GitShim struct {
@@ -96,17 +98,17 @@ func (s t93GitShim) read(t *testing.T, path string) string {
 }
 
 // t93RunClone runs the REAL clone-base script with the stub git, substituting the
-// pod paths (/verify -> a temp clone dir, /dev/termination_log -> a temp file).
-// It returns the exit code, the termination message (the /dev/termination_log
+// pod path /verify with a temp clone dir and pointing TERMINATION_MESSAGE_PATH at
+// a temp file (the real wiring: the operator injects the termination path as env).
+// It returns the exit code, the termination message (the termination-file
 // content), the clone dir, and the captured stdout.
 func t93RunClone(t *testing.T, s t93GitShim, script string, extra ...string) (rc int, term, cloneDir, out string) {
 	t.Helper()
 	cloneDir = t.TempDir()
 	termFile := filepath.Join(cloneDir, "termination-log")
 	script = strings.ReplaceAll(script, "/verify", cloneDir)
-	script = strings.ReplaceAll(script, "/dev/termination_log", termFile)
 	cmd := exec.Command("sh", "-c", script)
-	cmd.Env = s.env(extra...)
+	cmd.Env = append(s.env(extra...), "TERMINATION_MESSAGE_PATH="+termFile)
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
 	cmd.Stderr = &se

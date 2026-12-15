@@ -14,7 +14,8 @@
 
 // T-93 (AC1): the trusted verify clone-base init's failure reason must be
 // DURABLE. The clone-base script writes the git fetch's stderr to the
-// container termination message (/dev/termination_log), and the operator
+// container termination message (the verify pod's /tmp/termination.log, injected
+// as TERMINATION_MESSAGE_PATH), and the operator
 // copies it into the (durable) VerifyInfraRetry/VerifyInfraFailed condition
 // message — so an exit 128 is diagnosable AFTER the pod is deleted (the T-89
 // cox-t28-step-limit case: a public-repo clone-base fetch failed, the pod was
@@ -36,7 +37,7 @@ import (
 
 // aT93Pod builds a verify pod whose named init terminated with the given
 // exit code / reason / message (the termination message is the git stderr the
-// clone-base script writes to /dev/termination_log; empty = the pre-T-93 shape
+// clone-base script writes to the termination message; empty = the pre-T-93 shape
 // where no termination message was written).
 func aT93Pod(inits ...corev1.ContainerStatus) *corev1.Pod {
 	return &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: inits}}

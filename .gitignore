@@ -53,3 +53,6 @@ __pycache__/
 # and its dist/chart/ tree is committed; dist/install.yaml is rendered on
 # demand by hack/build-installer.sh (regenerable, not committed).
 /dist/install.yaml
+
+# agent-watch team state (local)
+.aw/

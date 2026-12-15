@@ -114,7 +114,7 @@ func TestT91DefaultScratchFitsTwoColdChecks(t *testing.T) {
 	}
 
 	// Every scratch the toolchain writes to is bounded at the default.
-	for _, volName := range []string{verifyCheckTmpVolName(0), verifyCheckTmpVolName(1), verifyTamperTmpVolName, verifyScanVolName} {
+	for _, volName := range []string{verifyCheckTmpVolName(0), verifyCheckTmpVolName(1), verifyCanaryTmpVolName, verifyTamperTmpVolName, verifyScanVolName} {
 		vol := t91Volume(podSpec, volName)
 		if vol == nil || vol.EmptyDir == nil || vol.EmptyDir.SizeLimit == nil {
 			t.Fatalf("verify Job pod has no bounded emptyDir volume %q", volName)

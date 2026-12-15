@@ -3129,28 +3129,42 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 }
 
 // T-90 (AC1): the dying container of a verify pod that the Job stopped at
-// its deadline: the first init still Running or Waiting (the container the
-// deadline kills; a container after a Running one has not started), else
-// the last init that terminated non-zero (the check that failed before the
-// Job died), else "" (every init succeeded: the death is not a check's —
-// no clause). Reads the pod's init statuses in order; the statuses are the
-// kubelet's own, so the answer is what the pod actually showed.
+// its deadline. Precedence (T-90 P2): a Running init (the check the deadline
+// kills) -> the last init that terminated non-zero (the check that failed
+// before the Job died) -> the first Waiting init (the check that has not
+// started). A non-zero Terminated init ranks ABOVE a Waiting one because the
+// kubelet reports the inits AFTER a failed one as Waiting:PodInitializing —
+// so on the trusted-init-failure shape (e.g. clone-base exit 128, the T-89
+// case this feature exists for) the Waiting init is the NEXT init that never
+// ran, and naming it would lose the failed init's live tail (the git stderr).
+// "" when every init succeeded (the death is not a check's — no clause).
+// Reads the pod's init statuses in order; the statuses are the kubelet's own,
+// so the answer is what the pod actually showed.
 func dyingCheckContainer(pod *corev1.Pod) string {
 	if pod == nil {
 		return ""
 	}
+	inits := pod.Status.InitContainerStatuses
+	for _, cs := range inits {
+		if cs.State.Running != nil {
+			return cs.Name
+		}
+	}
 	failed := ""
-	for _, cs := range pod.Status.InitContainerStatuses {
-		switch {
-		case cs.State.Running != nil:
-			return cs.Name
-		case cs.State.Waiting != nil:
-			return cs.Name
-		case cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0:
+	for _, cs := range inits {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
 			failed = cs.Name
 		}
 	}
-	return failed
+	if failed != "" {
+		return failed
+	}
+	for _, cs := range inits {
+		if cs.State.Waiting != nil {
+			return cs.Name
+		}
+	}
+	return ""
 }
 
 // T-90 (AC1): the dying-check clause appended to the verify-infra failure

@@ -78,6 +78,25 @@ func TestT90DyingCheckContainerFailedEarlier(t *testing.T) {
 	}
 }
 
+// T-90 P2: the trusted-init-failure shape (the T-89 shape-3 case this
+// feature exists for) — a check that terminated non-zero with the NEXT
+// init reported Waiting:PodInitializing (the kubelet's real behavior,
+// verified on kind v1.34.0: failed init -> terminated; next init ->
+// waiting/PodInitializing). The dying check is the FAILED init, not the
+// never-run Waiting one, so the clause names the failed init and its tail
+// (the git stderr) is what gets read. Fails on the pre-P2 code, which named
+// the first Waiting init (import-agent, never ran) and lost the failed
+// init's live tail.
+func TestT90DyingCheckContainerFailedThenWaiting(t *testing.T) {
+	pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{
+		t90Status(verifyCloneBaseInit, t90Term(128)),
+		t90Status(verifyImportAgentInit, corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}),
+	}}}
+	if got := dyingCheckContainer(pod); got != verifyCloneBaseInit {
+		t.Errorf("dyingCheckContainer = %q; want %q (the failed init, not the never-run Waiting one)", got, verifyCloneBaseInit)
+	}
+}
+
 // T-90 AC1: every init succeeded (the death is the main container or
 // nothing) — no dying check, no clause.
 func TestT90DyingCheckContainerAllSucceeded(t *testing.T) {

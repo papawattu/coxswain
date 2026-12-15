@@ -17,7 +17,7 @@
 // PRESENT in the new object, so removing the key - a JSON-patch remove, a
 // merge-patch null, or a replace without the key - skipped the rule and
 // silently reset the immutable field to its zero value (harness to the
-// default runner, tmpSizeLimit to the 1Gi platform default,
+// default runner, tmpSizeLimit to the 8Gi platform default (T-91),
 // restoreFrom/forkOf to no rollback target / no fork seed). The parent
 // object rules on LoopSpec (api/v1alpha1/loop_types.go - harness and
 // tmpSizeLimit with an agent guard, restoreFrom and forkOf plain) make a
@@ -199,7 +199,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		Expect(k8sClient.Create(ctx, l)).To(Succeed())
 		key := types.NamespacedName{Namespace: ns, Name: "l"}
 
-		By("JSON-patch remove of spec.agent with no harness set: Invalid (only the tmpSizeLimit guard can fire; without the LoopSpec rule, this removal resets tmpSizeLimit to the 1Gi platform default)")
+		By("JSON-patch remove of spec.agent with no harness set: Invalid (only the tmpSizeLimit guard can fire; without the LoopSpec rule, this removal resets tmpSizeLimit to the 8Gi platform default (T-91))")
 		assertInvalid(rawPatch(key, types.JSONPatchType,
 			[]byte(`[{"op":"remove","path":"/spec/agent"}]`)), "agent.tmpSizeLimit"+removedAgentMsg)
 
@@ -220,7 +220,7 @@ var _ = Describe("CRD key-removal immutability guard (field rules skip an absent
 		Expect(k8sClient.Create(ctx, l)).To(Succeed())
 		key := types.NamespacedName{Namespace: ns, Name: "l"}
 
-		By("JSON-patch remove: Invalid (removing the key would silently fall back to the 1Gi platform default)")
+		By("JSON-patch remove: Invalid (removing the key would silently fall back to the 8Gi platform default (T-91))")
 		assertInvalid(rawPatch(key, types.JSONPatchType,
 			[]byte(`[{"op":"remove","path":"/spec/agent/tmpSizeLimit"}]`)), "tmpSizeLimit"+removedKeyMsg)
 

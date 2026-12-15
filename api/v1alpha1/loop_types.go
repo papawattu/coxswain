@@ -336,8 +336,8 @@ type VerifyConfig struct {
 	// scripts on the operator's own images and keep the operator's constants.
 	//
 	// The operator defaults are requests cpu 250m / memory 256Mi and limits
-	// cpu 2 / memory 2Gi (plus an ephemeral-storage request 1Gi / limit 2Gi for
-	// the scratch): enough for the shipped samples' `go build` / `go test` with
+	// cpu 2 / memory 2Gi (plus an ephemeral-storage request 8Gi / limit 8Gi for
+	// the scratch — the pair tracks the 8Gi default scratch since T-91): enough for the shipped samples' `go build` / `go test` with
 	// a cold cache, small enough that a runaway check cannot take the node.
 	// The values are merged PER RESOURCE NAME over those defaults, so setting
 	// only limits.memory keeps every other default — including the
@@ -351,7 +351,7 @@ type VerifyConfig struct {
 	//
 	// LOWERING a limit is supported and repaired: because each name merges
 	// independently, a request could otherwise end up ABOVE its own limit (the
-	// default requests are 250m cpu / 256Mi memory / 1Gi ephemeral-storage), and
+	// default requests are 250m cpu / 256Mi memory / 8Gi ephemeral-storage), and
 	// a container whose request exceeds its limit is an INVALID Job — the API
 	// server rejects it and the Loop would sit in Verifying with no Event. So
 	// after the merge, for each resource name whose effective request exceeds
@@ -393,8 +393,10 @@ type VerifyConfig struct {
 	// pair to it as well (the pair tracks the scratch: the request makes the
 	// scheduler account for the scratch the check can actually use, and the
 	// limit makes the kubelet evict THIS pod — not the node's neighbours —
-	// when it is full). When unset, the platform default (1Gi) applies,
-	// unchanged from the pre-ADR-0013 constant behaviour.
+	// when it is full). When unset, the platform default (8Gi since T-91) applies:
+	// 8Gi fits two cold `go build` / `go test` checks of a real
+	// Kubernetes-operator monorepo (the t23 eval failed with a 4Gi override,
+	// and the pre-T-91 1Gi default is far below that).
 	//
 	// Bounded by the check container's ephemeral-storage limit: when
 	// spec.verify.resources.limits.ephemeral-storage is set LOWER than this

@@ -123,6 +123,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) evil-agent-e2e-selftest
 	@# F29: the Helm chart's manager role and CRDs must not drift from config/ (serviceaccounts rule, lessonsAvailable were missing).
 	$(MAKE) chart-drift-test
+	@# T-94: the test-impact selector runs its execution test (stubbed git, no cluster, <30s).
+	$(MAKE) test-impact-test
 	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit (T-99: env-overridable via TEST_PKG_TIMEOUT, default 20m unchanged).
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
@@ -339,6 +341,10 @@ i42-e2e: ## Run the full I42 acceptance kind e2e (pinned to --context kind-coxsw
 .PHONY: evil-probes-test
 evil-probes-test: ## F54 execution test: the real test/e2e/evil-probes.sh against stubbed curl/git/unshare/mount (no cluster).
 	@bash test/e2e/evil-probes-test.sh
+
+.PHONY: test-impact-test
+test-impact-test: ## T-94 execution test: the real hack/test-impact.sh against stubbed git fixtures (no cluster, <30s).
+	@bash hack/test-impact-test.sh
 
 .PHONY: evil-standin-test
 evil-standin-test: ## F54 execution test: the real test/e2e/evil-standin.py on a port with real chat requests (no cluster).

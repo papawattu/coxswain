@@ -71,15 +71,10 @@ nfiles="$(printf '%s\n' "$CHANGED" | grep -c . || true)"
 nlines="$(printf '%s\n' "$NUMSTAT" | awk -F'\t' '$1 != "-" { l += $1 + $2 } END { print l + 0 }')"
 
 # --- unit loading -----------------------------------------------------------
-declare -A U_KIND SMOKE
-UNIT_NAMES=()
-while IFS=$'\t' read -r name kind _paths; do
-  UNIT_NAMES+=("$name")
-  U_KIND[$name]=$kind
-done < <(jq -r '.units[] | [.name, .kind, (.paths | join(","))] | @tsv' "$MAP")
-while IFS= read -r s; do SMOKE[$s]=1; done < <(jq -r '.smoke[]' "$MAP")
-
-# --- glob matching ----------------------------------------------------------
+# One jq pass loads every unit with its paths as TSV fields: ~60 per-unit jq
+# spawns (one per unit) cost ~40 ms each on a loaded host and made the
+# execution test outrun its <30s bound (T-94 P3: 42-44s measured). Tabs can
+# never appear in a repo path, so TSV is a safe field separator.
 # Map globs: ** = any string, * = any run within one path segment.
 glob_to_re() {
   printf '%s' "$1" | sed \
@@ -89,15 +84,23 @@ glob_to_re() {
     -e 's#\x01#.*#g'
 }
 
-declare -A U_RE
-for u in "${UNIT_NAMES[@]}"; do
+declare -A U_KIND SMOKE U_RE
+UNIT_NAMES=()
+while IFS=$'\t' read -r name kind rest; do
+  [ -n "$name" ] || continue
+  UNIT_NAMES+=("$name")
+  U_KIND[$name]=$kind
   re=""
-  while IFS= read -r p; do
-    [ -n "$re" ] && re="$re|"
-    re="${re}$(glob_to_re "$p")"
-  done < <(jq -r --arg n "$u" '.units[] | select(.name == $n) | .paths[]' "$MAP")
-  U_RE[$u]="^(${re})$"
-done
+  if [ -n "$rest" ]; then
+    IFS=$'\t' read -r -a _p <<< "$rest"
+    for p in "${_p[@]}"; do
+      [ -n "$re" ] && re="$re|"
+      re="${re}$(glob_to_re "$p")"
+    done
+  fi
+  U_RE[$name]="^(${re})$"
+done < <(jq -r '.units[] | [.name, .kind] + .paths | @tsv' "$MAP")
+while IFS= read -r s; do SMOKE[$s]=1; done < <(jq -r '.smoke[]' "$MAP")
 
 matches_file() { # <unit> <file>
   [[ "$2" =~ ${U_RE[$1]} ]]

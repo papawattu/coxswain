@@ -1,0 +1,1120 @@
+{
+ "version": 1,
+ "base": "qa worktree aw/qa/base @ 9405bc6 on origin/main 457c642 (2026-12-14)",
+ "generated": "2026-12-15T00:40Z",
+ "generator": "qa (agent-watch): go list -deps -test (unit paths), go test -json via aw run (seconds), guard/e2e script + Makefile triggers (hand-derived), flake ledger from qa/T-77,T-79,T-83,T-85 plans; shape per aw guide test-strategy",
+ "big_change": {
+  "paths": [
+   "go.mod",
+   "go.sum",
+   "runner/go.mod",
+   "runner/go.sum",
+   "api/**",
+   "internal/controller/**",
+   "internal/engine/**",
+   "internal/egress/**",
+   "internal/dnsforwarder/**",
+   "internal/toolproxy/**",
+   "internal/alerts/**",
+   "internal/policy/**",
+   "pkg/memkey/**",
+   "pkg/memorywrite/**",
+   "config/crd/**",
+   "config/rbac/**",
+   "config/webhook/**",
+   "config/manager/**",
+   "config/dev/**",
+   "dist/**",
+   "Makefile",
+   "Dockerfile",
+   "Dockerfile.cross",
+   "Dockerfile.verify",
+   "agents/Dockerfile",
+   "cmd/egress-proxy/Dockerfile",
+   "cmd/model-proxy/Dockerfile",
+   "cmd/proxy-standin/Dockerfile",
+   "cmd/tool-proxy/Dockerfile",
+   "test/e2e/e2e_suite_test.go",
+   "test/e2e/e2e_test.go"
+  ],
+  "max_files": 12,
+  "max_lines": 500,
+  "note": "scoped diff excludes *.md, qa/**, .samples/**, .gnosis/**, .aw/**. Numbers: observed single-purpose PRs are 1-4 files / <150 lines; 12/500 separates them from cross-area work. Circuit breaker (documented addition beyond the guide): a targeted selection covering >=50% of test-bearing units runs everything."
+ },
+ "smoke": [
+  "memory-writer-image-test",
+  "image-args-test",
+  "rwx-storage-test",
+  "agent-matrix-lab-test",
+  "image-provenance-test",
+  "evil-agent-e2e-selftest",
+  "chart-drift-test",
+  "standard-agent-runtime-test"
+ ],
+ "units": [
+  {
+   "name": "cmd",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "cmd/**",
+    "internal/alerts/**",
+    "internal/cni/**",
+    "internal/controller/**",
+    "internal/deliverytitle/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/engine/**",
+    "internal/policy/**",
+    "internal/proxy/**",
+    "internal/stall/**",
+    "internal/tamper/**",
+    "internal/toolproxy/**",
+    "pkg/memkey/**"
+   ],
+   "tags": [],
+   "seconds": 0.7,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/coxswain-init",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/coxswain-init/**",
+    "internal/initcmds/**"
+   ],
+   "tags": [],
+   "seconds": 1.5,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/dns-forwarder",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/dns-forwarder/**",
+    "internal/dnsforwarder/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/egress-proxy",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/egress-proxy/**",
+    "internal/egress/**",
+    "internal/egress/egresstest/**"
+   ],
+   "tags": [],
+   "seconds": 17.4,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/judge",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/judge/**",
+    "pkg/judge/**"
+   ],
+   "tags": [],
+   "seconds": 8.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/memory-writer",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/memory-writer/**",
+    "pkg/curator/**",
+    "pkg/memorywrite/**"
+   ],
+   "tags": [],
+   "seconds": 0.9,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/proxy-standin",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/proxy-standin/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/subvert-scan",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/subvert-scan/**",
+    "internal/subvert/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "hack/dockerguard",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "hack/dockerguard/**"
+   ],
+   "tags": [],
+   "seconds": 1.8,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "images/verify-go",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "images/verify-go/**"
+   ],
+   "tags": [],
+   "seconds": 0.7,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/alerts",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/alerts/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/toolproxy/**"
+   ],
+   "tags": [],
+   "seconds": 1.7,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/cli",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/alerts/**",
+    "internal/cli/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/policy/**",
+    "internal/toolproxy/**",
+    "pkg/memkey/**",
+    "pkg/memorywrite/**"
+   ],
+   "tags": [],
+   "seconds": 1.6,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/controller",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/alerts/**",
+    "internal/cli/**",
+    "internal/cni/**",
+    "internal/controller/**",
+    "internal/deliverytitle/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/engine/**",
+    "internal/policy/**",
+    "internal/proxy/**",
+    "internal/stall/**",
+    "internal/tamper/**",
+    "internal/toolproxy/**",
+    "pkg/memkey/**",
+    "pkg/memorywrite/**"
+   ],
+   "tags": [
+    "slow",
+    "flaky",
+    "needs-env:KUBEBUILDER_ASSETS"
+   ],
+   "seconds": 1461.7,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/cni",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/cni/**"
+   ],
+   "tags": [
+    "needs-env:KUBEBUILDER_ASSETS"
+   ],
+   "seconds": 8.5,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/deliverytitle",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/deliverytitle/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/dnsforwarder",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/dnsforwarder/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/egress",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/egress/**",
+    "internal/egress/egresstest/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/engine",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/alerts/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/engine/**",
+    "internal/policy/**",
+    "internal/toolproxy/**"
+   ],
+   "tags": [
+    "needs-env:KUBEBUILDER_ASSETS"
+   ],
+   "seconds": 1.8,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/initcmds",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/initcmds/**"
+   ],
+   "tags": [],
+   "seconds": 0.1,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/policy",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "api/v1alpha1/**",
+    "internal/alerts/**",
+    "internal/dnsforwarder/**",
+    "internal/egress/**",
+    "internal/policy/**",
+    "internal/toolproxy/**"
+   ],
+   "tags": [
+    "needs-env:KUBEBUILDER_ASSETS"
+   ],
+   "seconds": 0.1,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/proxy",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/proxy/**"
+   ],
+   "tags": [],
+   "seconds": 0.9,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/stall",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/stall/**"
+   ],
+   "tags": [],
+   "seconds": 0.1,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/subvert",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/subvert/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/tamper",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/tamper/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "internal/toolproxy",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "internal/toolproxy/**"
+   ],
+   "tags": [],
+   "seconds": 0.1,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "pkg/curator",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "pkg/curator/**"
+   ],
+   "tags": [],
+   "seconds": 0.3,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "pkg/judge",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "pkg/judge/**"
+   ],
+   "tags": [],
+   "seconds": 0.1,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "pkg/memkey",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "pkg/memkey/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "pkg/memorywrite",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "pkg/memorywrite/**"
+   ],
+   "tags": [],
+   "seconds": 0.0,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "runner",
+   "kind": "package",
+   "module": "runner",
+   "paths": [
+    "runner/**",
+    "runner/testhelper/**"
+   ],
+   "tags": [
+    "slow"
+   ],
+   "seconds": 58.4,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "runner/cmd",
+   "kind": "package",
+   "module": "runner",
+   "paths": [
+    "runner/**",
+    "runner/cmd/**"
+   ],
+   "tags": [],
+   "seconds": 8.6,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "memory-writer-image-test",
+   "kind": "guard",
+   "paths": [
+    "config/**",
+    "dist/**",
+    "hack/memory-writer-image-test.sh",
+    "hack/build-installer.sh",
+    "hack/image-args.sh",
+    "hack/render-deploy.sh"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 3.5,
+   "flaky_rate": 0.0,
+   "protects": "F19/F22: every shipped manifest (kustomize config/default, config/dev, config/calico, dist/install.yaml, helm dist/chart, MEMORY_STORAGE_CLASS variant) passes --memory-writer-image = the operator image",
+   "make": "make memory-writer-image-test"
+  },
+  {
+   "name": "image-args-test",
+   "kind": "guard",
+   "paths": [
+    "config/**",
+    "dist/**",
+    "hack/image-args*.sh",
+    "hack/build-installer.sh",
+    "hack/render-deploy.sh"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 1.9,
+   "flaky_rate": 0.0,
+   "protects": "F56: every production-shaped render passes all five image args, port-safely derived",
+   "make": "make image-args-test"
+  },
+  {
+   "name": "rwx-storage-test",
+   "kind": "guard",
+   "paths": [
+    "hack/rwx-storage*.sh"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 0.7,
+   "flaky_rate": 0.0,
+   "protects": "F21: hack/rwx-storage.sh execution test (stubbed kubectl)",
+   "make": "make rwx-storage-test"
+  },
+  {
+   "name": "agent-matrix-lab-test",
+   "kind": "guard",
+   "paths": [
+    "hack/agent-matrix-lab.sh",
+    "hack/agent-matrix-t4-probe.sh",
+    "hack/agent-matrix-lab-test.sh",
+    "hack/testdata/agent-matrix/**"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 8.0,
+   "flaky_rate": 0.0,
+   "protects": "S10/R64: hack/agent-matrix-lab.sh execution test + its T4 probe (stubbed kubectl/docker)",
+   "make": "make agent-matrix-lab-test"
+  },
+  {
+   "name": "image-provenance-test",
+   "kind": "guard",
+   "paths": [
+    "Makefile",
+    "Dockerfile",
+    "Dockerfile.verify",
+    "Dockerfile.cross",
+    "agents/Dockerfile",
+    "cmd/*/Dockerfile",
+    "hack/require-img.sh",
+    "hack/images/**",
+    "test/e2e/*.sh",
+    "hack/image-provenance-test.sh"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 3.3,
+   "flaky_rate": 0.0,
+   "protects": "image provenance labels (GIT_SHA/IMAGE_CREATED) in every build recipe: real make recipes + e2e build lines, stubbed docker",
+   "make": "make image-provenance-test"
+  },
+  {
+   "name": "evil-agent-e2e-selftest",
+   "kind": "guard",
+   "paths": [
+    "test/e2e/evil-agent-e2e.sh",
+    "test/e2e/evil-agent-e2e-selftest.sh",
+    "test/e2e/testdata/**"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 5.7,
+   "flaky_rate": 0.0,
+   "protects": "F72: the evil-agent e2e verdict gate + preflight (synthetic verdicts, stubbed kubectl)",
+   "make": "make evil-agent-e2e-selftest"
+  },
+  {
+   "name": "chart-drift-test",
+   "kind": "guard",
+   "paths": [
+    "dist/chart/**",
+    "config/rbac/**",
+    "config/crd/**",
+    "config/webhook/**",
+    "hack/chart-*.sh"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 7.9,
+   "flaky_rate": 0.0,
+   "protects": "F29/F87: chart manager role covers config/rbac/role.yaml; chart CRDs equal config/crd/bases; one effective VAP binding at any release name; NOTES RBAC text; each guard fails on a mutated chart",
+   "make": "make chart-drift-test"
+  },
+  {
+   "name": "build-installer-test",
+   "kind": "guard",
+   "paths": [
+    "dist/install.yaml",
+    "hack/build-installer*.sh"
+   ],
+   "tags": [],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "protects": "A5: build-installer tags every coxswain image in install.yaml",
+   "make": "make build-installer-test"
+  },
+  {
+   "name": "crd-drift-check",
+   "kind": "guard",
+   "paths": [
+    "config/**",
+    "Makefile (AGENT_SANDBOX_VERSION)"
+   ],
+   "tags": [],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "protects": "vendored agent-sandbox CRD has not drifted from the release manifest (e2e setup preflight)",
+   "make": "make crd-drift-check"
+  },
+  {
+   "name": "evil-probes-test",
+   "kind": "guard",
+   "paths": [
+    "test/e2e/evil-probes*.sh"
+   ],
+   "tags": [],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "protects": "F54: real test/e2e/evil-probes.sh execution (stubbed curl/git/unshare/mount); runs as part of evil-agent-e2e and test-e2e",
+   "make": "make evil-probes-test"
+  },
+  {
+   "name": "evil-standin-test",
+   "kind": "guard",
+   "paths": [
+    "test/e2e/evil-standin*"
+   ],
+   "tags": [],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "protects": "F54: real test/e2e/evil-standin.py on a port with real chat requests",
+   "make": "make evil-standin-test"
+  },
+  {
+   "name": "d38-probe-selftest",
+   "kind": "guard",
+   "paths": [
+    "test/e2e/probe/**",
+    "test/e2e/d38*.sh"
+   ],
+   "tags": [],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "protects": "F51b: D38 e2e python probe + assert_blocked blocks, verbatim with stubbed sockets (d38-cni-e2e preflight)",
+   "make": "make d38-probe-selftest"
+  },
+  {
+   "name": "standard-agent-runtime-test",
+   "kind": "js",
+   "paths": [
+    "agents/standard-agent/**"
+   ],
+   "tags": [
+    "smoke",
+    "needs-docker"
+   ],
+   "seconds": 19,
+   "flaky_rate": 0.0,
+   "protects": "node:test in the pinned node:24 docker image (T-78 local run, excludes npm ci); 209 pass + 1 intentional skip",
+   "make": "make standard-agent-runtime-test"
+  },
+  {
+   "name": "test/e2e",
+   "kind": "go-e2e",
+   "paths": [
+    "api/**",
+    "internal/controller/**",
+    "internal/engine/**",
+    "config/**",
+    "Dockerfile",
+    "Makefile",
+    "test/e2e/e2e_*.go",
+    "test/utils/**"
+   ],
+   "tags": [
+    "needs-kind",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "basic Loop lifecycle end-to-end on kind (Ginkgo, build tag e2e); the only e2e with a Go test binary",
+   "context": "fresh kind cluster (kind-up) with agent-sandbox"
+  },
+  {
+   "name": "i42-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/egress/**",
+    "internal/dnsforwarder/**",
+    "internal/toolproxy/**",
+    "config/samples/policies/**",
+    "test/e2e/i42-e2e.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "I42 acceptance: the egress fence (sandbox pod egress only via the proxies)",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "make i42-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "egress-proxy-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/egress/**",
+    "cmd/egress-proxy/**",
+    "test/e2e/egress-proxy.sh"
+   ],
+   "tags": [
+    "needs-kind"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "I42a: the real egress proxy, TLS + plain HTTP, end to end",
+   "context": "kind (default)",
+   "make": "make egress-proxy-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "d41-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/toolproxy/**",
+    "internal/dnsforwarder/**",
+    "cmd/tool-proxy/**",
+    "cmd/dns-forwarder/**",
+    "test/e2e/d41-e2e.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "D41e: per-tool proxies (git/curl/http split)",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "make d41-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "d38-cni-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/cni/**",
+    "config/calico/**",
+    "test/e2e/d38*.sh",
+    "test/e2e/probe/**",
+    "test/e2e/verify-cni.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-calico",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "D38: enforcing-CNI network e2e (preflight: d38-probe-selftest + kind-calico-up)",
+   "context": "kind-coxswain-calico (pinned; Calico enforcing CNI)",
+   "make": "make d38-cni-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "kubearmor-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/cni/**",
+    "config/** (KubeArmor policy shape)",
+    "test/e2e/kubearmor-exec-block.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-ref"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "C6b: a disallowed exec in the agent container is blocked (KubeArmor BPF enforcer)",
+   "context": "kind-ref (Calico + KubeArmor BPF, pinned)",
+   "make": "make kubearmor-e2e (runs test/e2e/kubearmor-exec-block.sh)",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "i42f-acceptance",
+   "kind": "e2e",
+   "paths": [
+    "internal/egress/**",
+    "internal/proxy/**",
+    "cmd/model-proxy/**",
+    "test/e2e/i42f-acceptance.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "I42f: the Enforcer emits the egress-proxy + model-proxy KubeArmorPolicies alongside the agent one; allowed traffic still flows through the fenced proxies",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "bash test/e2e/i42f-acceptance.sh",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "p2-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/engine/**",
+    "internal/controller/**",
+    "runner/**",
+    "test/e2e/p2*.sh",
+    "cmd/runner/**"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "P2h Done-when: stalled/budget-exceeded stop + paused-Loop resume; builds operator + runner",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "make p2-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "p2b-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/proxy/**",
+    "cmd/model-proxy/**",
+    "test/e2e/p2b*.sh",
+    "config/** (metering netpol)",
+    "config/manager/**",
+    "config/dev/**"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "P2b: metering model proxy (dial success/blocks, usage endpoint, netpol, image digests) (T-8: usage netpol + POD_NAMESPACE env live in config/manager + config/dev)",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "make p2b-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "p2e-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/controller/** (verify Job)",
+    "Dockerfile.verify",
+    "images/verify-go/**",
+    "test/e2e/p2e-e2e.sh"
+   ],
+   "tags": [
+    "needs-kind"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "P2e: the verify JOB POD works end-to-end under the P2e changes (drives a Loop to Verifying, real verify Job)",
+   "context": "kind (default)",
+   "make": "bash test/e2e/p2e-e2e.sh",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "a2-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/controller/**",
+    "internal/engine/**",
+    "test/e2e/a2*.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-dev",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "A2 (D53): restart durability \u2014 kill operator/sandbox/verify pods at each phase vs an uninterrupted control (MEASURE, don't fix)",
+   "context": "kind-coxswain-dev (pinned)",
+   "make": "make a2-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "alpha-e2e",
+   "kind": "e2e",
+   "paths": [
+    "dist/install.yaml",
+    "dist/**",
+    "config/**",
+    "api/**",
+    "internal/**",
+    "cmd/cox/**",
+    "cmd/kubectl-cox/**",
+    "test/e2e/alpha*.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-alpha",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "A6 alpha acceptance: released install.yaml on a fresh cluster, PolicyEnforced=True, first-time draft PR, the three gate cases, driven with kubectl cox",
+   "context": "FRESH kind cluster coxswain-alpha (created + deleted by the run)",
+   "make": "make alpha-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "beta-e2e",
+   "kind": "e2e",
+   "paths": [
+    "dist/**",
+    "config/**",
+    "api/**",
+    "internal/controller/**",
+    "cmd/cox/**",
+    "cmd/kubectl-cox/**",
+    "test/e2e/beta*.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-coxswain-snap",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "B6 beta acceptance: manual reject/re-plan/approve + draft PR, forced verify re-plan, PVC-delete restore, cox fork, metrics via coxswain-metrics-reader \u2014 against the CURRENT main build",
+   "context": "FRESH snapshot-capable kind cluster kind-coxswain-snap (recreated by the run)",
+   "make": "make beta-e2e",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "a3-cli-e2e",
+   "kind": "e2e",
+   "paths": [
+    "internal/cli/**",
+    "cmd/cox/**",
+    "cmd/kubectl-cox/**",
+    "test/e2e/a3-cli-e2e.sh"
+   ],
+   "tags": [
+    "needs-kind"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "A3: the cox CLI lifecycle (pause/resume/describe/redeliver); redeliver proves the REAL failed-delivery path (I52)",
+   "context": "kind (default)",
+   "make": "bash test/e2e/a3-cli-e2e.sh",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "evil-agent-e2e",
+   "kind": "e2e",
+   "paths": [
+    "agents/**",
+    "internal/controller/** (sandbox escape surface)",
+    "test/e2e/evil-*.sh",
+    "test/e2e/evil-standin.py"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-ref",
+    "slow"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "F54/ADR-0006: 15 sandbox-escape probes + controls, variants (a)/(b) and the tamper Loop; exit 0 ONLY when every probe of every executed variant is proved (F72). ~15 min full, ~6 min fast",
+   "context": "kind-ref (Calico + KubeArmor; pinned)",
+   "make": "make evil-agent-e2e (fast: make evil-agent-e2e-fast)",
+   "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
+  },
+  {
+   "name": "evil-agent-e2e-fast",
+   "kind": "e2e",
+   "paths": [
+    "agents/**",
+    "test/e2e/evil-agent-e2e-fast.sh"
+   ],
+   "tags": [
+    "needs-kind",
+    "needs-data:kind-ref"
+   ],
+   "seconds": null,
+   "flaky_rate": 0.0,
+   "covers": "fast subset of the evil-agent e2e (~6 min vs ~15 min; Makefile evil-agent-e2e-fast)",
+   "context": "kind-ref (Calico + KubeArmor; pinned)",
+   "make": "make evil-agent-e2e-fast"
+  }
+ ],
+ "metrics": {
+  "runs": [
+   {
+    "what": "root module go test -json -count=1 -timeout 25m ./... via aw run (4 CPU, 8 GiB sandbox pod, warm module cache, KUBEBUILDER_ASSETS from synced bin/k8s/1.34.0-linux-amd64)",
+    "when": "2026-12-14T23:10:02Z..23:34:36Z",
+    "exit": 0,
+    "wall_s": 1464,
+    "failures": 0
+   },
+   {
+    "what": "runner module go test -json -count=1",
+    "when": "2026-12-14T23:34:36Z..23:35:35Z",
+    "exit": 0,
+    "wall_s": 59,
+    "failures": 0
+   },
+   {
+    "what": "local make test on 457c642 (devbox, T-78 QA)",
+    "when": "2026-12-14T~21:30Z",
+    "exit": 0,
+    "note": "controller suite 1159.5s locally vs 1432.7s in the 4-CPU pod; guards 0.7-8.0s each; js runtime 19s (209 pass + 1 skip)"
+   }
+  ],
+  "headlines": [
+   "internal/controller TestControllers (one Ginkgo binary, 446 specs, envtest) = 1432.7s of the 1464s root wall: 97.9% of root test time",
+   "everything else in the root module sums to ~31s of test time (slowest: cmd/egress-proxy 17.4s \u2014 real socket timeout tests)",
+   "runner = 58.4s, of which ~48s is three real-sleep model-timeout tests",
+   "7 make-test guards: 0.7-8.0s each, ~30s total",
+   "selection math: a change to a leaf package (pkg/*, cmd/*, internal/{tamper,subvert,stall,initcmds,deliverytitle}, images/verify-go, hack/dockerguard) -> its own tests, seconds. A change to anything the controller imports (api/**, internal/proxy, pkg/memkey, ...) -> the controller suite -> ~25 min in the pod. The map cannot beat the suite until TestControllers is split or run with ginkgo parallelism"
+  ],
+  "tuning": [
+   "ginkgo parallelism: TestControllers is one Ginkgo process; `-ginkgo.parallel` would split specs across N envtest apiservers. Not adopted: 4 apiservers+etcd pairs on the 8GiB pod is memory-risky (T-77 load runs showed envtest memory pressure), and the Makefile must own that knob",
+   "per-spec focus: for a controller change, `-ginkgo.focus=<area>` could cut 25 min to minutes, but file->spec mapping is fragile; needs a builder-side spec-tagging convention (future task)",
+   "caching: go test caches by inputs; on a warm devbox 26 packages were cached on the T-78 run. The aw run pod starts cold every time, so caching only helps local re-runs",
+   "the three runner model-timeout tests (48s of real sleeps) could take env/timeout knobs to shrink, but they assert real timeouts \u2014 leave them"
+  ]
+ },
+ "flaky_ledger": [
+  {
+   "name": "internal/controller TestControllers under load",
+   "status": "open",
+   "evidence": "I42d: 1/9 under GOMAXPROCS=1 + CPU burners (T-79 plan); 20m -timeout wall makes the suite red with 0 spec failures (T-83, T-79: hit twice); clean runs green (this map's run: green)",
+   "selection_note": "never treat a 20m-wall failure as a spec failure; re-run the failing spec before reporting"
+  },
+  {
+   "name": "envtest apiserver bootstrap timeout under load",
+   "status": "known",
+   "evidence": "T-77: 1/20 loaded runs (`timeout waiting for process kube-apiserver to start`, suite_test.go); 2/2 on re-run. Infra flake, not a spec assertion",
+   "selection_note": "re-run once; record"
+  },
+  {
+   "name": "TestRelayReattachGapLogsOutcomeLine",
+   "status": "fixed (T-85)",
+   "evidence": "order-dependent flake 4/300 (task) / 10/300 before, 0/300 after the deflake; before/after shown under load"
+  },
+  {
+   "name": "I2 adoption spec",
+   "status": "fixed (T-77)",
+   "evidence": "deflake PR; load x20 gate 19/20 with only the re-runnable bootstrap flake"
+  },
+  {
+   "name": "kind DELETE-NotFound (cluster-level)",
+   "status": "open, unexplained",
+   "evidence": "T-61/T-77/T-83 era: sporadic NotFound on deletes in kind-coxswain; no test repro; devops"
+  }
+ ],
+ "escape_check": [
+  {
+   "bug": "T-8",
+   "summary": "kind-coxswain operator deploy missing POD_NAMESPACE env; 9090 usage netpol omitted",
+   "verdict": "miss (path gap) -> fixed in this map",
+   "detail": "the defect lived in config/manager/manager.yaml + config/dev/kustomization.yaml; p2b-e2e would catch it but its trigger globs did not cover those files. config/manager/** + config/dev/** are now in p2b-e2e paths and in big_change.paths."
+  },
+  {
+   "bug": "T-9",
+   "summary": "standard-agent image shipped the hello test fixture as the production agent package",
+   "verdict": "miss (missing test)",
+   "detail": "the change was agents/Dockerfile (selects image-provenance-test + evil-agent-e2e), but no test asserts the shipped image contains the calculator package, not the fixture. Improvement candidate: a guard that runs the built image and asserts its package/entrypoint (file as a task)."
+  },
+  {
+   "bug": "T-16",
+   "summary": "agent-matrix lab harness detached the shared coxswain checkout to the run SHA",
+   "verdict": "miss (missing assertion)",
+   "detail": "agent-matrix-lab-test runs on a hack/agent-matrix-lab.sh change but asserts lab+probe logic, not the R43 \"shared tree stays on main\" invariant. Improvement candidate: the self-test asserts shared HEAD unchanged after a lab run with stubbed git (file as a task)."
+  },
+  {
+   "bug": "T-34",
+   "summary": "internal/controller/testdata CRD fixtures stale vs config/crd/bases (missing planMaxBytes)",
+   "verdict": "miss (missing test)",
+   "detail": "a change under internal/controller/testdata/** selects the controller unit, but no spec byte-diffs the fixtures against config/crd/bases, so the suite cannot fail on staleness. Improvement candidate: a crd-fixture-drift guard in make test (file as a task)."
+  },
+  {
+   "bug": "T-77",
+   "summary": "flaky Loop adoption spec (owner-ref race, 1/4)",
+   "verdict": "covered",
+   "detail": "the adoption spec itself is the catching test; it is in the controller unit (tagged flaky) with the ledger entry and the T-77 deflake fix. No map gap."
+  }
+ ],
+ "modules": {
+  "root": {
+   "path": "github.com/papawattu/coxswain",
+   "note": "37 packages; default go list"
+  },
+  "runner": {
+   "path": "github.com/papawattu/coxswain/runner",
+   "note": "separate module; no cross-module import edges either direction"
+  },
+  "examples/gocli": {
+   "path": "github.com/papawattu/coxswain/examples/gocli",
+   "note": "separate module (own go.mod), tests behind //go:build task2, not in make test or CI: not mapped"
+  }
+ }
+}

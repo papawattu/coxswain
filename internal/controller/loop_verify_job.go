@@ -136,6 +136,12 @@ const (
 	// uses the same pattern (verifyCanaryTmpVolName). Bounded like the
 	// per-check scratch.
 	verifyTamperTmpVolName = "tamper-tmp"
+	// verifyCloneBaseTmpVolName is the clone-base init's own writable /tmp
+	// scratch (T-93, the D79(b) pattern): the init runs non-root with a
+	// read-only rootfs (and /dev/termination_log is not writable there), so
+	// the git-stderr termination message the retry script writes lands on
+	// this bounded emptyDir. Bounded like the per-check scratch.
+	verifyCloneBaseTmpVolName = "clonebase-tmp"
 	// verifyScanPrepInit / verifyScanInit are the S1 (ADR-0005 D17.2) diff
 	// scan's two trusted inits, between artifact and the canary. scan-prep
 	// (git + sh image) copies the changed non-protected .go files out of the
@@ -1453,10 +1459,17 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		Image:           baseImage,
 		Command:         []string{verifySh, "-c", cloneScript(repo, baseCommit)},
 		SecurityContext: trustedContainerSecurityContext(),
-		Env:             verifyGitSafeEnv(),
-		Resources:       verifyTrustedResources(),
+		// T-93 (AC1): the clone-base script writes the git fetch's stderr to
+		// its termination message (the D79(b) pattern, like the tamper init —
+		// the init runs non-root with a read-only rootfs, so the message file
+		// lands on its own bounded /tmp scratch) so a clone-base exit 128 is
+		// diagnosable after the pod is deleted.
+		Env:                    append(verifyGitSafeEnv(), corev1.EnvVar{Name: verifyTermMsgPathEnv, Value: verifyTerminationLogPath}),
+		Resources:              verifyTrustedResources(),
+		TerminationMessagePath: verifyTerminationLogPath,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: verifyVol, MountPath: verifyScratchPath},
+			{Name: verifyCloneBaseTmpVolName, MountPath: agentTmpMount},
 		},
 	}
 
@@ -1788,6 +1801,10 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		// D79(b): the tamper init's own writable /tmp scratch (its
 		// termination-message file lands there; its checkout is read-only).
 		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
+		// T-93: the clone-base init's own writable /tmp scratch (its
+		// git-stderr termination message lands there; its rootfs is
+		// read-only — the D79(b) pattern).
+		{Name: verifyCloneBaseTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
 		{Name: verifyAgentVol, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: workspacePVCName(loop.Name), ReadOnly: true,
 		}}},
@@ -1959,18 +1976,93 @@ func init() {
 // pushed, so fetching it from origin would fail). The import-agent container
 // later imports verifiedCommit from the agent's object store without a fetch
 // (F67).
+// t93CloneRetryShell returns the T-93 (AC1) clone-base fetch logic: a bounded
+// retry on a transient connection failure (the egress proxy is deleted/recreated
+// when its spec drifts, or a network fence drops the fetch), with the git stderr
+// captured to the container termination message ($TERMINATION_MESSAGE_PATH, the
+// verify pod's /tmp/termination.log — the pod runs non-root with a read-only
+// rootfs, so a hand-created /dev/termination_log is not writable) and the pod
+// log so the cause survives the pod's deletion. A non-connection failure (a
+// terminal git error: a bad SHA, auth, a 404) fails fast without retrying — its
+// git stderr is surfaced the same way (T-87's "could not read Username" shape
+// must not be looped on as if transient). The retry budget is env-overridable
+// (T93_RETRY_MAX / T93_RETRY_DELAY, for the execution test); the production
+// defaults are 24 attempts x 5s. REPO and BASE must be set by the caller (the
+// shell-quoted repo URL and base commit) before this block runs.
+func t93CloneRetryShell() string {
+	return `
+t93_retryable() {
+  case "$1" in
+    *"Connection refused"* | *"Failed to connect"* | *"Empty reply from server"* | *"Connection reset by peer"* | *"Connection timed out"* | *"Could not resolve proxy"* | *"Could not resolve host"*)
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+t93_clone_step() {
+  # Delete the previous attempt's .git too (the '*' glob does not match dotfiles),
+  # or a retry re-adds a remote that the previous attempt already created.
+  rm -rf /verify/.git /verify/*
+  mkdir -p /verify
+  cd /verify
+  git init -q
+  git remote add origin "$REPO"
+  # The fetch is the network-dialed step (T-93): capture its stderr (and its
+  # exit code — 128 is git's fetch/auth failure code) so the cause is surfaced.
+  # The '&& ... || ...' form is set -e safe (the failing fetch must not kill the
+  # subshell before its stderr is captured).
+  t93_err=$(git fetch -q --depth=1 origin "$BASE" 2>&1) && t93_fetch_rc=0 || t93_fetch_rc=$?
+  if [ "$t93_fetch_rc" -ne 0 ]; then
+    # The container's terminationMessagePath is the operator's /tmp/termination.log
+    # (injected as TERMINATION_MESSAGE_PATH); /dev/termination_log is not writable
+    # in the verify pod (non-root, read-only rootfs).
+    printf '%s\n' "$t93_err" > "${TERMINATION_MESSAGE_PATH:-/tmp/termination.log}"
+    printf '%s\n' "$t93_err" >&2
+    return "$t93_fetch_rc"
+  fi
+  git checkout -q --detach FETCH_HEAD
+}
+t93_max=${T93_RETRY_MAX:-24}
+t93_delay=${T93_RETRY_DELAY:-5}
+t93_attempt=1
+t93_rc=1
+while :; do
+  t93_out=$(t93_clone_step 2>&1) && t93_rc=0 || t93_rc=$?
+  if [ "$t93_rc" -eq 0 ]; then
+    if [ -n "$t93_out" ]; then
+      printf '%s\n' "$t93_out"
+    fi
+    break
+  fi
+  printf '%s\n' "$t93_out" >&2
+  if ! t93_retryable "$t93_out"; then
+    echo "clone-base: fetch failed (terminal, not retried); git stderr above and in the termination message" >&2
+    break
+  fi
+  if [ "$t93_attempt" -ge "$t93_max" ]; then
+    echo "clone-base: fetch still failing after ${t93_max} attempts (transient connection failure); git stderr above and in the termination message" >&2
+    break
+  fi
+  echo "clone-base: attempt ${t93_attempt}/${t93_max} failed (transient connection failure); retrying in ${t93_delay}s" >&2
+  sleep "${t93_delay}"
+  t93_attempt=$((t93_attempt + 1))
+done
+[ "$t93_rc" -eq 0 ] || exit "$t93_rc"
+`
+}
+
 func cloneScript(repo, baseCommit string) string {
+	// T-93 (AC1): the base fetch is retried on a transient connection failure and
+	// its git stderr is written to the termination message (the shared
+	// t93CloneRetryShell block), so a clone-base exit 128 is diagnosable after the
+	// pod is deleted. REPO / BASE are set (shell-quoted) before the block runs.
 	return fmt.Sprintf(`
 set -e
-rm -rf /verify/*
-mkdir -p /verify
-cd /verify
-git init -q
-git remote add origin %s
-git fetch -q --depth=1 origin %s
-git checkout -q --detach FETCH_HEAD
-echo "clone-base ok: %s"
-`, shellQuote(repo), shellQuote(baseCommit), shellQuote(baseCommit))
+REPO=%s
+BASE=%s
+%s
+echo "clone-base ok: $BASE"
+`, shellQuote(repo), shellQuote(baseCommit), t93CloneRetryShell())
 }
 
 // cloneCredScript is the clone-base script when a git basic-auth secret is
@@ -1987,6 +2079,9 @@ echo "clone-base ok: %s"
 // http.extraHeader occupies GIT_CONFIG index 1 because the container env
 // holds safe.directory at index 0 (verifyGitSafeEnv); do not renumber.
 func cloneCredScript(repo, baseCommit string) string {
+	// The credential env (T-83) is set before the shared T-93 retry block runs, so
+	// every retried fetch carries the header (the header reaches git via env, never
+	// a process argv).
 	return fmt.Sprintf(`
 set -e
 # Build the basic-auth header from the two mounted secret files (S3a pattern).
@@ -1994,15 +2089,11 @@ AUTH="Authorization: Basic $(printf '%%s:%%s' "$(cat /git-cred/username)" "$(cat
 # The header reaches git as env (index 1; index 0 is the container's
 # safe.directory), never on a process argv.
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=http.extraHeader GIT_CONFIG_VALUE_1="$AUTH"
-rm -rf /verify/*
-mkdir -p /verify
-cd /verify
-git init -q
-git remote add origin %s
-git fetch -q --depth=1 origin %s
-git checkout -q --detach FETCH_HEAD
+REPO=%s
+BASE=%s
+%s
 echo "clone-base ok"
-`, shellQuote(repo), shellQuote(baseCommit))
+`, shellQuote(repo), shellQuote(baseCommit), t93CloneRetryShell())
 }
 
 // verifyNeedsProxy is true when the verify Job's clone-base fetch must
@@ -3123,6 +3214,16 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 	// real failure. It helps every trusted init, not only tamper
 	// (ContainerCannotRun on the import gains its reason too).
 	if reason := initTerminatedReason(pod, failedCheck); reason != "" {
+		// T-93 (AC1): the clone-base init also surfaces the git stderr it wrote to
+		// its termination message (clipped), so the cause survives the pod's
+		// deletion. Scoped to clone-base: the fence-wait and import-agent messages
+		// keep their pre-T-93 shape (their termination messages are not git stderr
+		// and are not surfaced here).
+		if failedCheck == verifyCloneBaseInit {
+			if m := t93ClipTerminationMessage(strings.TrimSpace(initTerminatedMessage(pod, failedCheck))); m != "" {
+				return fmt.Sprintf("trusted verify init %s failed (exit %d, reason %s) before the acceptance checks ran; git fetch stderr: %s — the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode, reason, m)
+			}
+		}
 		return fmt.Sprintf("trusted verify init %s failed (exit %d, reason %s) before the acceptance checks ran — the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode, reason)
 	}
 	return fmt.Sprintf("trusted verify init %s failed (exit %d) before the acceptance checks ran — the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode)
@@ -3247,6 +3348,47 @@ func initTerminatedReason(pod *corev1.Pod, name string) string {
 		return ""
 	}
 	return ""
+}
+
+// initTerminatedMessage returns the kubelet's Terminated.Message for the named init
+// container, or "" when the container is absent, still running, or terminated
+// without a message. T-93 (AC1): the clone-base script writes the git fetch's stderr
+// here (via $TERMINATION_MESSAGE_PATH, the verify pod's /tmp/termination.log), so
+// this is the durable carrier of the clone-base
+// failure cause — the operator copies it into the VerifyInfraRetry/VerifyInfraFailed
+// condition message so an exit 128 is diagnosable after the pod is deleted (the T-89
+// cox-t28-step-limit shape: the fetch failed, the pod was gone, and only "reason
+// Error, exit 128" survived).
+func initTerminatedMessage(pod *corev1.Pod, name string) string {
+	if pod == nil {
+		return ""
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		cs := &pod.Status.InitContainerStatuses[i]
+		if cs.Name != name {
+			continue
+		}
+		if t := cs.State.Terminated; t != nil {
+			return t.Message
+		}
+		return ""
+	}
+	return ""
+}
+
+// t93CloneBaseMsgMaxBytes bounds the clone-base termination message surfaced in the
+// infra-failure condition message (T-93). The git error is kept at its TAIL (where a
+// git fetch error ends — the most recent output is the diagnostic); a runaway stderr
+// must not bloat the durable status.
+const t93CloneBaseMsgMaxBytes = 2 * 1024
+
+// t93ClipTerminationMessage clips the git stderr to its last t93CloneBaseMsgMaxBytes
+// bytes (the diagnostic tail) so the durable condition message stays bounded.
+func t93ClipTerminationMessage(s string) string {
+	if len(s) <= t93CloneBaseMsgMaxBytes {
+		return s
+	}
+	return "…" + s[len(s)-t93CloneBaseMsgMaxBytes:]
 }
 
 // initMemoryLimit returns the memory limit the named init container was started

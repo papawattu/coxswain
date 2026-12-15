@@ -367,7 +367,7 @@ and start the task's checks block with these lines:
 spec:
   verify:
     image: <the verify-go image built by `make docker-build-verify-go`>
-    tmpSizeLimit: 3Gi        # default 1Gi; a lint check uses ~1.9G of /tmp
+    tmpSizeLimit: 3Gi        # 8Gi platform default since T-91; a lint check only uses ~1.9G of /tmp
     resources:
       limits:
         memory: 3Gi          # default 2Gi; a lint run after a change peaks ~1.8G
@@ -396,6 +396,29 @@ module and `runner/`, `Makefile:211-212`), with the worktree's own
 (F53), and it also runs a container (`standard-agent-runtime-lint`) and
 `shellcheck`, neither of which a verify pod has. Those two stay out of verify;
 GitHub CI's lint job runs them. The task's own checks follow these lines.
+
+**Running the repository's own test suite in verify (T-100).** The verify-go
+image also bakes the envtest control-plane binaries — `etcd`,
+`kube-apiserver` and `kubectl`, K8s `1.34.0` at
+`/opt/coxswain/envtest/k8s/1.34.0-linux-amd64` (setup-envtest's
+`<bin-dir>/k8s/<ver>-<os>-<arch>` store layout), with
+`ENV KUBEBUILDER_ASSETS` pointing at that dir — so a declared `go test ./...`
+can go green even when the repository's own packages use envtest (the
+`internal/controller` suite): before T-100 such a suite failed at BeforeSuite
+(\"unable to start control plane\"), because a bare `go test` in a check
+container has no Makefile to inject `KUBEBUILDER_ASSETS` and the base image
+ships no control-plane binaries. The asset version is pinned to the
+Makefile's `ENVTEST_K8S_VERSION` (a global `ARG` in `Dockerfile.verify`,
+guarded by `images/verify-go/verifygo_test.go`, which also pins the
+`setup-envtest` tool version to the go.mod controller-runtime version — the
+same derivation as the Makefile's `ENVTEST_VERSION`). The image also sets
+`ENV GOFLAGS=-timeout=60m`: `go test`'s 10-minute per-package default budget
+cannot run the 876-spec controller suite (~22m on a loaded devbox), `go test`
+honours `-timeout` from GOFLAGS and `go build`/`go vet` ignore it, so the
+`go build ./...` check is unaffected; the verify Job's `activeDeadline`
+remains the hard outer bound. The bake is amd64-only: the kind/hermes verify
+nodes are amd64 today, and if the release matrix (T-86) grows architectures
+the `setup-envtest` fetch in the image build must follow the target arch.
 
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job

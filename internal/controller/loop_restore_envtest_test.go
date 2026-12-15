@@ -949,7 +949,7 @@ var _ = Describe("B2 workspace restore, rollback and fork (envtest)", func() {
 		b2MakeSnapshotReady(ctx, ns, snapName)
 
 		// The bootstrap-created PVC carries the declared size (workspacePVCSpec
-		// with the override, not the 1Gi default).
+		// with the override, not the 8Gi default (T-91)).
 		pvc, err := b2GetPVC(ctx, ns, name)
 		Expect(err).NotTo(HaveOccurred(), "the workspace PVC must exist after the bootstrap")
 		bootQ := pvc.Spec.Resources.Requests[corev1.ResourceStorage]

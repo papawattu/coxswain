@@ -1068,10 +1068,12 @@ also works (`go test -p 1`, a smaller build target).
 
 Two related facts:
 
-- The per-check `/tmp` scratch is capped at `1Gi` (`SizeLimit`) and that is
-  NOT part of `spec.verify.resources`. A check that writes more than `1Gi`
-  into `/tmp` — a cold `go build` cache is the usual culprit — hits the disk
-  bound, not the memory limit: the kubelet evicts the pod, the Job goes
+- The per-check `/tmp` scratch is capped at its sizeLimit
+  (`spec.verify.tmpSizeLimit`, default `8Gi` since T-91 — it was `1Gi` before
+  T-91) and that is NOT part of `spec.verify.resources`. A check that writes
+  more than the scratch's sizeLimit into `/tmp` — a cold `go build` cache is
+  the usual culprit — hits the disk bound, not the memory limit: the kubelet
+  evicts the pod, the Job goes
   `Failed`, and it lands in `VerifyInfraFailed`. The operator's message for
   that case is the generic "the verify Job failed before the acceptance checks
   ran" (the pod is gone, so there is no container status to quote); the

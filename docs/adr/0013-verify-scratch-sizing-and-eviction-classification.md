@@ -293,3 +293,72 @@ replaced by the knob's wording. The stale agent-bound doc comment
 (`loop_types.go:846-848` — "rejected at admission" / "default 1Gi") is
 replaced in the same PR: the agent's ephemeral limit is derived from
 tmpSizeLimit, so no admission bound exists.
+
+## Amendment (T-91, 2026-12-15): the default moves from 1Gi to 8Gi
+
+The mechanism above is unchanged (one field sizes every scratch volume,
+the check ephemeral pair tracks it, an evicted verify pod is
+`VerifyInfraFailed`, the field is immutable). What changes is the
+**default** in `verifyTmpSizeLimitDefault` (`internal/controller/
+loop_verify_job.go`): **1Gi → 8Gi**.
+
+**Why the 1Gi default was wrong.** It was sized for the shipped sample
+apps (small `go build` / `go test` targets). Two facts measured during
+the t23 eval and re-measured for T-91 on the kind cluster break it:
+
+1. **A cold Go check of a real Kubernetes-operator monorepo writes
+   ~1.7Gi of scratch** (Go module cache ~385Mi + build cache ~1.3Gi,
+   plus object files in flight). The t23 eval (the coxswain repo, two
+   cold checks `go build ./...` + `go test -run '^$' ./...`, `golang`
+   image) failed with an explicit `tmpSizeLimit: 4Gi` override: the pod
+   was evicted with "Pod ephemeral local storage usage exceeds the
+   total limit of containers 4Gi" while the checks were still running.
+2. **The pod-level ephemeral eviction budget is the MAX, not the sum,
+   over the init containers' limits** (KEP-753; verified in the
+   Kubernetes 1.34 source, `pkg/kubelet/eviction/eviction_manager.go` +
+   component-helpers `resource/helpers.go` `PodLimits` /
+   `AggregateContainerLimits`). Two 4Gi check inits give a 4Gi pod
+   budget, not 8Gi — so the scratch's sizeLimit (per container) and the
+   pod budget (max over containers) only line up when the per-container
+   size is the value the pod can actually use. A probe pod on kind
+   (two init containers, 4Gi limits each, 5.2Gi written) was evicted at
+   4Gi, confirming the max formula.
+
+**The measured basis for 8Gi** (kind cluster `coxswain`, evidence
+`.samples/t91-kind/`, all captures carry `# sha:` headers):
+
+- `02-pre`: the PRE loop (main operator, `tmpSizeLimit` UNSET, so the
+  old 1Gi default) on the coxswain repo was evicted at the **canary**
+  — "Usage of EmptyDir volume \"check-tmp-canary\" exceeds the limit
+  \"1Gi\"" — on all 3 attempts, ending `VerifyInfraFailed` (the ADR's
+  eviction classification working as designed: infra, not subversion,
+  no iteration burned).
+- `03-post`: the same loop with the T-91 operator (8Gi default,
+  `tmpSizeLimit` still UNSET) SUCCEEDED: canary 6m02s, check-0
+  (`go build ./...`, cold) 4m00s, check-1 (`go test -run '^$' ./...`,
+  cold) 4m54s; the verify Job completed in 15m21s (well inside the
+  5400s run deadline). Two cold checks ≈ 3.4Gi of scratch plus the
+  toolchain's own footprint fit the 8Gi budget with margin for heavier
+  check sets and toolchain growth — while still being small enough that
+  a runaway check evicts THIS pod (request = limit = scratch) instead
+  of taking the node's neighbours.
+
+**Operational consequence.** A verify pod now REQUESTS 8Gi of node
+ephemeral storage by default (request = limit = the scratch, so the
+scheduler accounts for it). On a node with less than 8Gi of
+allocatable `ephemeral-storage`, an unset-default verify pod is
+unschedulable; the Loop author recreates the Loop with a smaller
+`spec.verify.tmpSizeLimit` (the field is immutable, so it cannot be
+added to an existing Loop). This is recorded in `docs/UPGRADE.md`
+("Verify scratch default raised from 1Gi to 8Gi (T-91)").
+
+**Acceptance criterion 9 above is superseded** for the unset case:
+`tmpSizeLimit` unset → all shared volumes 8Gi, ephemeral pair
+8Gi/8Gi; `tmpSizeLimit: 4Gi` → all shared volumes 4Gi, ephemeral pair
+4Gi/4Gi; the 16Mi `scan-tmp` stays unchanged. The unit spec
+`TestT91DefaultScratchFitsTwoColdChecks` (test-first: it failed on the
+1Gi constant) pins the new default and the shape; the F58 and T-20
+envtest expectations moved with it.
+
+The REJECTED shared-module-cache alternative (decision context above)
+is unaffected: T-91 sizes the scratch, it does not shrink it.

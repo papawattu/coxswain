@@ -578,9 +578,17 @@ func verifyCheckEnv() []corev1.EnvVar {
 }
 
 // verifyTmpSizeLimitDefault is the platform default for the verify scratch
-// sizeLimit (ADR-0013): the pre-ADR-0013 constant behaviour, unchanged for
-// Loops that do not set spec.verify.tmpSizeLimit.
-const verifyTmpSizeLimitDefault = "1Gi"
+// sizeLimit (ADR-0013 as amended by T-91): the pre-T-91 default was 1Gi,
+// sized for the shipped sample apps. A cold `go build`/`go test` of a real
+// Kubernetes-operator monorepo (the coxswain repo, the evals' baseline) writes
+// ~385Mi of Go modules plus a ~1.3Gi build cache PER CHECK, and the pod-level
+// ephemeral-storage eviction budget is the MAX over the init containers' limits
+// (KEP-753; T-91 kind probe), so two 1Gi checks share one 1Gi budget and a cold
+// build evicts the verify pod (the t23 eval: "total limit of containers 4Gi"
+// with a 4Gi override). 8Gi is the measured two-cold-check footprint (scratch +
+// toolchain rootfs + clone, .samples/t91-kind/02) plus margin; see the ADR-0013
+// amendment and TestT91DefaultScratchFitsTwoColdChecks.
+const verifyTmpSizeLimitDefault = "8Gi"
 
 // verifyTmpSizeLimit is the SizeLimit of the verify Job's scratch emptyDir
 // volumes (ADR-0013): the Loop's spec.verify.tmpSizeLimit, or the platform
@@ -597,12 +605,14 @@ const verifyTmpSizeLimitDefault = "1Gi"
 // The scratch is where a check's toolchain writes (GOCACHE, GOPATH, TMPDIR —
 // verifyCheckEnv), so an unbounded runaway build fills the node's ephemeral
 // storage and evicts everything on it, including other Loops' PVC-backed
-// workspaces; the 1Gi default sits in the neighbourhood of the check memory
-// limit (2Gi) and is enough for a cold Go build of the shipped samples. A
-// check whose legitimate build needs more scratch fails as an ephemeral
-// storage eviction → Job Failed → VerifyInfraFailed (bounded retry), and the
-// message points at spec.verify.tmpSizeLimit — never as a blamed failing
-// check.
+// workspaces. The 8Gi default (T-91) fits two cold Go checks of a real
+// Kubernetes-operator monorepo — measured ~1.7Gi of scratch per check plus the
+// toolchain rootfs and the clone, against the pod-level budget that is the MAX
+// over the init limits (KEP-753) — and sits in the neighbourhood of the check
+// memory limit (2Gi). A check whose legitimate build needs more scratch fails
+// as an ephemeral storage eviction → Job Failed → VerifyInfraFailed (bounded
+// retry), and the message points at spec.verify.tmpSizeLimit — never as a
+// blamed failing check.
 //
 // The value is validated by the CRD schema (pattern: ^[0-9]+(Mi|Gi|T)?$), so
 // a malformed value is rejected at admission; the controller never sees one.
@@ -662,8 +672,9 @@ func verifyNoopResources() corev1.ResourceRequirements {
 // (verifyTmpSizeLimit, ADR-0013): request = S makes the scheduler account for
 // the scratch the check can actually use, and limit = S makes the kubelet
 // evict THIS pod, not the node's neighbours, when it is full. The pre-ADR
-// default limit (2Gi, above the 1Gi scratch bound) becomes S at the default
-// S (2Gi→1Gi): the emptyDir SizeLimit is the hard bound either way, so the
+// default limit (2Gi, below the 8Gi default scratch bound since T-91) becomes
+// S at the default S (2Gi→1Gi→8Gi): the emptyDir SizeLimit is the hard bound
+// either way, so the
 // observable failure class is unchanged — an eviction, now classified as
 // infra (the evicted-pod arm of verifyInfraFailureMessage) instead of a
 // blamed check.
@@ -700,7 +711,7 @@ func verifyCheckDefaultResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirem
 // smaller scratch), and each name is merged independently, so lowering one
 // limit would otherwise keep the operator's HIGHER default request:
 // limits.memory: 128Mi would pair with the default 256Mi request, and
-// limits.ephemeral-storage: 512Mi with the default 1Gi request. The clamp only
+// limits.ephemeral-storage: 512Mi with the default 8Gi request. The clamp only
 // ever lowers (never raises a request, never moves a limit).
 func verifyCheckResources(loop *coxv1alpha1.Loop) corev1.ResourceRequirements {
 	res := verifyCheckDefaultResources(loop)

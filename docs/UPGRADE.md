@@ -1,5 +1,30 @@
 # Upgrade notes
 
+## Verify scratch default raised from 1Gi to 8Gi (T-91)
+
+`spec.verify.tmpSizeLimit` defaults to **8Gi** (was 1Gi). The 1Gi default
+was sized for the shipped sample apps; two cold `go build` / `go test`
+checks of a real Kubernetes-operator monorepo write ~1.7Gi of scratch each
+(Go modules + build cache), and the pod-level ephemeral-storage eviction
+budget is the MAX over the init containers' limits (KEP-753), so the 1Gi
+default evicted the verify pod mid-check (the t23 eval failed the same way
+with an explicit 4Gi override).
+
+No migration is required:
+
+- **Loops that set `spec.verify.tmpSizeLimit`** are unchanged (the field is
+  immutable and wins over the default).
+- **Loops that leave it unset** pick up the 8Gi default on their next verify
+  Job (a new pin) — the operator never mutates a running Job.
+
+Operational effect: a verify pod now REQUESTS 8Gi of node ephemeral
+storage by default (request = limit = the scratch, so the scheduler
+accounts for it and the pod is the one evicted when full). On a node with
+less than 8Gi of allocatable `ephemeral-storage`, an unset-default verify
+pod is unschedulable — recreate the Loop with a smaller
+`spec.verify.tmpSizeLimit` (the field is immutable, so it cannot be added
+to an existing Loop).
+
 ## Tool proxy NetworkPolicies created before D41d
 
 Tool proxy NetworkPolicies created before PR #74 (D41d) carry no

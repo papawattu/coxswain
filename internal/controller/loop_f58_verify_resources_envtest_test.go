@@ -195,9 +195,9 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 		ExpectWithOffset(1, f58Qty(ct.Resources.Requests, corev1.ResourceMemory, ct.Name)).To(Equal("256Mi"))
 		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceCPU, ct.Name)).To(Equal("2"))
 		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceMemory, ct.Name)).To(Equal("2Gi"))
-		ExpectWithOffset(1, f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("1Gi"))
-		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("1Gi"),
-			"the default ephemeral pair follows the scratch: request = limit = the 1Gi default tmpSizeLimit (ADR-0013; the pre-ADR limit was 2Gi)")
+		ExpectWithOffset(1, f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("8Gi"))
+		ExpectWithOffset(1, f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, ct.Name)).To(Equal("8Gi"),
+			"the default ephemeral pair follows the scratch: request = limit = the 8Gi default tmpSizeLimit (T-91: two cold Go checks of a real repo; the pre-T-91 default was 1Gi, the pre-ADR limit was 2Gi)")
 	}
 
 	// f58PlantPod creates the verify Job's pod with the given init statuses, so
@@ -352,10 +352,10 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 			// The names the Loop did NOT set keep the defaults.
 			Expect(f58Qty(ct.Resources.Requests, corev1.ResourceMemory, want)).To(Equal("256Mi"))
 			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceCPU, want)).To(Equal("2"))
-			Expect(f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, want)).To(Equal("1Gi"),
+			Expect(f58Qty(ct.Resources.Requests, corev1.ResourceEphemeralStorage, want)).To(Equal("8Gi"),
 				"a knob that sets no ephemeral-storage key keeps the operator's scratch accounting")
-			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, want)).To(Equal("1Gi"),
-				"the default limit follows the scratch (no tmpSizeLimit set: 1Gi)")
+			Expect(f58Qty(ct.Resources.Limits, corev1.ResourceEphemeralStorage, want)).To(Equal("8Gi"),
+				"the default limit follows the scratch (no tmpSizeLimit set: 8Gi, T-91)")
 		}
 		// The trusted inits are NOT moved by the knob.
 		for _, want := range []string{verifyCloneBaseInit, verifyImportAgentInit, verifyTamperInit, verifyArtifactInit} {
@@ -510,7 +510,8 @@ var _ = Describe("F58: the verify Job's containers are bounded", func() {
 			Expect(vol.EmptyDir).NotTo(BeNil())
 			Expect(vol.EmptyDir.SizeLimit).NotTo(BeNil(),
 				"the check scratch %s must be BOUNDED: it holds the toolchain caches of agent-authored code", volName)
-			Expect(vol.EmptyDir.SizeLimit.String()).To(Equal("1Gi"))
+			Expect(vol.EmptyDir.SizeLimit.String()).To(Equal("8Gi"),
+				"the check scratch follows the default (8Gi since T-91: two cold Go checks of a real repo)")
 		}
 		// The decision, asserted so it cannot be "fixed" by accident: the
 		// checkout volume's size is the USER's repo. A limit here would fail

@@ -286,9 +286,9 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		Expect(t20Qty(check.Resources.Limits, corev1.ResourceMemory)).To(Equal("2Gi"))
 		Expect(t20Qty(check.Resources.Requests, corev1.ResourceCPU)).To(Equal("250m"))
 
-		// The unset shape: the platform default (1Gi) applies, and the
-		// DEFAULT ephemeral pair is 1Gi/1Gi — the limit was 2Gi before the
-		// ADR, and that is the behaviour this spec replaces.
+		// The unset shape: the platform default (8Gi since T-91) applies, and the
+		// DEFAULT ephemeral pair is 8Gi/8Gi — the default was 1Gi before T-91
+		// (a 2Gi limit pre-ADR-0013), and that is the behaviour this spec replaces.
 		defNs := t20Ns("t20-size-default")
 		defer func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: defNs}}) }()
 		defName := "t20def"
@@ -296,14 +296,14 @@ var _ = Describe("T-20 / ADR-0013: the verify scratch is sized by spec.verify.tm
 		defJob := t20GetJob(defNs, t20DriveToVerifying(t20Reconciler(nil), defNs, defName))
 		Expect(defJob).NotTo(BeNil())
 		defPodSpec := defJob.Spec.Template.Spec
-		Expect(f60VolumeSizeLimit(defPodSpec, verifyCheckTmpVolName(0))).To(Equal("1Gi"))
-		Expect(f60VolumeSizeLimit(defPodSpec, verifyTamperTmpVolName)).To(Equal("1Gi"))
-		Expect(f60VolumeSizeLimit(defPodSpec, verifyScanVolName)).To(Equal("1Gi"))
+		Expect(f60VolumeSizeLimit(defPodSpec, verifyCheckTmpVolName(0))).To(Equal("8Gi"))
+		Expect(f60VolumeSizeLimit(defPodSpec, verifyTamperTmpVolName)).To(Equal("8Gi"))
+		Expect(f60VolumeSizeLimit(defPodSpec, verifyScanVolName)).To(Equal("8Gi"))
 		defCheck := t20Container(defPodSpec, "check-0")
 		Expect(defCheck).NotTo(BeNil())
-		Expect(t20Qty(defCheck.Resources.Requests, corev1.ResourceEphemeralStorage)).To(Equal("1Gi"))
-		Expect(t20Qty(defCheck.Resources.Limits, corev1.ResourceEphemeralStorage)).To(Equal("1Gi"),
-			"the default limit follows the scratch: request = limit = 1Gi (ADR-0013 replaced the 2Gi limit)")
+		Expect(t20Qty(defCheck.Resources.Requests, corev1.ResourceEphemeralStorage)).To(Equal("8Gi"))
+		Expect(t20Qty(defCheck.Resources.Limits, corev1.ResourceEphemeralStorage)).To(Equal("8Gi"),
+			"the default limit follows the scratch: request = limit = 8Gi (T-91 replaced the 1Gi default so two cold Go checks of a real repo fit the KEP-753 MAX pod budget)")
 	})
 
 	It("classifies a terminated check on an evicted pod as an infra retry — 137 and 0 alike — naming the eviction and tmpSizeLimit, and burns no iteration", func() {

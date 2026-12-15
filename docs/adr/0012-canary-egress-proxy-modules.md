@@ -150,7 +150,7 @@ designed.
    the canary's `SizeLimit` (one constant), not the whole preset.
    (Post-T-20 note, ADR-0013: the fixed `verifyCheckTmpSizeLimit` constant no
    longer exists — the canary and checks' scratch are sized by the Loop's
-   `spec.verify.tmpSizeLimit`, default 1Gi, per-Loop configurable.)
+   `spec.verify.tmpSizeLimit`, default 1Gi (8Gi since T-91), per-Loop configurable.)
 5. **The egress proxy's audit log gains the canary's fetches.** The Q4 audit
    records the canary's `proxy.golang.org`/`sum.golang.org` CONNECTs (allowed
    or blocked) like the checks' — the kind proof reads them as the real-output

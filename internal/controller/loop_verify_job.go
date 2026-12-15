@@ -136,6 +136,12 @@ const (
 	// uses the same pattern (verifyCanaryTmpVolName). Bounded like the
 	// per-check scratch.
 	verifyTamperTmpVolName = "tamper-tmp"
+	// verifyCloneBaseTmpVolName is the clone-base init's own writable /tmp
+	// scratch (T-93, the D79(b) pattern): the init runs non-root with a
+	// read-only rootfs (and /dev/termination_log is not writable there), so
+	// the git-stderr termination message the retry script writes lands on
+	// this bounded emptyDir. Bounded like the per-check scratch.
+	verifyCloneBaseTmpVolName = "clonebase-tmp"
 	// verifyScanPrepInit / verifyScanInit are the S1 (ADR-0005 D17.2) diff
 	// scan's two trusted inits, between artifact and the canary. scan-prep
 	// (git + sh image) copies the changed non-protected .go files out of the
@@ -1453,10 +1459,17 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		Image:           baseImage,
 		Command:         []string{verifySh, "-c", cloneScript(repo, baseCommit)},
 		SecurityContext: trustedContainerSecurityContext(),
-		Env:             verifyGitSafeEnv(),
-		Resources:       verifyTrustedResources(),
+		// T-93 (AC1): the clone-base script writes the git fetch's stderr to
+		// its termination message (the D79(b) pattern, like the tamper init —
+		// the init runs non-root with a read-only rootfs, so the message file
+		// lands on its own bounded /tmp scratch) so a clone-base exit 128 is
+		// diagnosable after the pod is deleted.
+		Env:                    append(verifyGitSafeEnv(), corev1.EnvVar{Name: verifyTermMsgPathEnv, Value: verifyTerminationLogPath}),
+		Resources:              verifyTrustedResources(),
+		TerminationMessagePath: verifyTerminationLogPath,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: verifyVol, MountPath: verifyScratchPath},
+			{Name: verifyCloneBaseTmpVolName, MountPath: agentTmpMount},
 		},
 	}
 
@@ -1788,6 +1801,10 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		// D79(b): the tamper init's own writable /tmp scratch (its
 		// termination-message file lands there; its checkout is read-only).
 		{Name: verifyTamperTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
+		// T-93: the clone-base init's own writable /tmp scratch (its
+		// git-stderr termination message lands there; its rootfs is
+		// read-only — the D79(b) pattern).
+		{Name: verifyCloneBaseTmpVolName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: newLimit(verifyTmpSizeLimit(loop))}}},
 		{Name: verifyAgentVol, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: workspacePVCName(loop.Name), ReadOnly: true,
 		}}},

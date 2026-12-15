@@ -123,8 +123,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) evil-agent-e2e-selftest
 	@# F29: the Helm chart's manager role and CRDs must not drift from config/ (serviceaccounts rule, lessonsAvailable were missing).
 	$(MAKE) chart-drift-test
-	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout 20m $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit (T-99: env-overridable via TEST_PKG_TIMEOUT, default 20m unchanged).
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
 	$(MAKE) standard-agent-runtime-test
 
@@ -751,6 +751,13 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
  # binaries (i.e. 1.31). Pinned explicitly (D5) so envtest does not silently track
  # the k8s.io/* client-lib version in go.mod (which would drift the apiserver).
 ENVTEST_K8S_VERSION ?= 1.34.0
+
+# T-99 (PO ruling c57bb4f947): the go test cap for the test target is
+# env-overridable so a contended host can run a trustworthy full `make test`
+# by explicit opt-in (TEST_PKG_TIMEOUT=40m make test). The default stays 20m
+# so CI keeps the speed gate and the bloat signal (the controller suite is
+# 22.8-36.3min on the contended devbox but 11-12min in CI).
+TEST_PKG_TIMEOUT ?= 20m
 
 GOLANGCI_LINT_VERSION ?= v2.16.0
 .PHONY: kustomize

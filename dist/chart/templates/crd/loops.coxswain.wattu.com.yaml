@@ -1815,6 +1815,27 @@ spec:
                     x-kubernetes-list-map-keys:
                     - check
                     x-kubernetes-list-type: map
+                  dyingCheck:
+                    description: |-
+                      dyingCheck is the name of the verify container (an acceptance check
+                      check-<i>, or a gate init) that was LAST OBSERVED RUNNING while the verify
+                      Job's pod was alive (T-90 AC1). The operator records it durably on every
+                      Verifying reconcile in which the pod is present and a check has not yet
+                      terminated, and overwrites it when the running check changes. It survives
+                      the pod's deletion: when the Job's activeDeadlineSeconds kill removes the
+                      pod before the operator's decision read, the dying-check clause still
+                      names the check that hung. Untrusted text is never stored here (the name
+                      is an operator-generated container name, not check output).
+                    type: string
+                  dyingCheckTail:
+                    description: |-
+                      dyingCheckTail is the last output of dyingCheck as the operator read it
+                      while the pod was alive (T-90 AC1): the tail of dyingCheck's container
+                      log, clipped, captured when the running check changed. It is the durable
+                      fallback for the dying-check clause when the pod (and its log) is already
+                      gone at decision time. The log text is what the check printed, so it is
+                      untrusted text; the operator only clips and carries it, never acts on it.
+                    type: string
                   infraAttempts:
                     description: |-
                       infraAttempts is the number of verify Job attempts the operator has made

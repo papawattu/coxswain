@@ -39,6 +39,7 @@ package controller
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -224,9 +225,9 @@ var _ = Describe("F53: the verify Job isolates the checks and is time-bounded", 
 		spec := f53JobSpec("sleep 100000")
 		Expect(spec.ActiveDeadlineSeconds).NotTo(BeNil(),
 			"the verify Job must bound itself like the deliver and memory-writer Jobs")
-		Expect(*spec.ActiveDeadlineSeconds).To(Equal(verifyJobActiveDeadlineSeconds))
-		Expect(verifyJobActiveDeadlineSeconds).To(Equal(int64(900)),
-			"the shipped default is 15 minutes")
+		Expect(*spec.ActiveDeadlineSeconds).To(Equal(VerifyJobActiveDeadlineDefault))
+		Expect(VerifyJobActiveDeadlineDefault).To(Equal(int64(1800)),
+			"T-90: the shipped default is 30 minutes, sized for a cold download+build+test (the old 900s was tight under contention — T-89); --verify-deadline-seconds overrides it")
 	})
 
 	// The decision specs: envtest helpers (the i65 fixture shape).
@@ -421,7 +422,11 @@ var _ = Describe("F53: the verify Job isolates the checks and is time-bounded", 
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Reason).To(Equal(verifyInfraFailedReason))
 		Expect(cond.Message).To(ContainSubstring("activeDeadlineSeconds"))
-		Expect(cond.Message).To(ContainSubstring("900"))
+		// T-90: the deadline named in the message is the Job's OWN
+		// activeDeadlineSeconds, which the default reconciler stamps with the
+		// shipped VerifyJobActiveDeadlineDefault (the old hardcoded 900 was the
+		// pre-T-90 tight bound — T-89: five hermes verify cases died on it).
+		Expect(cond.Message).To(ContainSubstring(strconv.FormatInt(VerifyJobActiveDeadlineDefault, 10)))
 	})
 
 	It("decides an infra failure for a deadline-killed Job with NO pod at all (the pod is GC'd or evicted first)", func() {

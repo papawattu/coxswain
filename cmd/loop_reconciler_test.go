@@ -56,7 +56,7 @@ func TestNewLoopReconcilerWiresSecretOptIn(t *testing.T) {
 	// newLoopReconciler only reads client/scheme/recorder to store them; a
 	// fake client and a nil recorder keep the test API-server-free.
 	r := newLoopReconciler(fake.NewClientBuilder().WithScheme(scheme).Build(),
-		scheme, nil, o, nil, nil, nil, nil)
+		scheme, nil, o, nil, nil, nil, nil, nil)
 
 	if !r.SecretOptInRequired {
 		t.Fatal("reconciler.SecretOptInRequired = false, want true: the " +
@@ -71,7 +71,7 @@ func TestNewLoopReconcilerWiresSecretOptIn(t *testing.T) {
 	}
 	off := newLoopReconcilerOptions{SecretOptInRequired: *optIn}
 	rOff := newLoopReconciler(fake.NewClientBuilder().WithScheme(scheme).Build(),
-		scheme, nil, off, nil, nil, nil, nil)
+		scheme, nil, off, nil, nil, nil, nil, nil)
 	if rOff.SecretOptInRequired {
 		t.Error("reconciler.SecretOptInRequired = true after --secret-opt-in=false, want false")
 	}
@@ -111,7 +111,7 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	r := newLoopReconciler(fake.NewClientBuilder().WithScheme(scheme).Build(),
-		scheme, nil, o, nil, nil, nil, nil)
+		scheme, nil, o, nil, nil, nil, nil, nil)
 
 	switch {
 	case !r.SecretOptInRequired:
@@ -164,7 +164,7 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 	// (today's behaviour). The options above are the only source of the
 	// fields, so this asserts the mapping does not inject defaults.
 	r = newLoopReconciler(fake.NewClientBuilder().WithScheme(scheme).Build(),
-		scheme, nil, newLoopReconcilerOptions{}, nil, nil, nil, nil)
+		scheme, nil, newLoopReconcilerOptions{}, nil, nil, nil, nil, nil)
 	if len(r.LoopNodeSelector) != 0 || len(r.LoopTolerations) != 0 {
 		t.Errorf("empty options must carry no placement: selector=%v tolerations=%+v",
 			r.LoopNodeSelector, r.LoopTolerations)

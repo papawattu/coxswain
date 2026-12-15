@@ -627,6 +627,27 @@ type VerifyStatus struct {
 	// +optional
 	CheckOutputs []VerifyCheckOutput `json:"checkOutputs,omitempty"`
 
+	// dyingCheck is the name of the verify container (an acceptance check
+	// check-<i>, or a gate init) that was LAST OBSERVED RUNNING while the verify
+	// Job's pod was alive (T-90 AC1). The operator records it durably on every
+	// Verifying reconcile in which the pod is present and a check has not yet
+	// terminated, and overwrites it when the running check changes. It survives
+	// the pod's deletion: when the Job's activeDeadlineSeconds kill removes the
+	// pod before the operator's decision read, the dying-check clause still
+	// names the check that hung. Untrusted text is never stored here (the name
+	// is an operator-generated container name, not check output).
+	// +optional
+	DyingCheck string `json:"dyingCheck,omitempty"`
+
+	// dyingCheckTail is the last output of dyingCheck as the operator read it
+	// while the pod was alive (T-90 AC1): the tail of dyingCheck's container
+	// log, clipped, captured when the running check changed. It is the durable
+	// fallback for the dying-check clause when the pod (and its log) is already
+	// gone at decision time. The log text is what the check printed, so it is
+	// untrusted text; the operator only clips and carries it, never acts on it.
+	// +optional
+	DyingCheckTail string `json:"dyingCheckTail,omitempty"`
+
 	// infraAttempts is the number of verify Job attempts the operator has made
 	// for this verifiedCommit after a verify INFRASTRUCTURE failure (I65):
 	// a trusted init (clone-base / import-agent) terminated non-zero, or the

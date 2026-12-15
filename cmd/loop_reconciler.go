@@ -9,6 +9,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"strconv"
@@ -77,6 +78,11 @@ type newLoopReconcilerOptions struct {
 	AgentHarnessShellFree map[string]bool
 	// VerifyImage is the verify Job's default check image (--verify-image).
 	VerifyImage string
+	// VerifyDeadlineSeconds is the verify Job's activeDeadlineSeconds
+	// (--verify-deadline-seconds, T-90 AC2; 0 = the shipped
+	// controller.VerifyJobActiveDeadlineDefault of 1800s, sized for a cold
+	// download+build+test).
+	VerifyDeadlineSeconds int64
 	// ToolProxyImage is the tool proxy pods' image (--tool-proxy-image;
 	// empty = the reconciler's dev stand-in).
 	ToolProxyImage string
@@ -115,6 +121,7 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 	cniProber cni.CNIProber,
 	cniRegateSource source.TypedSource[reconcile.Request],
 	audit *alerts.Holder,
+	verifyLogTail func(ctx context.Context, pod *corev1.Pod, container string) (string, error),
 ) *controller.LoopReconciler {
 	return &controller.LoopReconciler{
 		Client:                 c,
@@ -141,6 +148,9 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		RunnerLimits:          o.RunnerLimits,
 		AgentHarnessShellFree: o.AgentHarnessShellFree,
 		VerifyImage:           o.VerifyImage,
+		// T-90 (AC2): the verify Job's activeDeadlineSeconds (0 = the shipped
+		// default; the cmd test pins the flag->option->reconciler wiring).
+		VerifyDeadlineSeconds: o.VerifyDeadlineSeconds,
 		ToolProxyImage:        o.ToolProxyImage,
 		EgressProxyImage:      o.EgressProxyImage,
 		DNSForwarderImage:     o.DNSForwarderImage,
@@ -153,6 +163,9 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 		// default; the cmd test pins the wiring like SecretOptInRequired).
 		LoopNodeSelector: o.LoopNodeSelector,
 		LoopTolerations:  o.LoopTolerations,
+		// T-90 (AC1): the dying verify check's stderr tail (best effort — a
+		// nil seam or a read error degrades the clause, never the decision).
+		VerifyPodLogTail: verifyLogTail,
 		// D38: the NetworkEnforced condition-change Event (the manager's
 		// recorder posts it as a Kubernetes Event; the re-gate Event lives
 		// in the probe Runnable).
@@ -235,6 +248,17 @@ func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, err
 		}
 		return d
 	}
+	int64Flag := func(name string) int64 {
+		f := fs.Lookup(name)
+		if f == nil {
+			return 0
+		}
+		v, err := strconv.ParseInt(f.Value.String(), 10, 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	}
 	nodeSelector, err := parseLoopNodeSelector(stringFlag("loop-node-selector"))
 	if err != nil {
 		return newLoopReconcilerOptions{}, fmt.Errorf("--loop-node-selector: %w", err)
@@ -274,6 +298,7 @@ func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, err
 		AgentHarnessShellFree:  agentHarnesses.shellFree,
 		RunnerLimits:           runnerLimits.limits,
 		VerifyImage:            stringFlag("verify-image"),
+		VerifyDeadlineSeconds:  int64Flag("verify-deadline-seconds"),
 		ToolProxyImage:         stringFlag("tool-proxy-image"),
 		EgressProxyImage:       stringFlag("egress-proxy-image"),
 		DNSForwarderImage:      stringFlag("dns-forwarder-image"),

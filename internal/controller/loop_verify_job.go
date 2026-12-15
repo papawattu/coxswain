@@ -1827,7 +1827,14 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	}
 
 	backoff := int32(0)
-	deadline := verifyJobActiveDeadlineSeconds
+	// T-90 (AC2): the Job's deadline is the operator's configured value
+	// (--verify-deadline-seconds; 0 = the shipped default), not a build-level
+	// constant — a deployment that sizes its checks differently changes the
+	// deadline without a rebuild.
+	deadline := r.VerifyDeadlineSeconds
+	if deadline <= 0 {
+		deadline = VerifyJobActiveDeadlineDefault
+	}
 	never := corev1.RestartPolicyNever
 	verifyJobFalse := false
 	// I284 part 2 / D146 (a) routing: the verify Job's pod resolves through
@@ -2161,13 +2168,33 @@ func (r *LoopReconciler) readVerifyJobPod(ctx context.Context, loop *coxv1alpha1
 	// delete-in-flight from being misread as a live failure). The job-name
 	// label is checked for good measure (it equals jobName for the current
 	// Job's pod) but the UID is the authoritative match.
+	pods := filterVerifyPods(list.Items, jobName, jobUID, false)
+	if len(pods) == 0 {
+		return nil, job, nil
+	}
+	if len(pods) > 1 {
+		return nil, job, fmt.Errorf("verify job %s has %d pods (want 1)", jobName, len(pods))
+	}
+	return &pods[0], job, nil
+}
+
+// filterVerifyPods selects the pods owned by the named Job: the job-name label
+// must match, and the pod's ownerReferences must carry the Job's UID (the batch
+// controller stamps the owning Job's UID on each pod). includeTerminating
+// controls whether pods being deleted are kept: false skips them (I65: their
+// status is stale for a decision — a delete-in-flight must not be misread as a
+// live failure); true keeps them (T-90: the deadline kill deletes the Job's
+// pod, and the dying check's evidence lives in exactly that terminating pod,
+// while the deadline decision itself comes from the Job's condition, never the
+// pod).
+func filterVerifyPods(items []corev1.Pod, jobName string, jobUID types.UID, includeTerminating bool) []corev1.Pod {
 	var pods []corev1.Pod
-	for i := range list.Items {
-		p := &list.Items[i]
+	for i := range items {
+		p := &items[i]
 		if p.Labels["job-name"] != jobName {
 			continue
 		}
-		if p.DeletionTimestamp != nil {
+		if !includeTerminating && p.DeletionTimestamp != nil {
 			continue
 		}
 		ownedByCurrentJob := false
@@ -2181,13 +2208,72 @@ func (r *LoopReconciler) readVerifyJobPod(ctx context.Context, loop *coxv1alpha1
 			pods = append(pods, *p)
 		}
 	}
+	return pods
+}
+
+// readVerifyDyingPod returns the current verify Job's pod for the purpose of
+// identifying the dying check, INCLUDING a pod that is terminating. When the
+// Job's activeDeadlineSeconds fires, the batch controller deletes the Job's
+// pod (setting its DeletionTimestamp), and readVerifyJobPod skips terminating
+// pods (I65) — so the live read returns nil and the dying check would be lost.
+// The dying check's evidence (which check was running, and its last output) is
+// in exactly that terminating pod, and the deadline decision comes from the
+// Job's condition (never the pod), so reading the terminating pod for the
+// message is safe. Best effort: a read error or an absent pod returns nil and
+// the clause degrades to "not available" (or empty) — it never blocks the
+// decision.
+func (r *LoopReconciler) readVerifyDyingPod(ctx context.Context, loop *coxv1alpha1.Loop) *corev1.Pod {
+	jobName := verifyJobName(loop)
+	reader := r.apiReader
+	if reader == nil {
+		reader = r
+	}
+	job := &batchv1.Job{}
+	if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: loop.Namespace}, job); err != nil {
+		return nil
+	}
+	list := &corev1.PodList{}
+	if err := reader.List(ctx, list,
+		client.InNamespace(loop.Namespace),
+		client.MatchingLabels{verifyForLabel: loop.Name}); err != nil {
+		return nil
+	}
+	pods := filterVerifyPods(list.Items, jobName, job.UID, true)
 	if len(pods) == 0 {
-		return nil, job, nil
+		return nil
 	}
-	if len(pods) > 1 {
-		return nil, job, fmt.Errorf("verify job %s has %d pods (want 1)", jobName, len(pods))
+	return &pods[0]
+}
+
+// recordDyingCheck durably records the verify container that is currently
+// RUNNING in status.verify (T-90 AC1) so its name and last output survive the
+// pod's deletion. It is called on the still-running (requeue) path, while the
+// pod is alive: dyingCheckContainer names the running init/check, and its log
+// tail is read best effort. The record is written only when the running check
+// CHANGES (a new check started) — not on every reconcile — so a check that
+// prints continuously cannot hot-loop the status (the tail is captured when
+// the check starts; a fresher tail is preferred from the live pod at decision
+// time, see applyVerifyInfraFailure). It returns whether status.verify was
+// changed (the caller ORs it into the evidence-changed flag so the write is
+// persisted). Never a decision: a read failure or an empty running check is a
+// no-op.
+func (r *LoopReconciler) recordDyingCheck(ctx context.Context, loop *coxv1alpha1.Loop, pod *corev1.Pod) bool {
+	running := dyingCheckContainer(pod)
+	if running == "" {
+		return false
 	}
-	return &pods[0], job, nil
+	if loop.Status.Verify == nil {
+		loop.Status.Verify = &coxv1alpha1.VerifyStatus{}
+	}
+	if loop.Status.Verify.DyingCheck == running {
+		// The same check is still the running one: the durable record is already
+		// set. Do not refresh the tail here (a check that prints every reconcile
+		// would otherwise rewrite status — and re-requeue — without bound).
+		return false
+	}
+	loop.Status.Verify.DyingCheck = running
+	loop.Status.Verify.DyingCheckTail = r.readVerifyPodLog(ctx, pod, running)
+	return true
 }
 
 // verifyJobOutcome reads the verify Job pod's init container exit codes and
@@ -2575,6 +2661,12 @@ func (r *LoopReconciler) applyVerifyOutcome(ctx context.Context, loop *coxv1alph
 	checkCount := len(loop.Spec.Verify.AcceptanceChecks)
 	outcome, requeue, failedCheck, checkExitCode, canarySkipped := verifyOutcome(pod, checkCount, jobFailed, deadlineExceeded)
 	if requeue {
+		// T-90 (AC1): while the checks are still running the pod is alive —
+		// durably record which check is running (and its tail) so the cause
+		// survives the pod's deletion if the Job's deadline kill removes it
+		// before the operator's decision read. Best effort: it never blocks the
+		// requeue and never changes the decision.
+		evidenceChanged = r.recordDyingCheck(ctx, loop, pod) || evidenceChanged
 		return evidenceChanged, true
 	}
 	// Record the completed verify outcome in status.verify (the operator's
@@ -2834,20 +2926,28 @@ const (
 	// forever, and the recreate does not burn a maxIterations iteration
 	// (an infra failure says nothing about the agent's work).
 	verifyInfraRetries = 2
-	// verifyJobActiveDeadlineSeconds bounds the verify Job (F53, ADR-0005
-	// D12/D17: "activeDeadlineSeconds set"): every other decision path needs
-	// the Job to FAIL — the I65 infra retry fires on JobFailed, the stall gate
-	// reads a failing check's output, and verifyOutcome makes no decision
-	// while an init is still running (I49). A check that never terminates (a
-	// `go test` on a deadlocked test, a fetch on a half-open connection, a
-	// toolchain image pull that never completes) would otherwise hold the
-	// Loop in Verifying for ever with no condition, no Event and no bound.
-	// 900s is generous for clone + import + tamper + artifact + N checks
-	// including a cold GOCACHE fill, and bounds the worst case at
-	// (verifyInfraRetries+1) * 900s = 45 minutes before
-	// Failed:VerifyInfraFailed. The two sibling Jobs bound themselves with a
-	// constant too (deliver 600s, memory writer 300s).
-	verifyJobActiveDeadlineSeconds = int64(900)
+	// VerifyJobActiveDeadlineDefault is the shipped default of the verify
+	// Job's activeDeadlineSeconds (F53, ADR-0005 D12/D17:
+	// "activeDeadlineSeconds set"; T-90 AC2: configurable via
+	// --verify-deadline-seconds, exported so cmd advertises the same value).
+	// Every other decision path needs the Job to FAIL — the I65 infra retry
+	// fires on JobFailed, the stall gate reads a failing check's output, and
+	// verifyOutcome makes no decision while an init is still running (I49).
+	// A check that never terminates (a `go test` on a deadlocked test, a
+	// fetch on a half-open connection, a toolchain image pull that never
+	// completes) would otherwise hold the Loop in Verifying for ever with no
+	// condition, no Event and no bound.
+	// T-90 (measured basis): the old 900s was tight for a cold
+	// download+build+test — T-89: five hermes verify cases died on it
+	// mid-check, and the `go build` alone took 142s on an IDLE host (which
+	// left no margin for node contention plus go test). 1800s gives the cold
+	// build+test real headroom and bounds the worst case at
+	// (verifyInfraRetries+1) * 1800s = 90 minutes before
+	// Failed:VerifyInfraFailed. A deployment that sizes its checks smaller
+	// can lower the value with --verify-deadline-seconds. The two sibling
+	// Jobs bound themselves with a constant too (deliver 600s, memory
+	// writer 300s).
+	VerifyJobActiveDeadlineDefault = int64(1800)
 	// verifyInfraFailedReason is the Failed condition reason when the verify
 	// infrastructure retries are exhausted (I65): distinct from
 	// MaxIterationsExceeded (the agent's checks failed) and
@@ -2980,13 +3080,13 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 	// F53: the deadline kill has no container-level evidence to report — the
 	// Job stopped the pod, so name the deadline (and the configured value) so
 	// the operator knows a check hung rather than that the agent's work failed.
-	// The value comes from the JOB's own spec, not this build's constant: a Job
+	// The value comes from the JOB's own spec, not this build's default: a Job
 	// created by an older build keeps the deadline it was created with, and
-	// describing it with the current constant would name a value that did not
-	// kill it. The constant is only the fallback for a Job snapshot that is
+	// describing it with the current default would name a value that did not
+	// kill it. The default is only the fallback for a Job snapshot that is
 	// gone (a GC'd Job has no spec to read).
 	if deadlineExceeded {
-		deadlineSeconds := verifyJobActiveDeadlineSeconds
+		deadlineSeconds := VerifyJobActiveDeadlineDefault
 		if job != nil && job.Spec.ActiveDeadlineSeconds != nil {
 			deadlineSeconds = *job.Spec.ActiveDeadlineSeconds
 		}
@@ -3026,6 +3126,107 @@ func verifyInfraFailureMessage(pod *corev1.Pod, job *batchv1.Job, failedCheck st
 		return fmt.Sprintf("trusted verify init %s failed (exit %d, reason %s) before the acceptance checks ran — the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode, reason)
 	}
 	return fmt.Sprintf("trusted verify init %s failed (exit %d) before the acceptance checks ran — the verify infrastructure failed, not the agent's work", failedCheck, checkExitCode)
+}
+
+// T-90 (AC1): the dying container of a verify pod that the Job stopped at
+// its deadline. Precedence (T-90 P2): a Running init (the check the deadline
+// kills) -> the last init that terminated non-zero (the check that failed
+// before the Job died) -> the first Waiting init (the check that has not
+// started). A non-zero Terminated init ranks ABOVE a Waiting one because the
+// kubelet reports the inits AFTER a failed one as Waiting:PodInitializing —
+// so on the trusted-init-failure shape (e.g. clone-base exit 128, the T-89
+// case this feature exists for) the Waiting init is the NEXT init that never
+// ran, and naming it would lose the failed init's live tail (the git stderr).
+// "" when every init succeeded (the death is not a check's — no clause).
+// Reads the pod's init statuses in order; the statuses are the kubelet's own,
+// so the answer is what the pod actually showed.
+func dyingCheckContainer(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	inits := pod.Status.InitContainerStatuses
+	for _, cs := range inits {
+		if cs.State.Running != nil {
+			return cs.Name
+		}
+	}
+	failed := ""
+	for _, cs := range inits {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			failed = cs.Name
+		}
+	}
+	if failed != "" {
+		return failed
+	}
+	for _, cs := range inits {
+		if cs.State.Waiting != nil {
+			return cs.Name
+		}
+	}
+	return ""
+}
+
+// T-90 (AC1): the dying-check clause appended to the verify-infra failure
+// message: which check was running (or last failed) when the Job died, and
+// its last output, so the cause survives pod deletion. "" when there is no
+// dying check (every init succeeded).
+func verifyDyingCheckClause(container, tail string) string {
+	if container == "" {
+		return ""
+	}
+	if tail == "" {
+		return "; dying check: " + container + " — its last output is not available (the pod log was empty or no longer readable)"
+	}
+	return "; dying check: " + container + " — its last output before the Job died:\n" + tail
+}
+
+// T-90 (AC1): the dying-check tail's size bounds (the condition message and
+// the Event have a size budget): the LAST verifyDyingCheckTailLimit bytes
+// survive (the newest lines are the cause), the oldest are dropped, and no
+// line exceeds verifyDyingCheckLineLimit.
+const (
+	verifyDyingCheckTailLimit = 4096
+	verifyDyingCheckLineLimit = 200
+)
+
+// T-90 (AC1): clip a dying-check log tail for the Loop's status and Events
+// (both have a size budget): the last verifyDyingCheckTailLimit bytes
+// survive (the newest lines are the cause), the oldest are dropped, and no
+// line exceeds verifyDyingCheckLineLimit.
+func clipDyingCheckTail(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if len(s) > verifyDyingCheckTailLimit {
+		s = s[len(s)-verifyDyingCheckTailLimit:]
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+	}
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		if len(ln) > verifyDyingCheckLineLimit {
+			lines[i] = ln[:verifyDyingCheckLineLimit] + "…"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// T-90 (AC1): the dying verify pod's last output, best effort: a nil seam
+// (a bare test reconciler) and a read error (the pod is gone — the read
+// races the Job deletion) both return "", and the clause then says the tail
+// is not available. The read targets the dying container's own log (a
+// multi-container pod's log is per-container). It never blocks the
+// decision: the message degrades, it does not error.
+func (r *LoopReconciler) readVerifyPodLog(ctx context.Context, pod *corev1.Pod, container string) string {
+	if r.VerifyPodLogTail == nil || pod == nil || container == "" {
+		return ""
+	}
+	tail, err := r.VerifyPodLogTail(ctx, pod, container)
+	if err != nil {
+		logf.FromContext(ctx).Info("verify pod log read failed; the dying-check clause reports the tail as not available", "pod", pod.Name, "container", container)
+		return ""
+	}
+	return clipDyingCheckTail(tail)
 }
 
 // initTerminatedReason returns the kubelet's Terminated.Reason for the named init
@@ -3160,6 +3361,39 @@ func (r *LoopReconciler) applyVerifyInfraFailure(ctx context.Context, loop *coxv
 			msg = verifyDeadlineMountFailureMessage(job, ev)
 		}
 	}
+	// T-90 (AC1): name the dying check and carry its last output so the
+	// cause survives pod deletion (T-89: five hermes cases died on the 900s
+	// deadline mid-check with no surviving record of what was running). Best
+	// effort: the log read races the Job deletion, and a failed read degrades
+	// the clause to "not available" — it never blocks the decision.
+	dying := dyingCheckContainer(pod)
+	// T-90 (AC1): the live read (readVerifyJobPod) skips a pod that is being
+	// deleted (I65). The deadline kill deletes the Job's pod, so the dying
+	// check's evidence is in that terminating pod — read it here for the
+	// message only (the deadline decision already came from the Job's
+	// condition, never the pod). Best effort: a nil read degrades the clause.
+	tailPod := pod
+	if dying == "" {
+		if dp := r.readVerifyDyingPod(ctx, loop); dp != nil {
+			dying = dyingCheckContainer(dp)
+			tailPod = dp
+		}
+	}
+	tail := r.readVerifyPodLog(ctx, tailPod, dying)
+	// T-90 (AC1): on a real cluster the deadline kill's GC can remove the pod
+	// (and its log) BEFORE the operator's decision read — the live and
+	// terminating reads above both return nothing. Fall back to the durable
+	// record recordDyingCheck wrote while the pod was alive, so the cause
+	// still survives pod deletion. The name is durable; the tail is used only
+	// for the SAME check (never mix two checks' output), and degrades to
+	// "not available" when the pod printed nothing and is already gone.
+	if dying == "" {
+		dying = loop.Status.Verify.DyingCheck
+	}
+	if tail == "" && dying != "" && dying == loop.Status.Verify.DyingCheck {
+		tail = clipDyingCheckTail(loop.Status.Verify.DyingCheckTail)
+	}
+	msg += verifyDyingCheckClause(dying, tail)
 	if attempt > verifyInfraRetries {
 		// Exhausted: fail the Loop with the distinct reason. The bound is
 		// verifyInfraRetries RECREATIONS (the original attempt is attempt 1),

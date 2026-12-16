@@ -15,6 +15,12 @@
 #   - the REAL lab script's run-worktree block (wt_run_start/wt_run_end) with
 #     git stubbed: the run executes from its own worktree and never detaches
 #     the shared checkout (I282, R43 D91(a); T-16);
+#   - the REAL lab script's checkout/run block (the full script, not the
+#     sourced functions) with git/kubectl/docker/make stubbed: the shared
+#     tree's branch+HEAD are recorded before the simulated run and must be
+#     unchanged after it (still main, same HEAD); the old mechanism (git
+#     checkout <sha> in the shared tree, T-16) is red by construction — no
+#     real git state is ever touched (T-96);
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="$ROOT/hack/testdata/agent-matrix"
@@ -508,6 +514,111 @@ bash -c '
 rr_assert_clean "kill path"
 rm -rf "$RR"
 cd "$ROOT" || fail "back in the repo root for the later sections"
+
+# T-96 (T-16, R43 D91(a)): the harness's checkout/run block as the script
+# actually runs it — the FULL real script (cd $CHECKOUT, RUNHEAD=
+# $(git rev-parse HEAD), git cat-file -e $SHA, wt_run_start, run) with
+# git/kubectl/docker/make stubbed on PATH, stopped right after the run
+# worktree (the make kustomize stub fails -> fatal -> cleanup). The shared
+# tree is a plain dir whose git state (branch+HEAD per dir) the git stub
+# keeps: recorded before the run, asserted unchanged after (still main,
+# same HEAD). The stub refuses every `checkout` call — the pre-2026-12-06
+# mechanism (git checkout --detach $SHA in the shared tree) is red here by
+# construction. No real git is invoked anywhere in this section.
+S2="$T/s2"; mkdir -p "$S2/bin" "$S2/home" "$S2/evid" "$S2/shared" "$S2/states"
+GS2_LOG="$S2/git.log"; GS2_WT="$S2/wt.dir"; : > "$GS2_LOG"
+cat > "$S2/bin/git" <<'EOS'
+#!/usr/bin/env bash
+echo "git $*" >> "$GS2_LOG"
+case "$*" in *checkout*) echo "git stub: a checkout call is the T-16 violation (the shared tree must never be detached): $*" >&2; exit 1 ;; esac
+k() { printf '%s/%s' "$GS2_STATES" "$(printf '%s' "$1" | tr / _)"; }
+cd=""
+case "${1:-}" in -C) cd="$2";; esac
+if [ -n "$cd" ]; then dir="$cd"; else dir="$PWD"; fi
+case "$*" in
+  *"worktree add --detach"*)
+    a=("$@")
+    dir2="${a[$((${#a[@]}-2))]}"
+    sha2="${a[$((${#a[@]}-1))]}"
+    mkdir -p "$dir2"; printf '%s' "$sha2" > "$(k "$dir2").head"; printf '%s' detached > "$(k "$dir2").branch"
+    printf '%s\n' "$dir2" > "$GS2_WT_FILE"; exit 0 ;;
+  *"worktree remove --force"*)
+    a=("$@"); dir2="${a[$((${#a[@]}-1))]}"
+    rm -rf "$dir2"; rm -f "$(k "$dir2").head" "$(k "$dir2").branch"; exit 0 ;;
+  *"worktree prune"*) exit 0 ;;
+  *"cat-file -e"*) exit 0 ;;
+  *"rev-parse HEAD"*)
+    [ -f "$(k "$dir").head" ] || { echo "git stub: no HEAD state for $dir" >&2; exit 1; }
+    cat "$(k "$dir").head"; exit 0 ;;
+  *"log --oneline -1"*)
+    [ -f "$(k "$dir").head" ] || { echo "git stub: no HEAD state for $dir" >&2; exit 1; }
+    if [ "$(cat "$(k "$dir").branch")" = detached ]; then lbl="run worktree"; else lbl="shared tree"; fi
+    printf '%s %s (%s)\n' "$(cut -c1-8 "$(k "$dir").head")" "$(cat "$(k "$dir").branch")" "$lbl"; exit 0 ;;
+esac
+echo "git stub: unexpected call: $*" >&2; exit 1
+EOS
+cat > "$S2/bin/kubectl" <<'EOS'
+#!/usr/bin/env bash
+echo "kubectl $*" >> "$S2_KLOG"
+case "$*" in
+  *"get deploy/coxswain-controller-manager -o jsonpath={.spec.template.spec.containers[0].image}"*) echo local/coxswain/main:old; exit 0 ;;
+  *"get deploy/coxswain-controller-manager -o jsonpath={.spec.template.spec.containers[0].args}"*) echo '["--runner-image=local/coxswain/runner:old"]'; exit 0 ;;
+  *"get deploy/coxswain-controller-manager -o jsonpath={.spec.template.spec.serviceAccountName}"*) echo coxswain-controller-manager; exit 0 ;;
+  *"get nodes -o json"*) cat "$S2_NODES"; exit 0 ;;
+  *"kubearmor get pods -o json"*) cat "$S2_PODS"; exit 0 ;;
+  *"get deploy/coxswain-controller-manager -o yaml"*) echo apiVersion: apps/v1; exit 0 ;;
+  *"get events"*|*"delete pod"*) exit 0 ;;
+  *"get loops"*|*"get agentpolicies"*) exit 0 ;;
+esac
+echo "kubectl stub: unexpected call: $*" >&2; exit 99
+EOS
+cat > "$S2/bin/docker" <<'EOS'
+#!/usr/bin/env bash
+echo "docker $*" >> "$S2_DLOG"
+case "$*" in
+  *"image inspect --format"*) case "$*" in *revision*) echo "$S2_RUNSHA" ;; *created*) echo 2026-12-16T00:00:00Z ;; esac; exit 0 ;;
+  *"image inspect "*) exit 0 ;;
+esac
+echo "docker stub: unexpected call: $*" >&2; exit 99
+EOS
+cat > "$S2/bin/make" <<'EOS'
+#!/usr/bin/env bash
+echo "make $*" >> "$S2_MLOG"; exit 1
+EOS
+chmod +x "$S2/bin/"*
+S2_SHARED="$S2/shared"
+S2_KEY=$(printf '%s' "$S2_SHARED" | tr / _)
+# The shared tree's state BEFORE the simulated run: on main at the base SHA.
+S2_RUNSHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+S2_BASESHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+printf '%s' "$S2_BASESHA" > "$S2/states/$S2_KEY.head"
+printf '%s' main > "$S2/states/$S2_KEY.branch"
+s2rec() { printf 'branch=%s head=%s' "$(cat "$S2/states/$S2_KEY.branch")" "$(cat "$S2/states/$S2_KEY.head")"; }
+echo "== T-96 before the simulated run, shared tree: $(s2rec)"
+export GS2_LOG GS2_STATES="$S2/states" GS2_WT_FILE="$GS2_WT" S2_KLOG="$S2/kubectl.log" S2_DLOG="$S2/docker.log" S2_MLOG="$S2/make.log"
+export S2_NODES="$TD/kind-ref.nodes.json" S2_PODS="$TD/kind-ref.kubearmor-pods.json" S2_RUNSHA
+: > "$S2_KLOG"; : > "$S2_DLOG"; : > "$S2_MLOG"
+set +e
+PATH="$S2/bin:$PATH" HOME="$S2/home" AGENT_MATRIX_CHILD=1 AGENT_MATRIX_CONTEXT=kind-lab2 \
+  AGENT_MATRIX_CHECKOUT="$S2_SHARED" AGENT_MATRIX_EVID="$S2/evid" AGENT_MATRIX_HARNESSES=pi \
+  bash "$ROOT/hack/agent-matrix-lab.sh" "$S2_RUNSHA" tag2 > "$S2/run.out" 2>&1
+rc=$?
+set -e
+[ $rc = 2 ] || { cat "$S2/run.out"; fail "T-96: the run must stop at the make-kustomize stub after the run worktree (got $rc)"; }
+want "$S2/run.out" "FATAL make kustomize" "T-96: the stop point is after the run worktree (the make stub)" 
+want "$S2/run.out" "== run worktree:" "T-96: the real run-worktree banner ran"
+want "$S2/run.out" "the shared checkout $S2_SHARED stays on $S2_BASESHA" "T-96: RUNHEAD was recorded from the shared tree and survived"
+echo "== T-96 after the simulated run, shared tree: $(s2rec)"
+[ "$(cat "$S2/states/$S2_KEY.branch")" = main ] || fail "T-96: the shared tree is no longer on main ($(cat "$S2/states/$S2_KEY.branch"))"
+[ "$(cat "$S2/states/$S2_KEY.head")" = "$S2_BASESHA" ] || fail "T-96: the shared tree's HEAD moved (now $(cat "$S2/states/$S2_KEY.head"), want $S2_BASESHA)"
+[ -s "$GS2_WT" ] || fail "T-96: the run worktree dir was recorded by the stub"
+[ ! -d "$(cat "$GS2_WT")" ] || fail "T-96: wt_run_end (in cleanup) must remove the run worktree"
+want "$GS2_LOG" "worktree add --detach" "T-96 positive control: the run worktree is created"
+want "$GS2_LOG" "worktree remove --force" "T-96 positive control: cleanup removes it"
+want "$GS2_LOG" "rev-parse HEAD" "T-96 positive control: RUNHEAD is read from the shared tree"
+wantnot "$GS2_LOG" "checkout" "T-96: the shared tree is never detached (T-16, R43 D91(a))"
+want "$S2_KLOG" "kubectl --context kind-lab2 get nodes -o json" "T-96 positive control: the node gate ran with the context"
+want "$S2_DLOG" "image inspect --format" "T-96: the provenance recording ran (all images present)"
 
 # X on R6's real runner log.
 x_verdict mx-runner "$TD/r6x-runner.agent.log" > "$T/o"

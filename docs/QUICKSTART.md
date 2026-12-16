@@ -420,6 +420,14 @@ remains the hard outer bound. The bake is amd64-only: the kind/hermes verify
 nodes are amd64 today, and if the release matrix (T-86) grows architectures
 the `setup-envtest` fetch in the image build must follow the target arch.
 
+One operational catch when dogfooding on kind: the check containers set no
+`imagePullPolicy`, so a `:latest`-tagged image that was `kind load`ed to the
+nodes (e.g. a locally built `coxswain-verify-go:latest`) hits kubelet's
+default `Always` pull and fails — there is no such image in the public
+registry. Build/load the image under a non-`latest` tag (the T-100 kind
+proof used `coxswain-verify-go:t100`), or push it to a registry the nodes
+can reach.
+
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job
 asks the model whether the change meets the goal without gaming the

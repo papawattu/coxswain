@@ -13,8 +13,31 @@
 #   DOCKER_BUILDKIT=1 docker build -f Dockerfile.verify -t <img> .
 # (Dockerfile.verify.dockerignore selects the context.) The image's own
 # files (the wrapper, its tests) live in images/verify-go/.
+#
+# T-100: the image also carries the envtest control-plane binaries (etcd,
+# kube-apiserver, kubectl) the repo's OWN test suite (internal/controller)
+# needs. A verify check is a bare `go test ./...` — the Makefile that
+# injects KUBEBUILDER_ASSETS is not there, and the check runs behind the
+# Loop's egress proxy, so the assets are baked, not downloaded: the build
+# stage fetches them with setup-envtest (pinned to the go.mod
+# controller-runtime version, the Makefile's own ENVTEST_VERSION
+# derivation) at the Makefile's ENVTEST_K8S_VERSION, and the final stage
+# exposes them via KUBEBUILDER_ASSETS at the versioned dir the suite's
+# envtest expects (the same bin/k8s/<ver>-<os>-<arch> layout the Makefile
+# builds; amd64, the only verify target today). The envtest package finds
+# them through KUBEBUILDER_ASSETS because suite_test.go's
+# getFirstFoundEnvTestBinaryDir() (../../bin/k8s relative to the package) is
+# empty in the verify env, so BinaryAssetsDirectory stays unset and
+# controller-runtime's envtest falls back to the variable. images/verify-go
+# guards the pin against drift (TestDockerfileBakesEnvtestAssets).
 
 ARG GO_IMAGE=docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+# Pinned to the Makefile's ENVTEST_K8S_VERSION (the single source of truth;
+# TestDockerfileBakesEnvtestAssets fails the test if the two drift). A global
+# ARG is in scope ONLY in FROM instructions, so the build and final stages
+# re-declare it to use the value in RUN/ENV (an undeclared use expands
+# empty).
+ARG ENVTEST_K8S_VERSION=1.34.0
 
 FROM ${GO_IMAGE} AS build
 # The SAME paths the verify check containers use (verifyCheckEnv: HOME=/tmp,
@@ -35,6 +58,23 @@ RUN GOMODCACHE=/tmp/tool/mod GOCACHE=/tmp/tool/cache make golangci-lint LOCALBIN
 # today, so it has no go.sum), then the source.
 COPY runner/go.mod ./runner/
 RUN go mod download all && cd runner && go mod download all
+
+# Re-declare inside the stage: a global ARG is in scope only in FROM
+# instructions; without this, ${ENVTEST_K8S_VERSION} expands empty in the RUN
+# below and setup-envtest silently falls back to its own default version
+# (observed: 1.37.0 fetched instead of the Makefile's 1.34.0 pin).
+ARG ENVTEST_K8S_VERSION
+
+# T-100: the envtest control-plane binaries for the repo's own suite
+# (internal/controller BeforeSuite). setup-envtest at the go.mod
+# controller-runtime version (the Makefile's ENVTEST_VERSION derivation);
+# the asset version is the Makefile's ENVTEST_K8S_VERSION. `go run pkg@ver`
+# builds the tool in an isolated module context, so it does not touch the
+# warm caches being baked. setup-envtest's store layout is
+# <bin-dir>/k8s/<version>-<os>-<arch>/ (same as the Makefile's bin/k8s/).
+RUN go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.0 \
+    use ${ENVTEST_K8S_VERSION} --bin-dir /opt/coxswain/envtest -p path
+
 COPY . .
 # Smoke test + cache warm: lint this commit with the baked linter over the
 # SAME two scopes CI lints (Makefile:211-212). It gates the build (architect
@@ -49,11 +89,38 @@ FROM ${GO_IMAGE}
 # deployed verify image's origin is shown, not guessed from its tag.
 ARG GIT_SHA=unknown
 ARG IMAGE_CREATED=unknown
+# Re-declare for this stage (see the build stage): without it the ENV below
+# resolves to a literal path with an empty version.
+ARG ENVTEST_K8S_VERSION
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$IMAGE_CREATED
 COPY --from=build /opt/coxswain/bin/golangci-lint /opt/coxswain/bin/golangci-lint
 COPY --from=build /tmp/gopath/pkg/mod/cache/download /opt/coxswain/warm/gomod/cache/download
 COPY --from=build /tmp/gocache /opt/coxswain/warm/gocache
 COPY --from=build /tmp/.cache/golangci-lint /opt/coxswain/warm/golangci-lint
+# T-100: the envtest control-plane binaries. The repo's own envtest suite
+# runs from a bare `go test ./...` in the check container, where no Makefile
+# is present to set KUBEBUILDER_ASSETS, so the image sets it: the container
+# env (verifyCheckEnv) does not define the variable, so this image ENV
+# reaches the check process.
+COPY --from=build /opt/coxswain/envtest /opt/coxswain/envtest
+# setup-envtest's store layout is <bin-dir>/k8s/<version>-<os>-<arch>/, so
+# the versioned dir carries the k8s/ segment (matching the Makefile's
+# bin/k8s/ layout that suite_test.go's getFirstFoundEnvTestBinaryDir reads
+# locally).
+ENV KUBEBUILDER_ASSETS=/opt/coxswain/envtest/k8s/${ENVTEST_K8S_VERSION}-linux-amd64
+# T-100: go test's default per-package timeout is 10m, and the repo's own
+# internal/controller envtest suite (876 serial specs) needs ~22m on a loaded
+# devbox (T-91-era measurement) — so `go test ./...` times out even with the
+# assets above. GOFLAGS reaches every `go` invocation in the check container:
+# `go test` honours -timeout from it (verified: -timeout=100ms panics a fast
+# package with "test timed out after 100ms"), while `go build`/`go vet`
+# ignore it (verified: no "flag provided but not defined"), so the image
+# still serves the template's `go build ./...` check. 60m is generous for the
+# CPU-capped check container (default limit 2) and still bounded by the
+# verify Job's activeDeadline. The operator injects no GOFLAGS env (grep:
+# none), so this ENV reaches the check process; the eval template's
+# `preset: none` adds no env of its own.
+ENV GOFLAGS=-timeout=60m
 COPY images/verify-go/golangci-lint /usr/local/bin/golangci-lint
 ENV GOPROXY=file:///opt/coxswain/warm/gomod/cache/download,https://proxy.golang.org,direct

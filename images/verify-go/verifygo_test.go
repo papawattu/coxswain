@@ -437,3 +437,111 @@ func TestCustomGCLPluginsArePinned(t *testing.T) {
 		t.Errorf(".custom-gcl.yml version %q != Makefile GOLANGCI_LINT_VERSION %v", cfg.Version, mk)
 	}
 }
+
+// T-100: the repo's own envtest suite (internal/controller BeforeSuite) needs
+// the control-plane binaries. The Makefile's test target injects
+// KUBEBUILDER_ASSETS, but a verify check is a bare `go test ./...` with no
+// Makefile in between, and the checks run behind the Loop's egress proxy, so
+// an inline `setup-envtest use` download at check time is not an option.
+// The image therefore bakes the assets: (1) the asset VERSION is the
+// Makefile's ENVTEST_K8S_VERSION (AC2: pinned and matching what CI / make
+// test uses), (2) the setup-envtest TOOL version is the go.mod
+// controller-runtime version (the same derivation as the Makefile's
+// ENVTEST_VERSION), (3) the final stage exposes them via
+// KUBEBUILDER_ASSETS at the versioned directory layout the suite expects
+// (the Makefile's own bin/k8s/<ver>-<os>-<arch> shape; in the verify env
+// suite_test.go leaves BinaryAssetsDirectory empty, so controller-runtime's
+// envtest falls back to KUBEBUILDER_ASSETS).
+func TestDockerfileBakesEnvtestAssets(t *testing.T) {
+	df := readRepoFile(t, verifyDockerfile)
+	logical := strings.ReplaceAll(df, "\\\n", " ")
+
+	mk := regexp.MustCompile(`(?m)^ENVTEST_K8S_VERSION \?= (\S+)`).FindStringSubmatch(readRepoFile(t, "Makefile"))
+	if mk == nil {
+		t.Fatalf("Makefile has no ENVTEST_K8S_VERSION ?= pin")
+	}
+	assetVer := mk[1]
+
+	if m := regexp.MustCompile(`(?m)^ARG ENVTEST_K8S_VERSION=(\S+)`).FindStringSubmatch(df); m == nil {
+		t.Fatalf("%s has no `ARG ENVTEST_K8S_VERSION=` pin (global, before the first FROM)",
+			verifyDockerfile)
+	} else if m[1] != assetVer {
+		t.Errorf("%s ARG ENVTEST_K8S_VERSION=%s != Makefile's %s: the asset version must be the Makefile's (AC2)",
+			verifyDockerfile, m[1], assetVer)
+	}
+
+	gomod := regexp.MustCompile(`(?m)^\tsigs\.k8s\.io/controller-runtime v(\S+)`).FindStringSubmatch(
+		readRepoFile(t, "go.mod"))
+	if gomod == nil {
+		t.Fatalf("go.mod has no sigs.k8s.io/controller-runtime require line")
+	}
+	wantTool := "sigs.k8s.io/controller-runtime/tools/setup-envtest@v" + gomod[1]
+	if !strings.Contains(logical, wantTool) {
+		t.Errorf("%s must fetch setup-envtest at the go.mod controller-runtime version (%s), the Makefile's derivation",
+			verifyDockerfile, wantTool)
+	}
+
+	for _, step := range []string{
+		"use ${ENVTEST_K8S_VERSION}",
+		"--bin-dir /opt/coxswain/envtest",
+	} {
+		if !strings.Contains(logical, step) {
+			t.Errorf("%s envtest bake lacks %q", verifyDockerfile, step)
+		}
+	}
+	if !strings.Contains(df, "COPY --from=build /opt/coxswain/envtest /opt/coxswain/envtest") {
+		t.Errorf("%s must COPY the baked assets into the final stage at /opt/coxswain/envtest", verifyDockerfile)
+	}
+	// A global ARG is in scope only in FROM instructions: each stage that
+	// uses ${ENVTEST_K8S_VERSION} (the build-stage fetch, the final-stage
+	// ENV) must re-declare it, or the expansion is empty and setup-envtest
+	// silently falls back to its own default version. Count >= 3: global +
+	// build stage + final stage.
+	if n := regexp.MustCompile(`(?m)^ARG ENVTEST_K8S_VERSION`).FindAllString(df, -1); len(n) < 3 {
+		t.Errorf("%s must re-declare ARG ENVTEST_K8S_VERSION in the build and final stages "+
+			"(global ARGs are not in scope in RUN/ENV); found %d declaration(s)", verifyDockerfile, len(n))
+	}
+	// The final stage (the one the check containers run) must expose the
+	// assets to envtest. setup-envtest's store layout is
+	// <bin-dir>/k8s/<version>-<os>-<arch>/, so the path carries the k8s/
+	// segment (the Makefile's bin/k8s/ layout). The versioned dir may be
+	// the literal or the ARG expansion.
+	envRe := regexp.MustCompile(`(?m)^ENV KUBEBUILDER_ASSETS=/opt/coxswain/envtest/k8s/`)
+	if !envRe.MatchString(df) {
+		t.Errorf("%s final stage must set ENV KUBEBUILDER_ASSETS=/opt/coxswain/envtest/k8s/...: "+
+			"no Makefile in a check container", verifyDockerfile)
+	}
+	found := false
+	for _, ver := range []string{"${ENVTEST_K8S_VERSION}", assetVer} {
+		if strings.Contains(df, "/opt/coxswain/envtest/k8s/"+ver+"-linux-amd64") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("%s KUBEBUILDER_ASSETS must point at the versioned assets dir "+
+			"(/opt/coxswain/envtest/k8s/%s-linux-amd64 today or the ARG expansion)",
+			verifyDockerfile, assetVer)
+	}
+}
+
+// T-100: a bare `go test ./...` uses go test's 10-minute PER-PACKAGE default
+// timeout, and the repo's own internal/controller envtest suite (876 specs,
+// serial) needs ~22 minutes on a loaded 8-core devbox (T-91-era
+// measurement) — so the suite times out even with the assets present.
+// The image therefore sets the per-package budget via GOFLAGS: `go test`
+// honours -timeout from GOFLAGS (verified: GOFLAGS=-timeout=100ms panics a
+// fast package with "test timed out after 100ms"), while `go build` and
+// `go vet` ignore it (verified: no "flag provided but not defined"), so the
+// same image serves both of the eval template's checks. The operator injects
+// no GOFLAGS env (grep: none), so this image ENV reaches the check process;
+// the eval template's preset is `none`, which adds no env of its own. 60m:
+// the suite is the repo's longest package and the check container is
+// CPU-capped (default limit 2), so the budget is generous; the verify Job's
+// activeDeadline remains the hard outer bound.
+func TestDockerfileSetsTheGoTestTimeoutBudget(t *testing.T) {
+	df := readRepoFile(t, verifyDockerfile)
+	if !regexp.MustCompile(`(?m)^ENV GOFLAGS=-timeout=60m$`).MatchString(df) {
+		t.Errorf("%s must set ENV GOFLAGS=-timeout=60m (bare `go test ./...` dies at go test's 10m per-package default)",
+			verifyDockerfile)
+	}
+}

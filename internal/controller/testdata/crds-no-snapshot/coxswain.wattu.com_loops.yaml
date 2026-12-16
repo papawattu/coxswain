@@ -167,7 +167,11 @@ spec:
                       tmpSizeLimit is the optional size limit for the agent's /tmp emptyDir
                       volume (F5, dogfood: the original 100Mi default was too small for
                       agentic work — the agent's pip/npm caches, build artifacts, and scratch
-                      files easily exceed it; the platform default is now 1Gi). When set, the
+                      files easily exceed it; the platform default is now 1Gi). Go's build
+                      and module caches live here too (T-26: the operator sets
+                      GOCACHE=/tmp/go-build and GOMODCACHE=/tmp/go-mod, because the agent's
+                      HOME is the 350Mi scratch and caches at their defaults would fill it
+                      and evict the pod). When set, the
                       operator uses this value instead of the platform default (1Gi). The
                       value must be a Kubernetes resource quantity (e.g. "500Mi", "2Gi").
                       No separate admission bound: the agent container's ephemeral-storage
@@ -189,6 +193,12 @@ spec:
                   rule: has(self.endpointSecretRef) == has(self.modelEndpoint)
                 - message: set at most one of harness and image
                   rule: '!(has(self.harness) && has(self.image))'
+                - message: harness is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.harness) || (has(self.harness) && self.harness
+                    == oldSelf.harness)'
+                - message: tmpSizeLimit is immutable (removing the key is rejected)
+                  rule: '!has(oldSelf.tmpSizeLimit) || (has(self.tmpSizeLimit) &&
+                    self.tmpSizeLimit == oldSelf.tmpSizeLimit)'
               approval:
                 description: |-
                   approval is the user's plan-approval settings (PLAN-BETA B3; PLAN.md
@@ -554,7 +564,10 @@ spec:
                           endpointSecretRef names the Secret with the Judge endpoint's API key,
                           mounted only into the Judge's proxy. Set together with modelEndpoint.
                           Immutable for the same reason as the Loop's spec.agent.endpointSecretRef
-                          (the proxy pod's spec.volumes is immutable).
+                          (the proxy pod's spec.volumes is immutable). No key-removal parent rule
+                          for this pair: both field rules allow the empty value (self == ''), so
+                          removing the key is the designed "no judge endpoint of its own" state,
+                          not an immutability bypass.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
@@ -665,8 +678,8 @@ spec:
                       scripts on the operator's own images and keep the operator's constants.
 
                       The operator defaults are requests cpu 250m / memory 256Mi and limits
-                      cpu 2 / memory 2Gi (plus an ephemeral-storage request 1Gi / limit 2Gi for
-                      the scratch): enough for the shipped samples' `go build` / `go test` with
+                      cpu 2 / memory 2Gi (plus an ephemeral-storage request 8Gi / limit 8Gi for
+                      the scratch — the pair tracks the 8Gi default scratch since T-91): enough for the shipped samples' `go build` / `go test` with
                       a cold cache, small enough that a runaway check cannot take the node.
                       The values are merged PER RESOURCE NAME over those defaults, so setting
                       only limits.memory keeps every other default — including the
@@ -680,7 +693,7 @@ spec:
 
                       LOWERING a limit is supported and repaired: because each name merges
                       independently, a request could otherwise end up ABOVE its own limit (the
-                      default requests are 250m cpu / 256Mi memory / 1Gi ephemeral-storage), and
+                      default requests are 250m cpu / 256Mi memory / 8Gi ephemeral-storage), and
                       a container whose request exceeds its limit is an INVALID Job — the API
                       server rejects it and the Loop would sit in Verifying with no Event. So
                       after the merge, for each resource name whose effective request exceeds
@@ -778,8 +791,10 @@ spec:
                       pair to it as well (the pair tracks the scratch: the request makes the
                       scheduler account for the scratch the check can actually use, and the
                       limit makes the kubelet evict THIS pod — not the node's neighbours —
-                      when it is full). When unset, the platform default (1Gi) applies,
-                      unchanged from the pre-ADR-0013 constant behaviour.
+                      when it is full). When unset, the platform default (8Gi since T-91) applies:
+                      8Gi fits two cold `go build` / `go test` checks of a real
+                      Kubernetes-operator monorepo (the t23 eval failed with a 4Gi override,
+                      and the pre-T-91 1Gi default is far below that).
 
                       Bounded by the check container's ephemeral-storage limit: when
                       spec.verify.resources.limits.ephemeral-storage is set LOWER than this
@@ -845,6 +860,31 @@ spec:
                     minLength: 1
                     pattern: ^(https://|http://|ssh://|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:).+
                     type: string
+                  sizeLimit:
+                    description: |-
+                      sizeLimit is the requested capacity of the Loop's workspace PVC (the RWO
+                      volume the sandbox mounts at /workspace: the clone, the agent's working
+                      tree and the phase artifacts). When set, the operator requests the PVC
+                      at this size (workspacePVCSpec), and the checkpoint restore path
+                      recreates it at the same size (the restore reuses workspacePVCSpec, so
+                      the restore keeps the Loop's size). When unset, the platform default
+                      (1Gi) applies. T-68: the A0.2 step 4 probe (docs/ADOPTION-DEFECTS.md)
+                      filled the fixed 1Gi mid-compile (git index write "Out of diskspace"),
+                      so compile-heavy work should declare ~2-4Gi.
+
+                      Immutable once set, like the tmpSizeLimit fields (T-20/T-26): changing
+                      or removing it is rejected, because the operator never rewrites an
+                      existing PVC's spec, so a new value could not take effect on it — a
+                      human recreates the Loop (or a fork) with the larger size. Adding it to
+                      a Loop created without it is accepted, but the existing PVC keeps its
+                      size; only a PVC created afterwards (a restore) uses the added value.
+                      No min/max bounds.
+                    pattern: ^[0-9]+(Mi|Gi|T)?$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: sizeLimit is immutable (the workspace PVC size cannot
+                        change)
+                      rule: self == oldSelf
                 required:
                 - repo
                 type: object
@@ -852,6 +892,22 @@ spec:
             - goal
             - workspace
             type: object
+            x-kubernetes-validations:
+            - message: agent.harness is immutable (removing spec.agent is rejected)
+              rule: '!has(oldSelf.agent) || !has(oldSelf.agent.harness) || (has(self.agent)
+                && has(self.agent.harness) && self.agent.harness == oldSelf.agent.harness)'
+            - message: agent.tmpSizeLimit is immutable (removing spec.agent is rejected)
+              rule: '!has(oldSelf.agent) || !has(oldSelf.agent.tmpSizeLimit) || (has(self.agent)
+                && has(self.agent.tmpSizeLimit) && self.agent.tmpSizeLimit == oldSelf.agent.tmpSizeLimit)'
+            - message: restoreFrom is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.restoreFrom) || (has(self.restoreFrom) && self.restoreFrom
+                == oldSelf.restoreFrom)'
+            - message: forkOf is immutable (removing the key is rejected)
+              rule: '!has(oldSelf.forkOf) || (has(self.forkOf) && self.forkOf == oldSelf.forkOf)'
+            - message: workspace.sizeLimit is immutable (the workspace PVC size cannot
+                change)
+              rule: '!has(oldSelf.workspace.sizeLimit) || (has(self.workspace.sizeLimit)
+                && self.workspace.sizeLimit == oldSelf.workspace.sizeLimit)'
           status:
             description: status defines the observed state of Loop
             properties:
@@ -938,8 +994,21 @@ spec:
                   baseCommit is the SHA resolved from spec.workspace.ref at Loop start and
                   pinned for the Loop's life (ADR-0005 D10). It is one of the two operator-
                   pinned SHAs the TamperedVerify glob diff compares; the agent has no write
-                  path to it. Immutable once set.
+                  path to it. Immutable once set: a clear (set to empty) or a change is
+                  rejected by the field-level transition rule below, and a key removal is
+                  rejected by the status-level rule on the enclosing status object — so a
+                  clear from any status writer, including a human `kubectl edit`, is
+                  refused with a 422 Invalid instead of silently dropping the pinned SHA.
+                  oldSelf is the stored value, so `self == oldSelf` (no change) and
+                  `oldSelf == ''` (the first pin, empty -> set) are allowed; a set value ->
+                  a different value (including empty) is rejected. The operator's
+                  in-process guard (restorePinnedBaseCommit) is defence in depth on top of
+                  these rules.
                 type: string
+                x-kubernetes-validations:
+                - message: baseCommit is immutable once set (a clear would drop the
+                    pinned SHA, ADR-0005 D10)
+                  rule: self == oldSelf || oldSelf == ''
               budget:
                 description: |-
                   budget is the operator's record of the Loop's accumulated budget
@@ -1540,7 +1609,9 @@ spec:
                     description: |-
                       blockedCount is the number of actions the engine has blocked for this Loop
                       (ADR-0007 Q5 / C8). It is derived by the operator from the engine's alert
-                      stream; a relay outage must surface as "unknown", not zero (I32). +optional
+                      stream; a relay outage must surface as "unknown", not zero (I32). When the
+                      audit stream is degraded (a gap or outage) the count is a proven lower
+                      bound and the PolicyBlocked condition message says so (ADR-0016 layer 2). +optional
                     format: int64
                     type: integer
                   effectiveHash:
@@ -1702,6 +1773,68 @@ spec:
                   per-check exit codes. These are kubelet-recorded, not result.json claims;
                   in envtest (no Job controller) the B-slice tests set them directly.
                 properties:
+                  checkOutputs:
+                    description: |-
+                      checkOutputs is the operator's record of what each acceptance check
+                      printed on the PASSING verify of verifiedCommit (T-73), one entry per
+                      check, read from the verify pod's termination messages (never a pod
+                      log, never a runner claim). It is written in the same status write as
+                      the pass, replaced as a whole, and cleared with the other per-pin
+                      evidence. The output is what the agent's code made the check print, so
+                      it is untrusted text. The delivered PR body shows it only when
+                      verifiedCommit names the current pin.
+                    items:
+                      description: VerifyCheckOutput is one acceptance check's recorded
+                        output (T-73).
+                      properties:
+                        check:
+                          description: |-
+                            check is the verify Job's check container name (check-<i>, the index
+                            into spec.verify.acceptanceChecks).
+                          maxLength: 16
+                          type: string
+                        output:
+                          description: output is the recorded output; empty for a
+                            silent check.
+                          maxLength: 4096
+                          type: string
+                        state:
+                          description: state says how much of the output this is.
+                          enum:
+                          - complete
+                          - truncated
+                          - not-recorded
+                          type: string
+                      required:
+                      - check
+                      - state
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - check
+                    x-kubernetes-list-type: map
+                  dyingCheck:
+                    description: |-
+                      dyingCheck is the name of the verify container (an acceptance check
+                      check-<i>, or a gate init) that was LAST OBSERVED RUNNING while the verify
+                      Job's pod was alive (T-90 AC1). The operator records it durably on every
+                      Verifying reconcile in which the pod is present and a check has not yet
+                      terminated, and overwrites it when the running check changes. It survives
+                      the pod's deletion: when the Job's activeDeadlineSeconds kill removes the
+                      pod before the operator's decision read, the dying-check clause still
+                      names the check that hung. Untrusted text is never stored here (the name
+                      is an operator-generated container name, not check output).
+                    type: string
+                  dyingCheckTail:
+                    description: |-
+                      dyingCheckTail is the last output of dyingCheck as the operator read it
+                      while the pod was alive (T-90 AC1): the tail of dyingCheck's container
+                      log, clipped, captured when the running check changed. It is the durable
+                      fallback for the dying-check clause when the pod (and its log) is already
+                      gone at decision time. The log text is what the check printed, so it is
+                      untrusted text; the operator only clips and carries it, never acts on it.
+                    type: string
                   infraAttempts:
                     description: |-
                       infraAttempts is the number of verify Job attempts the operator has made
@@ -1836,6 +1969,10 @@ spec:
                     type: string
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: baseCommit cannot be removed once set
+              rule: '!has(oldSelf.baseCommit) || size(oldSelf.baseCommit) == 0 ||
+                (has(self.baseCommit) && self.baseCommit == oldSelf.baseCommit)'
         required:
         - spec
         type: object

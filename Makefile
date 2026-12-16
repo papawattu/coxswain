@@ -117,6 +117,10 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# org.opencontainers.image labels (real make recipes + the real e2e build lines, stubbed docker;
 	@# no cluster, ~5 s). A deployed image's origin must be shown, not guessed from its tag.
 	$(MAKE) image-provenance-test
+	@# T-95: the built standard-agent image ships the production package (the coding fixture,
+	@# SA2b/I289), not the hello test fixture (T-9): the Dockerfile packs it, the built image's
+	@# __meta.packageId is its name, the entrypoint selftests, and hello is absent (docker-only).
+	$(MAKE) agent-image-package-test
 	@# F72 review F6: the evil-agent e2e's verdict gate and preflight self-test (bash + coreutils only,
 	@# no cluster, ~2 s). The gate exists to make the e2e's exit code mean something, so it must be
 	@# seen to pass in PR CI, not only on a human-invoked e2e target.
@@ -321,6 +325,10 @@ agent-matrix-lab-test: ## S10: execution test of hack/agent-matrix-lab.sh and it
 .PHONY: image-provenance-test
 image-provenance-test: ## Image provenance: the builds pass GIT_SHA/IMAGE_CREATED as the org.opencontainers.image labels (real recipes, stubbed docker; no cluster).
 	@bash hack/image-provenance-test.sh
+
+.PHONY: agent-image-package-test
+agent-image-package-test: ## T-95: the built standard-agent image ships the production (coding) package, not the hello fixture (docker-only, no cluster).
+	@bash hack/agent-image-package-test.sh
 
 .PHONY: runner-build
 runner-build: ## S3: build the runner agent image ($(RUNNER_IMG)) from cmd/runner/Dockerfile.

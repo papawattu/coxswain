@@ -612,7 +612,7 @@
    "kind": "guard",
    "paths": [
     "config/**",
-    "Makefile (AGENT_SANDBOX_VERSION)"
+    "Makefile"
    ],
    "tags": [],
    "seconds": null,
@@ -781,7 +781,7 @@
    "kind": "e2e",
    "paths": [
     "internal/cni/**",
-    "config/** (KubeArmor policy shape)",
+    "config/crd/external/**",
     "test/e2e/kubearmor-exec-block.sh"
    ],
    "tags": [
@@ -844,7 +844,7 @@
     "internal/proxy/**",
     "cmd/model-proxy/**",
     "test/e2e/p2b*.sh",
-    "config/** (metering netpol)",
+    "config/network-policy/**",
     "config/manager/**",
     "config/dev/**"
    ],
@@ -863,7 +863,7 @@
    "name": "p2e-e2e",
    "kind": "e2e",
    "paths": [
-    "internal/controller/** (verify Job)",
+    "internal/controller/**",
     "Dockerfile.verify",
     "images/verify-go/**",
     "test/e2e/p2e-e2e.sh"
@@ -971,7 +971,7 @@
    "kind": "e2e",
    "paths": [
     "agents/**",
-    "internal/controller/** (sandbox escape surface)",
+    "internal/controller/**",
     "test/e2e/evil-*.sh",
     "test/e2e/evil-standin.py"
    ],

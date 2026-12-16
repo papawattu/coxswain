@@ -139,4 +139,15 @@ has "$T/ac6.err" "qa/test-map.json" "AC6 warning names the map"
 line_is "$T/ac6" "mode: targeted" "AC6 still selects"
 line_is "$T/ac6" "packages(root): images/verify-go" "AC6 selection intact"
 
+# --- T-101: metering-netpol-only diff -> p2b-e2e selected ------------------
+# Regression pin: the p2b-e2e unit's netpol path must be a factual glob
+# (config/network-policy/**), not annotated prose; before the fix the glob
+# never matched and the e2e was silently skipped (T-8 escape class).
+FIX=t101
+printf 'config/network-policy/allow-metrics-traffic.yaml\n' > "$T/nameonly"
+printf '1\t1\tconfig/network-policy/allow-metrics-traffic.yaml\n' > "$T/numstat"
+run "$T/t101"
+line_is "$T/t101" "mode: targeted" "T-101 mode stays targeted"
+has "$T/t101" "p2b-e2e" "T-101 metering netpol selects p2b-e2e"
+
 echo "ok test-impact-test"

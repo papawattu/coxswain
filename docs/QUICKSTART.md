@@ -412,11 +412,13 @@ Makefile's `ENVTEST_K8S_VERSION` (a global `ARG` in `Dockerfile.verify`,
 guarded by `images/verify-go/verifygo_test.go`, which also pins the
 `setup-envtest` tool version to the go.mod controller-runtime version — the
 same derivation as the Makefile's `ENVTEST_VERSION`). The image also sets
-`ENV GOFLAGS=-timeout=60m`: `go test`'s 10-minute per-package default budget
-cannot run the 876-spec controller suite (~22m on a loaded devbox), `go test`
-honours `-timeout` from GOFLAGS and `go build`/`go vet` ignore it, so the
-`go build ./...` check is unaffected; the verify Job's `activeDeadline`
-remains the hard outer bound. The bake is amd64-only: the kind/hermes verify
+`ENV GOFLAGS=-short -timeout=60m`: `go test`'s 10-minute per-package default
+budget cannot run the 876-spec controller suite (~22m on a loaded devbox),
+`go test` honours both flags from GOFLAGS and `go build`/`go vet` ignore
+them, so the `go build ./...` check is unaffected; the verify Job's
+`activeDeadline` remains the hard outer bound. `-short` (T-102, below) skips
+the two real-internet specs that cannot dial from the default-deny verify
+env. The bake is amd64-only: the kind/hermes verify
 nodes are amd64 today, and if the release matrix (T-86) grows architectures
 the `setup-envtest` fetch in the image build must follow the target arch.
 
@@ -427,6 +429,21 @@ default `Always` pull and fails — there is no such image in the public
 registry. Build/load the image under a non-`latest` tag (the T-100 kind
 proof used `coxswain-verify-go:t100`), or push it to a registry the nodes
 can reach.
+
+**Two real-internet specs are skipped in verify (T-102).** `cmd/egress-proxy`
+has two specs — `TestConnectSNIShortHello` and `TestConnectSNISNIPastByte512`
+— that dial the real upstream `151.101.0.223:443`: the CONNECT path
+(`handleConnect`) dials the resolved IP with a direct `net.DialTimeout`
+rather than through the `p.dialer` test seam, so no mock can intercept that
+hop. On a host with internet they pass in ~10ms; in the verify env —
+default-deny, no direct egress — the dial blocks its 10s timeout and the
+specs' allow-assertion fails. Both specs gate on `testing.Short()` and the
+verify-go image sets `GOFLAGS=-short`, so they skip in-cluster (the other two
+CONNECT-SNI specs, which assert the block outcome, pass either way and are
+not gated). A plain host/CI `go test` (no `-short`) still runs and passes
+them — the positive control. A Loop that overrides `spec.verify.image` with
+an image that does not set `-short` will still fail on those two specs; the
+image override is the Loop's choice.
 
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job

@@ -118,9 +118,18 @@ ENV KUBEBUILDER_ASSETS=/opt/coxswain/envtest/k8s/${ENVTEST_K8S_VERSION}-linux-am
 # ignore it (verified: no "flag provided but not defined"), so the image
 # still serves the template's `go build ./...` check. 60m is generous for the
 # CPU-capped check container (default limit 2) and still bounded by the
-# verify Job's activeDeadline. The operator injects no GOFLAGS env (grep:
-# none), so this ENV reaches the check process; the eval template's
-# `preset: none` adds no env of its own.
-ENV GOFLAGS=-timeout=60m
+# verify Job's activeDeadline.
+# T-102 adds -short: the verify env is default-deny (no direct egress), and
+# two cmd/egress-proxy specs (TestConnectSNIShortHello,
+# TestConnectSNISNIPastByte512) dial the real upstream 151.101.0.223:443
+# because the CONNECT path dials the resolved IP directly (main.go) instead of
+# through the p.dialer test seam — under -short they gate on testing.Short()
+# and skip; a plain host/CI `go test` still runs them (positive control).
+# The operator injects no GOFLAGS env (grep: none), so this ENV reaches the
+# check process; the eval template's `preset: none` adds no env of its own.
+# The value is quoted on purpose: an unquoted `ENV GOFLAGS=-short
+# -timeout=60m` is parsed by Docker as two k=v pairs (GOFLAGS=-short plus a
+# stray `-timeout` key), not one value (T-102 build catch).
+ENV GOFLAGS="-short -timeout=60m"
 COPY images/verify-go/golangci-lint /usr/local/bin/golangci-lint
 ENV GOPROXY=file:///opt/coxswain/warm/gomod/cache/download,https://proxy.golang.org,direct

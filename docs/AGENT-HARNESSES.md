@@ -37,7 +37,7 @@ They are built from one file, `agents/Dockerfile`, with one target per agent (`m
 | codex | `@openai/codex@0.171.0` | `agent-base` | OpenAI Responses (`/v1/responses`) | 1.48 GB |
 | claude-code | `@anthropic-ai/claude-code@2.1.331` | `agent-base` | Anthropic Messages (`/v1/messages`) | 1.43 GB |
 | hermes | `nousresearch/hermes-agent:v0.23.3` (digest-pinned) | the official image, plus Go and the adapter | OpenAI chat completions | 3.47 GB |
-| standard-agent | coxswain's Standard Agent runtime (`agents/standard-agent/runtime`, `@standardagents/spec@0.45.13`) with one agent package baked in (SA2: the hello calculator), `isolated-vm@7.0.2` | `agent-base` | OpenAI chat completions | 1.05 GB |
+| standard-agent | coxswain's Standard Agent runtime (`agents/standard-agent/runtime`, `@standardagents/spec@0.45.13`) with one agent package baked in (SA2b (I289): the coding package; the hello fixture stays in `agents/` for the runtime's unit tests — `hack/agent-image-package-test.sh` guards this), `isolated-vm@7.0.2` | `agent-base` | OpenAI chat completions | 1.05 GB |
 
 **What every image has in common:**
 - uid and gid 65532, and `HOME=/scratch`;

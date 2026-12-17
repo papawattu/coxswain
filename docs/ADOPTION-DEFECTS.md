@@ -23,7 +23,10 @@ and became its own fix task (the slice with the same ID).
 - **Proposed fix:** give the canary what it needs (network/egress or a
   warmed module cache) and/or size the deadline to the repo, so a
   real-repo verify does not fail on infra.
-- **Status:** in progress (builder-1).
+- **Status:** fixed (2026-12-07): T-19 merged as #598 (`3279013`) — the
+  verify canary gets the egress proxy; `GOPROXY=off` when none
+  (ADR-0012). Re-run: the 12-12 A0.2 probe's verify checks passed on this
+  repo (see Run 2026-12-12 below).
 
 ### T-20 — verify scratch is a fixed 1Gi; `go build ./...` is evicted
 
@@ -34,7 +37,10 @@ and became its own fix task (the slice with the same ID).
 - **Proposed fix:** size the verify scratch (a size limit on the emptyDir /
   a larger default) to the workload, or move the build to a volume with a
   real limit.
-- **Status:** open (cox-builder-1).
+- **Status:** fixed (2026-12-08): T-20 merged as #604 (`b13fe75`) — the
+  verify scratch is sized by `spec.verify.tmpSizeLimit`, and an evicted
+  verify pod is classified infra (ADR-0013). Re-run: the 12-12 A0.2 probe
+  ran its verify checks on sized scratch (`probe-a02-compile-2` Succeeded).
 
 ### T-21 — deliver Job can start before the egress proxy is listening
 
@@ -47,7 +53,13 @@ and became its own fix task (the slice with the same ID).
 - **Proposed fix:** gate the deliver Job on the egress proxy being ready
   (readiness check before start), so a fresh Loop's first delivery does not
   race the proxy.
-- **Status:** in progress (builder-2).
+- **Status:** fixed (2026-12-06): T-21 merged as #594 (`56f6676`) —
+  phase-invariant deliver allowlist (part 1) + bounded deliver retries of
+  the proxy (part 2, ADR-0014). The verified root cause was deeper than
+  the original symptom line: the allowlist gained the deliver hosts exactly
+  at the Succeeded phase flip, whose spec-hash drift recreated the proxy at
+  the moment the deliver Job needed it; the retries absorb the recreation
+  window.
 
 ### T-24 — agent exits 0 with an empty claim; the Loop never leaves Implementing
 
@@ -64,7 +76,8 @@ and became its own fix task (the slice with the same ID).
   requeue), so `kubectl cox retry` applies.
 - **Status:** open (cox-builder-1) as of dispatch — update 2026-12-08: in
   progress (builder-2); the fail-closed fix (PR #616, `d8fd272`) is
-  approved and with devops for merge.
+  approved and with devops for merge. Update 2026-12-17: merged as
+  `7556e6a` (PR #616, 2026-12-08).
 
 ### T-26 — Go build/module caches fill the 350Mi scratch volume
 
@@ -78,6 +91,9 @@ and became its own fix task (the slice with the same ID).
 - **Status:** open (cox-builder-1) as of dispatch — update 2026-12-08: the
   fix is merged (PR #618, `6cf0b61`, Go build/module caches moved to the
   sized /tmp); closed pending the homelab operator upgrade (A0.2 step 3).
+  Update 2026-12-17: closed — the homelab operator upgrade happened
+  2026-12-12 (homelab#173, A0.2 step 3) and the A0.2 probe run on the
+  upgraded operator Succeeded.
 
 ### T-27 — agent memory fixed at 512Mi; compiling the controller is OOMKilled
 
@@ -91,6 +107,9 @@ and became its own fix task (the slice with the same ID).
 - **Status:** open (cox-builder-1) as of dispatch — update 2026-12-08: the
   fix is merged (PR #614, `61b27f3`, `--runner-limits memory=,cpu=` adds the
   override); closed pending the homelab operator upgrade (A0.2 step 3).
+  Update 2026-12-17: closed — the homelab operator upgrade happened
+  2026-12-12 (homelab#173, `--runner-limits=memory=2Gi,cpu=1`); the
+  controller compiled in-Loop without OOMKill on the A0.2 probe.
 
 ### T-28 — a planning run at the 25-step limit restarts forever, no attempt cap
 
@@ -104,7 +123,15 @@ and became its own fix task (the slice with the same ID).
 - **Proposed fix:** cap the attempts (and/or a distinct terminal outcome for
   step-limit exhaustion), so a plan that cannot be produced in budget fails
   the Loop instead of burning tokens forever.
-- **Status:** open.
+- **Status:** open — update 2026-12-17: the restart-forever burn is bounded:
+  the F48 episode attempt cap takes a failing agent episode to a terminal
+  `Failed:SandboxFailed` (the 3-attempts-then-terminal spec in
+  `loop_f48b_mount_envtest_test.go`), T-24's fail-closed
+  (`7556e6a`, #616) ends a Terminated agent with an absent or malformed
+  claim, and the step budget is a per-Loop knob (T-28, `982ba15`, #599,
+  `spec.loop.maxSteps`). Residual (P3, not sliced): step-limit exhaustion
+  is not a distinct condition reason; a re-run proving the token burn is
+  gone is owed with the next dogfood run that hits the limit.
 
 ### T-29 — PLAN.md cut at 4 KiB with no marker
 
@@ -114,7 +141,11 @@ and became its own fix task (the slice with the same ID).
 - **Slice:** T-29.
 - **Proposed fix:** mark a truncated plan (and/or raise or make configurable
   the 4 KiB cut), so an approved plan is never silently incomplete.
-- **Status:** open.
+- **Status:** fixed (2026-12-07): T-29 merged as `7987717` (architect
+  ruling `04f2193`: marker + per-Loop configurable cap, not a silent raise)
+  plus the T-33 doc follow-up (`a120e26`); QUICKSTART documents the marker.
+  Re-run: the 12-12 A0.2 probe's plans carried the cap/marker path without
+  a truncation defect.
 
 ## Run 2026-12-12: A0.2 step 4 probe (compile the controller in a Loop)
 
@@ -173,7 +204,15 @@ checks exit 0), and found the defect below.
   the existing per-branch reuse already does the rest. If instead T-72 was a
   same-branch lookup miss, fix the lookup's failure mode (it fails open to
   `EXISTING=""` on any curl error).
-- **Status:** open (product decision; not yet sliced).
+- **Status:** open (product decision; not yet sliced) — update 2026-12-17:
+  product decision made (PO): (1) the lookup must not fail open — a lookup
+  error is a bounded deliver retry, never a new PR; (2) a NEW instance of
+  the same-named Loop closes the previous open PR when it delivers (at most
+  one open PR per Loop name after delivery); (3) the flow prefers
+  redelivering the EXISTING instance (the redeliver-annotation path). Sliced
+  as `docs/specs/pr-carryover-one-pr-per-loop.md` (task id assigned by the
+  orchestrator); the T-72 case determination (new instance vs lookup miss)
+  runs inside the slice with the deliver Job log (I84).
 
 ### T-73 — a check's output never reaches the PR (the T-64 evidence gap)
 

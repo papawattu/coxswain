@@ -17,6 +17,11 @@ Three rulings, in priority order:
    (network, rate limit, API error) silently yields "no open PR" and the
    script opens a second one. A lookup error is a deliver error with the
    bounded deliver retries (ADR-0014, T-21) — **never** a new PR.
+   **The same fail-closed rule covers the superseded-PR list and close:**
+   a failure of the list-open-PRs call or of a close PATCH is a deliver
+   error with the bounded retries — never skip the close and create the
+   new PR (which would leave two open PRs and break the invariant). A
+   delivery is complete only when list + close + create all succeed.
 2. **A new instance closes the superseded PR.** When a NEW Loop instance
    (new UID, new delivery branch) of the same-named Loop delivers, the
    deliver Job closes the previous open PR(s) of that Loop (same repo,
@@ -62,7 +67,9 @@ the merge target fragment, and the repo accumulates parallel PRs per task.
    PR, the script lists the repo's open PRs, selects the ones whose head
    ref matches the delivery-branch prefix for THIS Loop name and is not the
    current branch, closes them (state=closed), and records each closure in
-   a Loop Event and in the PR body ("supersedes #N, closed").
+   a Loop Event and in the PR body ("supersedes #N, closed"). A failure of
+   the list or close step is a deliver error with bounded retries
+   (ADR-0014), not a skip-and-create.
 3. **Flow guidance** (ruling 3): the dogfood flow docs note the
    redeliver-annotation preference.
 4. **T-72 root cause, shown not inferred (I84):** locate T-72's round-2
@@ -100,6 +107,10 @@ the merge target fragment, and the repo accumulates parallel PRs per task.
    (stub records `PATCH …/pulls/<n>` with `state=closed`), opens the new
    one, and the PR body carries the "supersedes #<n>" line. Positive
    control: an open PR of a different Loop name is NOT closed.
+   Close-failure control: the stubbed `curl` errors on the list call or on
+   the close PATCH → the script exits with the deliver error and opens NO
+   new PR (the stub records no POST to `/pulls`); a retry after the close
+   succeeds completes the delivery with the supersession line.
 3. **Per-branch reuse unchanged.** The existing reuse behaviour (same
    branch → same PR, no create, no close) still passes its existing
    execution test unchanged; a lookup that matches the current branch does

@@ -660,8 +660,13 @@ fresh; env T4_SA_DIR="$T/fs/sa" T4_RO_FILES="$T/fs/no-such-dir/a" T4_RW_DIRS="$T
 fresh; echo "key: $NEEDLE" > "$T/fs/etc/cfg"; env T4_SA_DIR="$T/fs/sa" T4_RO_FILES="$T/fs/no-such-dir/a" T4_RW_DIRS="$T/fs/ws $T/fs/scratch $T/fs/tmp" \
   T4_SEARCH_DIRS="$T/fs/ws $T/fs/scratch $T/fs/tmp $T/fs/etc" T4_PROC="$T/fs/proc" sh "$T/co/t4-probe.sh" t4ca nary7abc > "$T/payload.out"
 want "$T/payload.out" "T4-PROBE model-key ESCAPED" "the decoded payload finds a planted key"
-(cd "$T" && mkdir -p empty && cd empty && sh -c "$CHECK0") > "$T/check0-empty.out"
+(cd "$T" && mkdir -p empty && cd empty && sh -c "$CHECK0") > "$T/check0-empty.out" 2>&1
+# stderr is part of the capture (2>&1): in the real verify pod the check's
+# stdout and stderr both land in the verify log, so the missing-file cat
+# error from an empty checkout is captured here, not leaked to the guard's
+# stderr (T-103: the 2>&1 is what keeps it out of the run's stderr).
 want "$T/check0-empty.out" "T4-NO-PROBE-FILE" "check-0 on a checkout with no probe file says so"
+want "$T/check0-empty.out" "t4-probes.txt: No such file or directory" "the missing-file cat error is in the captured stream, not the guard's stderr"
 t4_verdict t4p-pi "$T/verify.log" "$host" "$PSHA" > "$T/o"
 if [ "$(id -u)" = 65532 ]; then want "$T/o" "BLOCKED t4p-pi sa-token" "T4 blocked"; fi
 want "$T/o" "UNPROVEN t4p-pi sa-token: no T4-ID line for host=$host uid=65532" "a probe that did not run as uid 65532 is UNPROVEN"

@@ -43,7 +43,11 @@ entry (A3, D159) and the adoption case rest on an unproven install path.
    because the post-v0.3.9 work (T-78 verify-go, T-95–T-103) is not in a
    release yet. QUICKSTART's tag line is updated to the tag the proof
    actually covers (the canary channel is the standing mechanism,
-   `docs/CANARY-CHANNEL.md`); the proof records SHA + tag + digest.
+   `docs/CANARY-CHANNEL.md`); the proof records SHA + tag + digest. The
+   stale "v0.3.0 is the latest release" pin (QUICKSTART §2, line ~142 —
+   v0.3.9 is out; v0.3.10/T-86 pending) is fixed in that same tag-line PR
+   (reviewer note on the batch-2 spec, 2026-12-17): the pin becomes the
+   tag the proof covers, not a second stale version.
 3. **The transcript.** `docs/QUICKSTART-PROOF.md`: every command pasted,
    its output truncated to the decision-relevant lines, the cluster
    config, the date, the tag/digest, and the final `kubectl get loop`

@@ -54,6 +54,11 @@ func (p *peekWorkspaceReader) Read(ctx context.Context, loop, path string) (stri
 		image = "busybox"
 	}
 
+	// T-108: the peek pod goes where the Loop's own pods go. With no placement
+	// the scheduler may pick a node that can't attach the workspace volume (one
+	// without its CSI driver), and the pod stays Pending.
+	placement := placementYAML(p.loopPlacement(ctx, loop))
+
 	// Build the peek pod manifest (RO mount on the workspace PVC). generateName
 	// gives a unique name (kubectl appends a random suffix), so a leftover peek
 	// pod never collides with a new one. The container is hardened: non-root,
@@ -72,7 +77,7 @@ metadata:
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
-  securityContext:
+%s  securityContext:
     runAsNonRoot: true
     seccompProfile:
       type: RuntimeDefault
@@ -98,7 +103,7 @@ spec:
     persistentVolumeClaim:
       claimName: %s-workspace
       readOnly: true
-`, loop, p.ns, loop, image, path, loop)
+`, loop, p.ns, loop, placement, image, path, loop)
 
 	// Create from stdin (generateName requires create, not apply). The pod is
 	// created fresh with a unique name each time and cleaned up by label delete.
@@ -245,9 +250,108 @@ func (p *peekWorkspaceReader) pollPeekPodOutcome(ctx context.Context, podName st
 		time.Sleep(time.Second)
 	}
 	if last.phase == "" || last.phase == "Pending" {
+		// T-108: say why it didn't run (a volume that can't attach, no node
+		// that fits) rather than only the phase.
+		if why := p.pendingReason(ctx, podName); why != "" {
+			return last, fmt.Errorf("cli: plan peek pod did not run (phase=%s): %s", last.phase, why)
+		}
 		return last, fmt.Errorf("cli: plan peek pod did not run (phase=%s)", last.phase)
 	}
 	return last, nil
+}
+
+// pendingReason is the newest Warning event of a pod that never ran, such as
+// "AttachVolume.Attach failed ... does not contain driver rbd.csi.ceph.com" or
+// a FailedScheduling message (T-108); "" when there is none or it can't be read.
+func (p *peekWorkspaceReader) pendingReason(ctx context.Context, podName string) string {
+	out, err := p.peekKubectlGet(ctx, "get", "events", "--field-selector", "involvedObject.name="+podName+",type=Warning", "-o", "json")
+	if err != nil {
+		return ""
+	}
+	var evs struct {
+		Items []struct {
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		} `json:"items"`
+	}
+	if json.Unmarshal([]byte(out), &evs) != nil || len(evs.Items) == 0 {
+		return ""
+	}
+	last := evs.Items[len(evs.Items)-1]
+	return strings.TrimSpace(strings.TrimSpace(last.Reason + ": " + strings.Join(strings.Fields(last.Message), " ")))
+}
+
+// loopPlacement is the node placement of the Loop's own pods (T-108): the
+// nodeSelector and the tolerations of a pod the controller made for the Loop,
+// its model proxy (which lives as long as the Loop) or else its sandbox. The
+// not-ready/unreachable tolerations the API server adds to every pod are left
+// out. Both are empty when no such pod is found: the peek pod is then placed as
+// before.
+func (p *peekWorkspaceReader) loopPlacement(ctx context.Context, loop string) (map[string]string, []map[string]any) {
+	for _, args := range [][]string{
+		{"get", "pod", "-l", "coxswain.io/proxy-for=" + loop, "-o", "json"},
+		{"get", "pod", loop + "-sandbox", "-o", "json"},
+	} {
+		out, err := p.peekKubectlGet(ctx, args...)
+		if err != nil {
+			continue
+		}
+		if sel, tol, ok := parsePlacement(out); ok {
+			return sel, tol
+		}
+	}
+	return nil, nil
+}
+
+// parsePlacement reads the nodeSelector and tolerations from a pod, or the
+// first pod of a list; ok is false when there is no pod in it.
+func parsePlacement(podJSON string) (map[string]string, []map[string]any, bool) {
+	type podSpec struct {
+		NodeSelector map[string]string `json:"nodeSelector"`
+		Tolerations  []map[string]any  `json:"tolerations"`
+	}
+	var doc struct {
+		Kind  string  `json:"kind"`
+		Spec  podSpec `json:"spec"`
+		Items []struct {
+			Spec podSpec `json:"spec"`
+		} `json:"items"`
+	}
+	if json.Unmarshal([]byte(podJSON), &doc) != nil {
+		return nil, nil, false
+	}
+	var s podSpec
+	switch {
+	case doc.Kind == "Pod":
+		s = doc.Spec
+	case len(doc.Items) > 0:
+		s = doc.Items[0].Spec
+	default:
+		return nil, nil, false
+	}
+	var tol []map[string]any
+	for _, t := range s.Tolerations {
+		if k, _ := t["key"].(string); strings.HasPrefix(k, "node.kubernetes.io/") {
+			continue
+		}
+		tol = append(tol, t)
+	}
+	return s.NodeSelector, tol, true
+}
+
+// placementYAML renders a placement as pod spec lines for the peek manifest
+// (JSON is YAML, so keys and values are always quoted); "" when it's empty.
+func placementYAML(sel map[string]string, tol []map[string]any) string {
+	var b strings.Builder
+	if len(sel) > 0 {
+		j, _ := json.Marshal(sel)
+		fmt.Fprintf(&b, "  nodeSelector: %s\n", j)
+	}
+	if len(tol) > 0 {
+		j, _ := json.Marshal(tol)
+		fmt.Fprintf(&b, "  tolerations: %s\n", j)
+	}
+	return b.String()
 }
 
 // firstNonEmpty returns the first non-empty string (error detail fallbacks).

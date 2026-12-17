@@ -131,7 +131,12 @@ and became its own fix task (the slice with the same ID).
   claim, and the step budget is a per-Loop knob (T-28, `982ba15`, #599,
   `spec.loop.maxSteps`). Residual (P3, not sliced): step-limit exhaustion
   is not a distinct condition reason; a re-run proving the token burn is
-  gone is owed with the next dogfood run that hits the limit.
+  gone is owed with the next dogfood run that hits the limit. Update
+  2026-12-18: the "no distinct condition reason" residual is sliced by
+  T-111 (the distinct `StepBudgetExhausted` condition reason on the hold
+  condition, the terminal Failed condition and the terminal Warning Event
+  for the runner's step-budget exhaustion). The "re-run owed" residual
+  stays, owed with the next dogfood run that hits the limit.
 
 ### T-29 — PLAN.md cut at 4 KiB with no marker
 

@@ -1456,7 +1456,11 @@ type LoopStatus struct {
 	// hold the Loop forever with no visible reason. The count makes the
 	// hold visible and bounded: attempts below the bound are held (with the
 	// PhaseBlocked condition); at the bound the Loop fails terminally with
-	// the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
+	// the distinct PhaseBlocked reason (the F6/I65 pattern) — or the
+	// distinct StepBudgetExhausted reason when the episode's blocked claims
+	// are the runner's step-budget exhaustion (T-111: a consumer reading the
+	// reason can tell "raise spec.loop.maxSteps or shrink the goal" from
+	// "fix the workspace"). It is removed
 	// when the episode resolves (a success claim, or a special-case claim
 	// that takes over the hold) and, on any terminal failure by ANOTHER
 	// reason, cleared with the stale surface; when the bound itself fails
@@ -2044,15 +2048,16 @@ const (
 	// into True. It is cleared (removed) when the phase produces a success
 	// claim. It is cleared (removed) on the terminal transition too: once
 	// the bounded count exhausts, the distinct Failed condition (reason
-	// PhaseBlocked) carries the durable record, mirroring F6's AgentFailed
-	// handling. The PlanMismatch / PlanChanged and ModelUnavailable blocked
-	// claims keep their own existing handling and never set it. The
-	// condition is a SURFACE (I90) plus the input to the bounded count
-	// (status.phaseBlock): the phase machine itself still advances only on
-	// a valid claim (ADR-0005); the bounded count's terminal failure is a
-	// SEPARATE decision the operator makes once the hold has lasted too long
-	// (the F6/I65 bounded-failure pattern mirrored onto the blocked-claim
-	// hold).
+	// PhaseBlocked, or StepBudgetExhausted for a step-budget episode — the
+	// runner's one-line maxSteps refusal, T-111) carries the durable record,
+	// mirroring F6's AgentFailed handling. The PlanMismatch / PlanChanged
+	// and ModelUnavailable blocked claims keep their own existing handling
+	// and never set it. The condition is a SURFACE (I90) plus the input to
+	// the bounded count (status.phaseBlock): the phase machine itself still
+	// advances only on a valid claim (ADR-0005); the bounded count's
+	// terminal failure is a SEPARATE decision the operator makes once the
+	// hold has lasted too long (the F6/I65 bounded-failure pattern mirrored
+	// onto the blocked-claim hold).
 	PhaseBlockedCondition = "PhaseBlocked"
 	// CheckpointsAvailableCondition (B1, D59) records whether volume-snapshot
 	// checkpoints are possible for this Loop. True + reason Available = the

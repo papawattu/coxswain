@@ -1607,7 +1607,7 @@ OPEN_PRS=$(dpr_run pulls_list) || { echo "deliver push: the open-PR list (supers
 	// Fail-closed: a failed close aborts the push before create/reuse (a
 	// superseded PR left open would break the invariant).
 	closeUnit := `  if ! curl -sfS` + curlAuth + ` -X PATCH -H "Content-Type: application/json" -d '{"state":"closed"}' "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls/${N}" >/dev/null; then
-    echo "deliver push: closing superseded PR ${N} (an earlier instance of Loop ${LOOP_NAME}) failed (see API response); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"
+    echo "deliver push: closing superseded PR ${N} (an earlier instance of Loop ${LOOP_NAME}) failed (see the pod log); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"
     exit 1
   fi`
 	if needsProxy {

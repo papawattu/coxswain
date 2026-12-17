@@ -443,6 +443,30 @@ func TestDeliverPushScriptClosesSupersededPR(t *testing.T) {
 			t.Fatalf("outcome.Superseded = %v; want none (nothing was closed)", outcome.Superseded)
 		}
 	})
+
+	// Positive control (adjacent names): the startswith(prefix+"-") boundary
+	// pins the Loop NAME, not the name's string prefix — an open PR for the
+	// Loop name "pushtask10" (head coxswain/pushtask10-…) must NOT be closed
+	// while delivering "pushtask1": "pushtask10" shares the name's string
+	// prefix but is a different name (the dogfood naming shows adjacent
+	// names happen: t-72-1 vs t-72-10).
+	t.Run("positive control: an adjacent name's PR (pushtask10 vs pushtask1) is not closed", func(t *testing.T) {
+		const adjacentRef = "coxswain/pushtask10-abcdef12" // a DIFFERENT Loop name sharing pushtask1's string prefix
+		openList := `[{"number":9,"state":"open","html_url":"http://gitea.example:3000/samples/gocli/pulls/9","head":{"ref":"` + adjacentRef + `"}}]`
+		apiBase, calls := newFakeCarryoverAPI(t, openList, 0, "", 0)
+		termFile := filepath.Join(t.TempDir(), "termination-log")
+		out, err := t104Run(t, r, loop, verifySHA, branch, scratch, credsDir, apiBase, termFile)
+		if err != nil {
+			t.Fatalf("push failed; want 0. err: %v, output: %s", err, out)
+		}
+		if patched := patchesTo(*calls); len(patched) != 0 {
+			t.Fatalf("an adjacent name's open PR (pushtask10) must NOT be closed while delivering pushtask1; saw PATCHes: %v", patched)
+		}
+		outcome := t104ReadTerm(t, termFile, loop)
+		if len(outcome.Superseded) != 0 {
+			t.Fatalf("outcome.Superseded = %v; want none (the adjacent name's PR was not closed)", outcome.Superseded)
+		}
+	})
 }
 
 // TestDeliverPushScriptCloseFailureControl (T-104 AC2 close-failure

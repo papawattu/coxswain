@@ -793,6 +793,20 @@ kubectl cox redeliver <loop>
 This sets the `coxswain.io/redeliver` annotation, which the operator picks
 up on the next reconcile and re-runs the deliver Job.
 
+**Redeliver the EXISTING instance across review rounds (T-104, ruling 3).**
+When a delivered task needs another delivery round (e.g. after a review
+round lands changes on the same work), redeliver the existing Loop
+instance: its delivery branch — and the open PR for that branch — carry
+over, and the per-branch reuse opens no second PR. A NEW instance of the
+same-named Loop delivers to a new branch; the deliver Job then closes the
+previous open PR(s) of that Loop name (the invariant: at most one open PR
+per Loop name after a successful delivery) and records each closure in a
+`SupersededPRClosed` event and the new PR body. A new instance of a
+differently-NAMED Loop (a per-round naming scheme, as the 2026-12-12
+dogfood used) is a different Loop name: the close does not fire across
+names, and its old PR lingers — the redeliver path is what keeps a task's
+PRs from accumulating.
+
 ### 8. Retry a Loop that failed with SandboxFailed
 
 A `Failed:SandboxFailed` Loop (e.g. a Secret deleted or changed after the Loop started; a missing one is held earlier with `SecretsUsable=False`) can be

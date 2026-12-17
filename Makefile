@@ -129,6 +129,9 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) chart-drift-test
 	@# T-94: the test-impact selector runs its execution test (stubbed git, no cluster, <30s).
 	$(MAKE) test-impact-test
+	@# T-97 (T-34 gap): the testdata CRD fixtures must track the generated CRDs (a base field absent
+	@# from a fixture, or a divergent value, fails the build naming the field; python3+pyyaml, no cluster).
+	$(MAKE) crd-fixture-test
 	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit (T-99: env-overridable via TEST_PKG_TIMEOUT, default 20m unchanged).
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
@@ -329,6 +332,10 @@ image-provenance-test: ## Image provenance: the builds pass GIT_SHA/IMAGE_CREATE
 .PHONY: agent-image-package-test
 agent-image-package-test: ## T-95: the built standard-agent image ships the production (coding) package, not the hello fixture (docker-only, no cluster).
 	@bash hack/agent-image-package-test.sh
+
+.PHONY: crd-fixture-test
+crd-fixture-test: ## T-97 (T-34 gap): the testdata crds-* CRD fixtures match the generated config/crd/bases CRDs (no cluster).
+	@bash hack/crd-fixture-test.sh
 
 .PHONY: runner-build
 runner-build: ## S3: build the runner agent image ($(RUNNER_IMG)) from cmd/runner/Dockerfile.

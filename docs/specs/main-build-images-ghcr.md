@@ -2,8 +2,7 @@
 
 **Status:** proposed (PO, 2026-12-17)
 **Origin:** `docs/specs/a0-dogfood-real-goal-1-todo-app.md` (T-105) prerequisite
-(a): "devops pushes the current main-build operator image to ghcr; the tag is
-recorded in the task", and `docs/specs/a2-quickstart-stranger-proof.md` (T-106):
+(a): "the `main`-build operator image pushed + tag", and `docs/specs/a2-quickstart-stranger-proof.md` (T-106):
 "the proof uses a published `main`-build image (a canary tag of a recorded
 `main` SHA — devops pushes it as a prerequisite)". Both tasks sit `blocked` on
 this prerequisite. The human decisions (T-86's release number, the todo-app PAT)

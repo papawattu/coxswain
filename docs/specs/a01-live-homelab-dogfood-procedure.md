@@ -9,7 +9,7 @@ the namespace"), plus slice A0's create item (`docs/DOGFOOD.md` — how to run a
 real-repo goal, what to capture, how to file defects). Neither file exists yet.
 
 The phase's "Done when" requires "at least one on the live homelab cluster per
-A0.1, owner opted in per goal". The live run itself is owner-gated (a human
+A0.1, owner-opted". The live run itself is owner-gated (a human
 decision per goal) and is **not** part of this task; this task builds the
 procedure and the guardrailed sample the run consumes, so the opt-in run is a
 paste-and-go follow-up.

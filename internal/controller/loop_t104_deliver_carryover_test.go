@@ -443,56 +443,71 @@ func TestDeliverPushScriptClosesSupersededPR(t *testing.T) {
 			t.Fatalf("outcome.Superseded = %v; want none (nothing was closed)", outcome.Superseded)
 		}
 	})
+}
 
-	// Fail-closed close (the spec's close-failure control): a PATCH that
-	// fails (the provider refuses) aborts the push — a superseded PR left
-	// open would break the invariant, and the create must not run over it.
-	// A retry after the close succeeds (the bounded ADR-0014 deliver
-	// retries: the Job restarts the push container) completes the delivery
-	// with the supersession line.
-	t.Run("a failed close refuses; the retry after the close succeeds completes", func(t *testing.T) {
-		openList := `[{"number":6,"state":"open","html_url":"http://gitea.example:3000/samples/gocli/pulls/6","head":{"ref":"` + supersededRef + `"}}]`
-		// Attempt 1: the close PATCH fails (the provider refuses) -> the
-		// push exits with the deliver error and creates NO PR (the stub
-		// records no POST /pulls). The branch push itself succeeded, and
-		// PR #6 is still open — the state the retry sees.
-		apiBase, calls := newFakeCarryoverAPI(t, openList, 0, "", http.StatusInternalServerError)
-		out, err := t104Run(t, r, loop, verifySHA, branch, scratch, credsDir, apiBase, filepath.Join(t.TempDir(), "termination-log"))
-		if err == nil {
-			t.Fatalf("with a failed close the push must fail (exit non-zero); it exited 0: %s", out)
+// TestDeliverPushScriptCloseFailureControl (T-104 AC2 close-failure
+// control): a close PATCH that fails (the provider refuses) aborts the
+// push — a superseded PR left open would break the invariant, and the
+// create must not run over it (the stub records no POST to /pulls). A
+// retry after the close succeeds (the bounded ADR-0014 deliver retries:
+// the Job restarts the push container) completes the delivery with the
+// supersession line.
+func TestDeliverPushScriptCloseFailureControl(t *testing.T) {
+	r := &LoopReconciler{CNIProber: testCNIProber()}
+	scratch, verifySHA := t104GitFixtures(t)
+	loop := t104Loop(verifySHA)
+	branch := deliverBranchName(deliverBranchPrefix(loop), t104LoopName, t104UID)
+	const supersededRef = "coxswain/pushtask1-eeeeffff" // an earlier instance of THIS name
+	credsDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(credsDir, workspaceCredsUsernameKey), []byte("samples"))
+	mustWriteFile(t, filepath.Join(credsDir, workspaceCredsPasswordKey), []byte("s3cret-pw"))
+
+	openList := `[{"number":6,"state":"open","html_url":"http://gitea.example:3000/samples/gocli/pulls/6","head":{"ref":"` + supersededRef + `"}}]`
+	// Attempt 1: the close PATCH fails (the provider refuses) -> the push
+	// exits with the deliver error and creates NO PR (the stub records no
+	// POST /pulls). The branch push itself succeeded, and PR #6 is still
+	// open — the state the retry sees.
+	apiBase, calls := newFakeCarryoverAPI(t, openList, 0, "", http.StatusInternalServerError)
+	out, err := t104Run(t, r, loop, verifySHA, branch, scratch, credsDir, apiBase, filepath.Join(t.TempDir(), "termination-log"))
+	if err == nil {
+		t.Fatalf("with a failed close the push must fail (exit non-zero); it exited 0: %s", out)
+	}
+	t104AssertNoCreate(t, calls)
+	if !strings.Contains(out, "refusing") {
+		t.Fatalf("the refusal must be logged; output: %s", out)
+	}
+	// Retry after the close succeeds (the provider is healthy on the retry;
+	// the list still reports #6 open — the failed close left it open): the
+	// delivery COMPLETES with the supersession line.
+	apiBase2, calls2 := newFakeCarryoverAPI(t, openList, 0, "", 0)
+	termFile2 := filepath.Join(t.TempDir(), "termination-log")
+	out2, err2 := t104Run(t, r, loop, verifySHA, branch, scratch, credsDir, apiBase2, termFile2)
+	if err2 != nil {
+		t.Fatalf("the retry after the close succeeds must complete the delivery; err: %v, output: %s", err2, out2)
+	}
+	var patched2 []string
+	for _, c := range *calls2 {
+		if c.method == http.MethodPatch {
+			patched2 = append(patched2, c.path)
 		}
-		t104AssertNoCreate(t, calls)
-		if !strings.Contains(out, "refusing") {
-			t.Fatalf("the refusal must be logged; output: %s", out)
-		}
-		// Retry after the close succeeds (the provider is healthy on the
-		// retry; the list still reports #6 open — the failed close left it
-		// open): the delivery COMPLETES with the supersession line.
-		apiBase2, calls2 := newFakeCarryoverAPI(t, openList, 0, "", 0)
-		termFile2 := filepath.Join(t.TempDir(), "termination-log")
-		out2, err2 := t104Run(t, r, loop, verifySHA, branch, scratch, credsDir, apiBase2, termFile2)
-		if err2 != nil {
-			t.Fatalf("the retry after the close succeeds must complete the delivery; err: %v, output: %s", err2, out2)
-		}
-		patched2 := patchesTo(*calls2)
-		if len(patched2) != 1 || patched2[0] != "/repos/samples/gocli/pulls/6" {
-			t.Fatalf("the retry must close the superseded PR (PATCH /pulls/6); saw: %v", patched2)
-		}
-		posts, postBody := t104PostBodies(*calls2)
-		if posts != 1 {
-			t.Fatalf("the retry must create exactly one PR; POSTs: %d", posts)
-		}
-		if !strings.Contains(postBody, `supersedes #6, closed`) {
-			t.Fatalf("the retry's created PR body must carry the supersession line (\"supersedes #6, closed\"); body: %s", postBody)
-		}
-		outcome := t104ReadTerm(t, termFile2, loop)
-		if len(outcome.Superseded) != 1 || outcome.Superseded[0] != 6 {
-			t.Fatalf("the retry's outcome.Superseded = %v; want [6]", outcome.Superseded)
-		}
-		if outcome.PRNumber != 8 {
-			t.Fatalf("the retry's termination prNumber %d; want the created PR's number 8", outcome.PRNumber)
-		}
-	})
+	}
+	if len(patched2) != 1 || patched2[0] != "/repos/samples/gocli/pulls/6" {
+		t.Fatalf("the retry must close the superseded PR (PATCH /pulls/6); saw: %v", patched2)
+	}
+	posts, postBody := t104PostBodies(*calls2)
+	if posts != 1 {
+		t.Fatalf("the retry must create exactly one PR; POSTs: %d", posts)
+	}
+	if !strings.Contains(postBody, `supersedes #6, closed`) {
+		t.Fatalf("the retry's created PR body must carry the supersession line (\"supersedes #6, closed\"); body: %s", postBody)
+	}
+	outcome := t104ReadTerm(t, termFile2, loop)
+	if len(outcome.Superseded) != 1 || outcome.Superseded[0] != 6 {
+		t.Fatalf("the retry's outcome.Superseded = %v; want [6]", outcome.Superseded)
+	}
+	if outcome.PRNumber != 8 {
+		t.Fatalf("the retry's termination prNumber %d; want the created PR's number 8", outcome.PRNumber)
+	}
 }
 
 // TestDeliverPushScriptCarriesFailClosedCarryover (T-104, static): the

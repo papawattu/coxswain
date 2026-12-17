@@ -1,15 +1,15 @@
 # Spec: Delivery — carry the declared checks' output into the PR (the T-64 evidence gap)
 
-**Status:** proposed (PO, 2026-12-12)
+**Status:** implemented (T-73, #645, `4c53409`, 2026-12-13; spec drafted PO, 2026-12-12)
 **Origin:** T-64 dogfood incident — across 3 Loop deliveries (#630/#633/#640) the
 content was right but the AC2 grep paste never reached the PR: the deliver body is
 a pure function of the Loop's spec+status, and the acceptance checks' output is
 never persisted on a passing verify (only the failure tail is read, for the stall
 normaliser). The orchestrator closed T-64 with a manual one-comment paste.
-**Companion:** T-69 (#637, in review) makes the AUTHORING side honest (declared
-checks, out-of-verify declarations, body states the fact). This spec makes the
-DELIVERY side honest: the checks' own output actually reaches the PR, recorded
-operator-side. Together they close the T-64 gap.
+**Companion:** T-69 (#637, `0a57a22`, merged 2026-12-12) made the AUTHORING side
+honest (declared checks, out-of-verify declarations, body states the fact). This
+spec made the DELIVERY side honest: the checks' own output actually reaches the
+PR, recorded operator-side. Together they closed the T-64 gap (both merged).
 
 ## Problem
 

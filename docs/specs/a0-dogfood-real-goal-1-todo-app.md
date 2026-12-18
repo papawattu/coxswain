@@ -1,6 +1,13 @@
 # Spec: A0 dogfood goal 1 — build the basic CRUD todo app in papawattu/todo-app (kind-ref)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** run 1 closed under owner stop (PO, 2026-12-18, T-113): the owner plan
+  gate was proven live and hash-bound (approved 2026-12-18T14:38:29Z on-cluster,
+  sha256 e7a0339f...), all A0.1 guardrails held, and both runs were root-caused
+  with raw evidence and filed - run-1 Auto-mode gate bypass (D4) and run-2
+  T-113-D7 (P1: verify-image toolchain pin divergence; failed check output not
+  fed to the implementing prompt). AC2's only alternative path - the fix lands
+  and the re-run is Succeeded - carries to the follow-up dogfood re-run task,
+  gated on the D7 fix slice (owner decision, PO mail 1ff59e5f80).
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md`, slice A0 ("Adoption harness on
 owner repos") and its "Done when" A0 item (unchecked): "at least one real
 (non-planted) goal on the new todo-app repo runs Planning→Implementing→
@@ -87,7 +94,8 @@ and the task history. A plan that is silently incomplete is a P1 defect
    carries the declared checks and the checks' own output (T-73), the
    Judge verdict is recorded (advisory), and the diff is the app only
    (no scaffold rewrite beyond the goal).
-4. **Capture.** `.samples/dogfood-real-<TS>/` contains `loop.yaml`,
+4. **Capture.** `.samples/dogfood-<slug>-<TS>/` (slug = goal; run 1 is
+   `dogfood-todo-20261218-123228`) contains `loop.yaml`,
    `plan-attempt*.md`, `loop-final.yaml`, `events-final.txt`, the agent's
    run log, and `README.txt` (goal, model, operator tag, harness,
    outcome, defects found, QUICKSTART deviations). Captures carry the

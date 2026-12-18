@@ -228,16 +228,16 @@ checks exit 0), and found the defect below.
   the existing per-branch reuse already does the rest. If instead T-72 was a
   same-branch lookup miss, fix the lookup's failure mode (it fails open to
   `EXISTING=""` on any curl error).
-- **Status:** product decision made (PO, 2026-12-17): (1) the deliver
-  lookup is fail-closed — a lookup error is a bounded deliver retry
-  (ADR-0014 shape), never a new PR; (2) a new instance of the same-named
-  Loop closes the previous open PR(s) of that Loop (invariant: at most one
-  open PR per Loop name after a successful delivery; closure recorded in a
-  Loop Event and the new PR body); (3) flow preference: redeliver the
-  EXISTING instance (redeliver-annotation path) — `docs/OPERATOR.md`,
-  "Redeliver". Slice: T-104 (spec:
-  `docs/specs/pr-carryover-one-pr-per-loop.md`). Dated-closed at merge (the
-  T-26/T-49 pattern).
+- **Status:** fixed (2026-12-18): T-104 merged as #683 (`695c280`) —
+  product decision made (PO, 2026-12-17) and implemented by the slice:
+  (1) the deliver lookup is fail-closed — a lookup error is a bounded
+  deliver retry (ADR-0014 shape), never a new PR; (2) a new instance of
+  the same-named Loop closes the previous open PR(s) of that Loop
+  (invariant: at most one open PR per Loop name after a successful
+  delivery; closure recorded in a Loop Event and the new PR body); (3)
+  flow preference: redeliver the EXISTING instance (redeliver-annotation
+  path) — `docs/OPERATOR.md`, "Redeliver". Spec:
+  `docs/specs/pr-carryover-one-pr-per-loop.md`.
 
 ### T-73 — a check's output never reaches the PR (the T-64 evidence gap)
 

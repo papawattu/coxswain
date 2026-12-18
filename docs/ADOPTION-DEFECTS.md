@@ -136,7 +136,15 @@ and became its own fix task (the slice with the same ID).
   T-111 (the distinct `StepBudgetExhausted` condition reason on the hold
   condition, the terminal Failed condition and the terminal Warning Event
   for the runner's step-budget exhaustion). The "re-run owed" residual
-  stays, owed with the next dogfood run that hits the limit.
+  stays, owed with the next dogfood run that hits the limit. Update
+  2026-12-18 (T-113 run 2, kind-ref, todo-app goal 1): the owed re-run did
+  NOT hit the limit — the Loop terminated `Failed reason=Stalled` (stall
+  detector, 3 identical verify failures; root cause T-113-D7) before any
+  step-budget exhaustion, and no `StepBudgetExhausted` condition appeared.
+  Budget consumed before termination: 1493 activeSeconds / 72 requests /
+  367897 prompt tokens / 13234 completion tokens (capture
+  loop-r2-final.json, `dogfood-todo-20261218-123228`). The re-run debt
+  stays with the next dogfood run that hits the limit.
 
 ### T-29 — PLAN.md cut at 4 KiB with no marker
 
@@ -402,12 +410,15 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Root cause (shown, not inferred, 0c2f172):** `spec.verify.preset: go` (the
   CRD default) expands to protected globs `[:(glob)**/*_test.go,
   :(glob)**/testdata/**, :(glob)go.mod, :(glob)go.sum]`
-  (`internal/tamper/tamper.go` goPresetGlobs). The base scaffold already
-  contains `go.mod` and `main_test.go`, and goal 1 requires the agent to add
-  automated tests (and, as a Go app, touch the module file). ANY change or
-  addition of `go.mod`/`go.sum`/`*_test.go` is flagged tampered → terminal
-  Failed. The goal-1 text is structurally incompatible with the default Go
-  preset.
+  (`internal/tamper/tamper.go` goPresetGlobs). The base repo at baseCommit
+  581a08a is a bare skeleton (`.gitignore` + `README.md` only — verified via
+  the GitHub API tree listing), so goal 1 REQUIRES the agent to CREATE
+  `go.mod` (the Go module file) and `*_test.go` (the automated tests the
+  goal demands). The tamper check flags any diff on a protected path,
+  additions included — the run-1 diff was exactly the two files the agent
+  created. ANY creation or change of `go.mod`/`go.sum`/`*_test.go` is
+  flagged tampered → terminal Failed. The goal-1 text is structurally
+  incompatible with the default Go preset.
 - **Slice:** unsliced (A1 intake).
 - **Proposed fix:** the procedure/sample should document the preset selection
   (and that `preset: none` keeps the tamper init running with only explicit
@@ -435,3 +446,73 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Status:** open (P2) — the run namespace is disposable (cleanup deletes it)
   and the operator state is recorded, so the guardrail was met in its
   namespace form; the snapshot half is unenforceable as installed.
+
+### T-113-D7 — verify toolchain older than sandbox toolchain + no check-output feedback on the iterate path: Go goal stalls on its own go.mod (P1)
+
+- **Symptom:** run 2 (Manual gate, `verify.preset: none`) terminated
+  `Failed=True reason=Stalled` at 15:01:37Z (Event
+  `Warning StallDetected loop/todo: "stall detector fired: 3 consecutive
+  identical verify failures (stallAction=Fail)"`). All three verify Jobs
+  (`todo-verify-{1,2,3}`) failed at `check-0` with the identical exit-1
+  output `go: go.mod requires go >= 1.26.12 (running go 1.26.11;
+  GOTOOLCHAIN=local)`; the tamper init exited 0 in all three (the D5
+  workaround held). No `StepBudgetExhausted` condition ever appeared (the
+  step budget was not hit; the stall detector terminated first). The agent
+  claimed `success` in iteration 3 (`status.progress.lastResultStatus` is
+  the agent claim status, `internal/controller/loop_s4_phase.go:591`) — its
+  own sandbox tests passed under its own toolchain.
+- **Root cause (shown, not inferred, 0c2f172):** two compounding defects.
+  (a) **Toolchain divergence:** the operator pins the verify check image to
+  a digest built when `golang:1.26` was Go 1.26.11 (`cmd/main.go:87`
+  `pinnedVerifyImage = "docker.io/library/golang:1.26@sha256:dd1390…"`,
+  confirmed in the verify Job spec: `check-0`/`check-1` run
+  `golang:1.26@sha256:dd1390…`, the error line reports `running go 1.26.11`;
+  `GOTOOLCHAIN=local` forbids a toolchain upgrade). The runner image is
+  built `FROM golang:1.26` FLOATING (`cmd/runner/Dockerfile`), and the
+  deployed runner `coxswain-runner:main-0c2f172` carries Go 1.26.12
+  (one-shot peek pod, `capture/sandbox-toolchain-r2.txt`: `go version
+  go1.26.12 linux/amd64`). `go mod init` in the sandbox writes
+  `go 1.26.12` into go.mod (final workspace, `capture/workspace-r2-final.txt`:
+  `module todo-app` / `go 1.26.12`), so EVERY `go test` in the verify image
+  is refused. The divergence is invisible to the agent: its own toolchain
+  runs the same checks green. (b) **Feedback gap on the default iterate
+  path:** the failed check's output reaches the agent only on the re-plan
+  path (`status.verify.lastFailureSummary` → `.coxswain/plan-feedback`,
+  `internal/controller/loop_verify_outcome_gates.go:660` +
+  `loop_approval.go:256-257`) — and even that channel is read by the
+  PLANNING prompt only (runner/phase.go planningPrompt, "REJECTION
+  FEEDBACK"); the implementing prompt reads goal + PLAN.md + memory +
+  commit-block only. The default `OnVerifyFailImplement` path
+  carries only the check name + exit code into
+  `status.progress.lastResultStatus` (`loop_verify_outcome_gates.go:633`)
+  — which the runner does not read (`runner/` never references
+  `lastResultStatus`), and the fresh-iteration implementing prompt contains
+  goal + plan + lessons only (`runner/phase.go` implementingPrompt;
+  the conversation is discarded on iteration change, `runner/phase.go`
+  A4). The agent therefore had no actionable signal across iterations 2-3
+  (workspace mtimes: go.mod untouched since 14:39; the agent probed
+  `.coxswain` for the check scripts at 14:59:26Z per the KubeArmor audit
+  stream) and repeated the same state → the stall detector correctly
+  terminated it.
+- **Slice:** unsliced (A1 intake). Operator code change (`cmd/main.go`
+  pin + runner prompt) — outside T-113 scope (spec: operator changes are a
+  separate devops task; AC9 requires the operator SHA unchanged before/after
+  the run).
+- **Proposed fix:** (1) align the toolchains — pin the verify check image
+  and the runner base to the SAME `golang` digest (or make the runner base
+  digest-pinned so `go mod init` cannot outdate the verifier); (2) feed the
+  failing check's name + exit code + output tail into the agent's next
+  implementing episode on the iterate path (write
+  `.coxswain/verify-feedback`, read it in implementingPrompt, mirroring the
+  re-plan path's plan-feedback channel) so a toolchain mismatch is
+  actionable; (3) document in the procedure that `go mod init` output must
+  be compatible with the verify image's Go until (1) lands.
+- **Status:** open (P1) — blocks A0 goal-1 delivery on the default Go path
+  (a Go goal on this repo cannot pass check-0 unless the agent independently
+  discovers and lowers the go directive, which the run's model demonstrably
+  could not across 3 iterations). Does not block the NEXT dogfood run in the
+  "Loop stuck / wrong plan / security bypass" sense: the Loop reached a
+  clean terminal state with the failure surfaced (Stalled condition +
+  StallDetected Event + `status.stallHistory`: 3 entries, identical
+  normalised check-output hash 180f14f7…), and a run can proceed with a
+  different stack or a plan-level directive constraint.

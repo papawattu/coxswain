@@ -21,9 +21,9 @@ const proxyPodListJSON = `{"kind":"List","items":[{"kind":"Pod","spec":{
     {"key":"node.kubernetes.io/unreachable","operator":"Exists","effect":"NoExecute","tolerationSeconds":300}]}}]}`
 
 // placementReader is a peek reader whose cluster has the given proxy pod list
-// (an error when ""), a succeeding peek pod, and which records the manifest it
-// creates.
-func placementReader(proxyList string, manifest *string) *peekWorkspaceReader {
+// (an error when ""), the given sandbox pod JSON (a "NotFound" error when
+// ""), a succeeding peek pod, and which records the manifest it creates.
+func placementReader(proxyList, sandboxPod string, manifest *string) *peekWorkspaceReader {
 	return &peekWorkspaceReader{
 		ns:          "ns",
 		runnerImage: "runner:1",
@@ -35,7 +35,10 @@ func placementReader(proxyList string, manifest *string) *peekWorkspaceReader {
 				}
 				return proxyList, nil
 			case slices.Contains(args, "loop1-sandbox"):
-				return "", errors.New("NotFound")
+				if sandboxPod == "" {
+					return "", errors.New("NotFound")
+				}
+				return sandboxPod, nil
 			case slices.Contains(args, "-l"):
 				return "peek-abc", nil
 			}
@@ -61,7 +64,7 @@ func parsePod(t *testing.T, manifest string) corev1.Pod {
 // ones), so it lands on a node that can attach the workspace volume.
 func TestPeekPodGetsLoopPlacement(t *testing.T) {
 	var manifest string
-	out, err := placementReader(proxyPodListJSON, &manifest).Read(context.Background(), "loop1", planPath)
+	out, err := placementReader(proxyPodListJSON, "", &manifest).Read(context.Background(), "loop1", planPath)
 	if err != nil || out != "the plan\n" {
 		t.Fatalf("Read: %q %v", out, err)
 	}
@@ -82,7 +85,7 @@ func TestPeekPodGetsLoopPlacement(t *testing.T) {
 // before (no nodeSelector, no tolerations) and still valid.
 func TestPeekPodWithoutPlacement(t *testing.T) {
 	var manifest string
-	if _, err := placementReader("", &manifest).Read(context.Background(), "loop1", planPath); err != nil {
+	if _, err := placementReader("", "", &manifest).Read(context.Background(), "loop1", planPath); err != nil {
 		t.Fatal(err)
 	}
 	pod := parsePod(t, manifest)
@@ -106,7 +109,33 @@ func TestParsePlacement(t *testing.T) {
 	}
 }
 
-// T-108: a peek pod that never ran says why: the newest Warning event, such as
+// T-108: when listing the proxy pod ERRORS (it is gone or unlistable), the
+// placement falls back to the Loop's sandbox pod, which the peek pod copies.
+const sandboxPodJSON = `{"kind":"Pod","spec":{
+  "nodeSelector":{"coxswain.io/sandbox":"true"},
+  "tolerations":[
+    {"key":"coxswain.io/sandbox","operator":"Equal","value":"true","effect":"NoSchedule"},
+    {"key":"node.kubernetes.io/not-ready","operator":"Exists","effect":"NoExecute","tolerationSeconds":300},
+    {"key":"node.kubernetes.io/unreachable","operator":"Exists","effect":"NoExecute","tolerationSeconds":300}]}}`
+
+func TestPeekPodSandboxFallback(t *testing.T) {
+	var manifest string
+	out, err := placementReader("", sandboxPodJSON, &manifest).Read(context.Background(), "loop1", planPath)
+	if err != nil || out != "the plan\n" {
+		t.Fatalf("Read: %q %v", out, err)
+	}
+	pod := parsePod(t, manifest)
+	if pod.Spec.NodeSelector["coxswain.io/sandbox"] != "true" || len(pod.Spec.NodeSelector) != 1 {
+		t.Errorf("nodeSelector = %v", pod.Spec.NodeSelector)
+	}
+	want := corev1.Toleration{Key: "coxswain.io/sandbox", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule}
+	if len(pod.Spec.Tolerations) != 1 || pod.Spec.Tolerations[0] != want {
+		t.Errorf("tolerations = %+v, want only %+v", pod.Spec.Tolerations, want)
+	}
+}
+
+// T-108: a peek pod that never ran says why: the last Warning event in
+// kubectl's list order, such as
 // a volume that can't attach on the node it was put on.
 func TestPendingReason(t *testing.T) {
 	p := &peekWorkspaceReader{ns: "ns", kubectlGetFn: func(_ context.Context, args ...string) (string, error) {

@@ -260,7 +260,9 @@ func (p *peekWorkspaceReader) pollPeekPodOutcome(ctx context.Context, podName st
 	return last, nil
 }
 
-// pendingReason is the newest Warning event of a pod that never ran, such as
+// pendingReason is the last Warning event in kubectl's list order (not
+// necessarily the newest: event names carry a hash, so the list is not
+// chronological) of a pod that never ran, such as
 // "AttachVolume.Attach failed ... does not contain driver rbd.csi.ceph.com" or
 // a FailedScheduling message (T-108); "" when there is none or it can't be read.
 func (p *peekWorkspaceReader) pendingReason(ctx context.Context, podName string) string {

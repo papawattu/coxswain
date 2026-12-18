@@ -74,7 +74,9 @@ var _ = Describe("T-83: deliver-auth tmpfs for the push container's curl config 
 		}
 
 		script := push.Command[2]
-		Expect(strings.Count(script, "-K "+deliverCurlConfig)).To(Equal(3), "every provider API curl reads the header from the config file")
+		// T-104: the count moved 3 -> 5 — the push script's new open-PR list and
+		// close-superseded curls read the header from the config file like the rest.
+		Expect(strings.Count(script, "-K "+deliverCurlConfig)).To(Equal(5), "every provider API curl reads the header from the config file")
 		Expect(script).NotTo(ContainSubstring("API_AUTH"))
 		Expect(script).NotTo(ContainSubstring("-c http.extraHeader"))
 	})

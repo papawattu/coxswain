@@ -196,11 +196,30 @@ checks exit 0), and found the defect below.
   per instance. If round 2 runs on a NEW Loop instance (recreated after a
   failed round), the new branch's lookup finds nothing, a second PR is
   opened, and the first PR — on the old-UID branch — is left open: nothing
-  closes the superseded PR. (Which case T-72 was — a new instance, or a
-  lookup miss on the same branch — needs that round's deliver Job log;
-  I84: not asserted.)
-- **Slice:** not filed — product decision first (carry the task's PR across
-  rounds, or close the superseded one).
+  closes the superseded PR. (Which case T-72 was — determined 2026-12-17:
+  the new-instance case; the round's deliver Job log is not obtainable,
+  I84 — see the T-72 case determination below.)
+- **T-72 case determination (I84, 2026-12-17):** the NEW-INSTANCE case.
+  The round-2 deliver Job log itself is not obtainable (the dogfood ran on
+  the hermes cluster, which is not reachable from the devbox, and the
+  2026-12-12/13 Job pods are long since GC'd); the case is determined from
+  the evidence still on record:
+  - PR #642 (round 1): head ref `aw/cox-builder-1/cox-builder-1-t-72-1-d646e413`,
+    delivery body "**Loop:** aw-coxswain/cox-builder-1-t-72-1".
+  - PR #649 (round 2): head ref `aw/cox-builder-1/cox-builder-1-t-72-2-6faa20c4`,
+    delivery body "**Loop:** aw-coxswain/cox-builder-1-t-72-2".
+  Round 2 delivered from a DIFFERENT Loop instance (different name and UID,
+  hence a different delivery branch), so the per-branch open-PR lookup for
+  the new branch could not match #642 — even a perfectly healthy lookup
+  would have found nothing and opened the second PR. This is the expected
+  new-instance case; it does not indict the fail-closed-lookup ruling's
+  premise (T-72 was not a same-branch lookup miss on a healthy API). Note
+  the dogfood flow named a NEW Loop per round (`-1`, `-2`, `-3`): the
+  same-name close-superseded ruling does not fire across differently-named
+  Loops (the invariant is per Loop name); the ruling-3 flow guidance
+  (redeliver the existing instance) is what keeps that flow from
+  accumulating PRs.
+- **Slice:** T-104 (2026-12-17).
 - **Proposed fix:** decide the intended behaviour. If a new instance per
   round is the norm: either (a) the deliver Job (or the orchestrator) closes
   the previous open PR of the same-named Loop when a new instance delivers,
@@ -209,15 +228,16 @@ checks exit 0), and found the defect below.
   the existing per-branch reuse already does the rest. If instead T-72 was a
   same-branch lookup miss, fix the lookup's failure mode (it fails open to
   `EXISTING=""` on any curl error).
-- **Status:** open (product decision; not yet sliced) — update 2026-12-17:
-  product decision made (PO): (1) the lookup must not fail open — a lookup
-  error is a bounded deliver retry, never a new PR; (2) a NEW instance of
-  the same-named Loop closes the previous open PR when it delivers (at most
-  one open PR per Loop name after delivery); (3) the flow prefers
-  redelivering the EXISTING instance (the redeliver-annotation path). Sliced
-  as `docs/specs/pr-carryover-one-pr-per-loop.md` (task id assigned by the
-  orchestrator); the T-72 case determination (new instance vs lookup miss)
-  runs inside the slice with the deliver Job log (I84).
+- **Status:** product decision made (PO, 2026-12-17): (1) the deliver
+  lookup is fail-closed — a lookup error is a bounded deliver retry
+  (ADR-0014 shape), never a new PR; (2) a new instance of the same-named
+  Loop closes the previous open PR(s) of that Loop (invariant: at most one
+  open PR per Loop name after a successful delivery; closure recorded in a
+  Loop Event and the new PR body); (3) flow preference: redeliver the
+  EXISTING instance (redeliver-annotation path) — `docs/OPERATOR.md`,
+  "Redeliver". Slice: T-104 (spec:
+  `docs/specs/pr-carryover-one-pr-per-loop.md`). Dated-closed at merge (the
+  T-26/T-49 pattern).
 
 ### T-73 — a check's output never reaches the PR (the T-64 evidence gap)
 

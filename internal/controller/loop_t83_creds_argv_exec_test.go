@@ -370,8 +370,8 @@ func TestT83DeliverPushCredsOffArgv(t *testing.T) {
 			}
 			shims.assertNoCredOnArgv(t)
 			shims.assertGitEnvHeader(t, "push origin", "0", "1")
-			if kCount != 3 {
-				t.Fatalf("push script has %d curl -K %s; want 3 (repo GET, PR lookup, PR create)", kCount, deliverCurlConfig)
+			if kCount != 5 {
+				t.Fatalf("push script has %d curl -K %s; want 5 (repo GET, PR lookup, open-PR list for the T-104 superseded check, superseded close, PR create)", kCount, deliverCurlConfig)
 			}
 
 			// AC2(b): the -K file holds exactly the header line; (d) mode 0600.

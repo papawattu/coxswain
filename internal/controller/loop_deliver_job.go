@@ -37,8 +37,13 @@
 //     target ref equals baseBranch or main/master), create the pull request
 //     via the provider API (provider inferred from the repo host:
 //     github.com -> GitHub, everything else -> Gitea-compatible; idempotent
-//     — an open PR for the branch is reused), and write
-//     {branch, commit, prNumber, prURL} to /dev/termination-log.
+//     — an open PR for the branch is reused, and any OTHER open PR whose
+//     head ref carries this Loop name's delivery-branch prefix is closed
+//     first (T-104: after a successful delivery, at most ONE open PR per
+//     Loop name; a lookup or close failure is fail-closed — a deliver error,
+//     never a duplicate PR)), and write
+//     {branch, commit, prNumber, prURL, superseded} to
+//     /dev/termination-log.
 //
 // Idempotency (one Job per verifiedCommit): the Job is named <loop>-deliver
 // and stamped with the coxswain.io/verified-commit annotation (D27-style).
@@ -46,7 +51,8 @@
 // propagation) and the reconcile requeues (the name is still taken until
 // the async delete lands); a Job for the same one is left alone and its
 // outcome is mapped. The PR create is idempotent on the provider side (the
-// push container reuses an open PR for the branch).
+// push container reuses an open PR for the branch, and closes the Loop
+// name's superseded open PRs first — T-104).
 //
 // Outcome read-back: the operator reads the push container's termination
 // message via its APIReader (pod-blind, like the S3/S4 read-backs) and
@@ -854,11 +860,17 @@ func settleDeliveryHold(loop *coxv1alpha1.Loop) bool {
 
 // deliverOutcome is the validated delivery outcome (the operator's record
 // for status.delivery + the Delivered condition).
+//
+// T-104: Superseded carries the superseded PRs the push CLOSED (the
+// one-open-PR-per-Loop-name invariant) — the operator records each in a
+// Loop Event (the closure record beside the delivered PR's durable
+// record, status.delivery).
 type deliverOutcome struct {
-	Branch   string
-	Commit   string
-	PRNumber int64
-	PRURL    string
+	Branch     string
+	Commit     string
+	PRNumber   int64
+	PRURL      string
+	Superseded []int64
 }
 
 // ensureDeliverJob builds (idempotently) the deliver Job for a Loop that
@@ -1487,12 +1499,14 @@ func deliverCurlAuthFlag(creds bool) string {
 // (NEVER --force; refusing a push whose target ref equals baseBranch or a
 // default branch — main/master, or the repo's default branch) and creates
 // the pull request via the provider API (idempotent: an open PR for the
-// branch is reused). Asserts the scratch clone's HEAD == the pinned
+// branch is reused; any OTHER open PR whose head ref carries this Loop
+// name's delivery-branch prefix is closed first — T-104's one-open-PR-per
+// Loop-name invariant). Asserts the scratch clone's HEAD == the pinned
 // verifiedCommit and pushes the pinned SHA explicitly (never "HEAD" — a
 // regression that leaves HEAD elsewhere is refused, not silently
 // delivered). Writes
-// {branch, commit, prNumber, prURL} to /dev/termination-log (prURL is the
-// provider's own html_url). Carries the
+// {branch, commit, prNumber, prURL} plus the optional superseded line to
+// /dev/termination-log (prURL is the provider's own html_url). Carries the
 // credential; does NOT mount the agent PVC.
 //
 // The API auth: for a GitHub delivery the Secret's PASSWORD is the Bearer
@@ -1567,12 +1581,40 @@ if [ "${REMOTE_SHA}" != "${PINNED}" ]; then
   exit 1
 fi`
 	}
-	existingUnit := `EXISTING=$(curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || EXISTING=""`
+	// T-104 (ruling 1): the open-PR lookup FAILS CLOSED — a lookup error
+	// (curl failing: an HTTP error, a timeout, a connection failure) is a
+	// deliver error, never a "no open PR": the old `|| EXISTING=""`
+	// degenerated a lookup blip into a duplicate PR create (the T-72 class,
+	// one task delivered as two PRs). OPEN_PRS is the ONE-page open-PR
+	// list for the superseded check (ruling 2); it fails closed the same
+	// way (a superseded PR left open would break the one-open-PR-per-Loop-
+	// name invariant).
+	existingUnit := `EXISTING=$(curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}") || { echo "deliver push: the open-PR lookup failed (curl error); refusing (fail-closed: a lookup blip must not open a duplicate PR — T-104)"; exit 1; }
+OPEN_PRS=$(curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open") || { echo "deliver push: the open-PR list (superseded check) failed (curl error); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }`
 	if needsProxy {
 		existingUnit = `pulls_lookup() {
   curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open&head=${OWNER}:${BRANCH}"
 }
-EXISTING=$(dpr_run pulls_lookup) || EXISTING=""`
+pulls_list() {
+  curl -sfS` + curlAuth + ` "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls?state=open"
+}
+EXISTING=$(dpr_run pulls_lookup) || { echo "deliver push: the open-PR lookup failed (curl error); refusing (fail-closed: a lookup blip must not open a duplicate PR — T-104)"; exit 1; }
+OPEN_PRS=$(dpr_run pulls_list) || { echo "deliver push: the open-PR list (superseded check) failed (curl error); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }`
+	}
+	// T-104 (ruling 2): close a superseded PR — an open PR for an EARLIER
+	// instance of this Loop name (identified by the head ref carrying this
+	// Loop name's delivery-branch prefix) — with a state=closed PATCH.
+	// Fail-closed: a failed close aborts the push before create/reuse (a
+	// superseded PR left open would break the invariant).
+	closeUnit := `  if ! curl -sfS` + curlAuth + ` -X PATCH -H "Content-Type: application/json" -d '{"state":"closed"}' "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls/${N}" >/dev/null; then
+    echo "deliver push: closing superseded PR ${N} (an earlier instance of Loop ${LOOP_NAME}) failed (see the pod log); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"
+    exit 1
+  fi`
+	if needsProxy {
+		closeUnit = `  pulls_close() {
+    curl -sfS` + curlAuth + ` -X PATCH -H "Content-Type: application/json" -d '{"state":"closed"}' "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls/${N}"
+  }
+  dpr_run pulls_close >/dev/null || { echo "deliver push: closing superseded PR ${N} (an earlier instance of Loop ${LOOP_NAME}) failed (see the attempt log above); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }`
 	}
 	createdUnit := `  CREATED=$(curl -sfS -X POST` + curlAuth + ` -H "Content-Type: application/json" -d "${PAYLOAD}" "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls") || { echo "deliver push: PR create failed (see API response)"; exit 1; }`
 	if needsProxy {
@@ -1588,6 +1630,14 @@ export GIT_TERMINAL_PROMPT=0
 SRC=` + deliverScratchPath + `
 REPO=` + shellQuote(repo) + `
 BRANCH=` + shellQuote(branch) + `
+# T-104: the Loop's own name + the delivery-branch prefix (the default
+# "coxswain/", or spec.delivery.branchPrefix). The superseded check closes
+# the open PRs whose head ref carries this Loop name's delivery-branch
+# prefix (BRANCH_PREFIX + LOOP_NAME): the delivery branch is
+# <prefix><loop-name>-<uid8> (I81), so any OTHER open PR whose head ref
+# starts with that prefix belongs to an earlier instance of this Loop name.
+LOOP_NAME=` + shellQuote(loop.Name) + `
+BRANCH_PREFIX=` + shellQuote(deliverBranchPrefix(loop)) + `
 BASE=` + shellQuote(base) + `
 PINNED=` + shellQuote(verified) + `
 API_BASE=` + shellQuote(apiBase) + `
@@ -1652,34 +1702,83 @@ if [ "${HEAD_SHA}" != "${PINNED}" ]; then
   exit 1
 fi
 ` + pushUnit + `
-# --- create the PR (idempotent: reuse an open PR for the branch).
-# Look for an existing open PR for the branch (reuse it — idempotent).
-# The lookup and the create both return the PR's html_url: the operator's
-# trust boundary is the provider's OWN URL (never one the script assembles).
+# --- create the PR (idempotent: reuse an open PR for the branch) and close
+# the superseded PRs for this Loop name (T-104, ruling 2). The invariant
+# after a successful delivery is at most ONE open PR per Loop name: every
+# open PR whose head ref carries this Loop name's delivery-branch prefix
+# but is NOT this branch belongs to an earlier instance of the same Loop
+# name (a Loop deleted and re-created with the same name) — it is closed
+# (state=closed) and recorded: the termination line superseded=<n,...>
+# (the operator records one Loop Event per closed PR) and, on the create
+# path, the new PR body's "supersedes #N, closed" line. The lookup FAILS
+# CLOSED (ruling 1): a failed or non-JSON lookup is a deliver error — a
+# swallowed lookup error must not degenerate to "no open PR" and open a
+# duplicate PR (the old "or empty EXISTING on error" degenerate, the T-72
+# class). A
+# failed close aborts before the create/reuse (a superseded PR left open
+# would break the invariant). The lookup and the create both return the
+# PR's html_url: the operator's trust boundary is the provider's OWN URL
+# (never one the script assembles).
 ` + existingUnit + `
 # Top-level JSON fields via python3 (no jq in the push image): number and
 # html_url come from the PR OBJECT ITSELF — a nested object (head/parent
 # repos, etc.) with its own number/html_url must not be picked (I53).
 # F96: the list item must be an open PR whose head.ref IS this branch —
 # the branch is passed in as sys.argv[1] (never spliced into the python
-# source). No match means empty output, so the script creates a PR.
+# source). T-104: a parse failure (non-JSON body, wrong shape, missing
+# field) is a deliver error, NOT an empty result — the old try/except:pass
+# degenerated a bad body to "no open PR" and created a
+# duplicate PR. No match (a valid list without this branch) means empty
+# output, so the script creates a PR.
 PR_NUM=$(printf '%s' "${EXISTING}" | tr -d '\n' | python3 -c 'import json,sys
-try:
-    branch=sys.argv[1]
-    a=json.load(sys.stdin)
-    pr=next((p for p in a if isinstance(p,dict) and p.get("head",{}).get("ref")==branch), None) if isinstance(a,list) else (a if isinstance(a,dict) and a.get("head",{}).get("ref")==branch else None)
-    print(int(pr["number"]) if pr is not None else "")
-except Exception:
-    pass' "${BRANCH}")
+branch=sys.argv[1]
+a=json.load(sys.stdin)
+if isinstance(a,dict):
+    a=[a]
+if not isinstance(a,list):
+    sys.exit(1)
+pr=next((p for p in a if isinstance(p,dict) and p.get("head",{}).get("ref")==branch), None)
+print(int(pr["number"]) if pr is not None else "")' "${BRANCH}") || { echo "deliver push: the open-PR lookup returned no valid PR list (non-JSON body); refusing (fail-closed: a lookup blip must not open a duplicate PR — T-104)"; exit 1; }
 PR_URL=$(printf '%s' "${EXISTING}" | tr -d '\n' | python3 -c 'import json,sys
-try:
-    branch=sys.argv[1]
-    a=json.load(sys.stdin)
-    pr=next((p for p in a if isinstance(p,dict) and p.get("head",{}).get("ref")==branch), None) if isinstance(a,list) else (a if isinstance(a,dict) and a.get("head",{}).get("ref")==branch else None)
-    u=pr.get("html_url") if pr is not None else None
-    print(u if isinstance(u,str) and "/pull" in u else "")
-except Exception:
-    pass' "${BRANCH}")
+branch=sys.argv[1]
+a=json.load(sys.stdin)
+if isinstance(a,dict):
+    a=[a]
+if not isinstance(a,list):
+    sys.exit(1)
+pr=next((p for p in a if isinstance(p,dict) and p.get("head",{}).get("ref")==branch), None)
+u=pr.get("html_url") if pr is not None else None
+print(u if isinstance(u,str) and "/pull" in u else "")' "${BRANCH}") || { echo "deliver push: the open-PR lookup returned no valid PR list (non-JSON body); refusing (fail-closed: a lookup blip must not open a duplicate PR — T-104)"; exit 1; }
+# --- T-104 (ruling 2): close the superseded PRs BEFORE the create/reuse.
+# The candidates are the open PRs (ONE page — one API call, no pagination:
+# the dogfood repo's open-PR count fits a page; see the T-104 spec's
+# rate-limit note) whose head ref starts with this Loop name's
+# delivery-branch prefix and is NOT this branch (this branch's PR, if any,
+# is reused — never closed).
+SUPP_PREFIX=${BRANCH_PREFIX}${LOOP_NAME}
+SUPP_CLOSED=
+SUPP_CANDIDATES=$(printf '%s' "${OPEN_PRS}" | tr -d '\n' | python3 -c 'import json,sys
+prefix=sys.argv[1]
+current=sys.argv[2]
+a=json.load(sys.stdin)
+if isinstance(a,dict):
+    a=[a]
+if not isinstance(a,list):
+    sys.exit(1)
+out=[]
+for p in a:
+    if not isinstance(p,dict):
+        continue
+    ref=(p.get("head") or {}).get("ref") or ""
+    if ref and ref != current and (ref == prefix or ref.startswith(prefix + "-")):
+        out.append(str(p["number"]))
+print(" ".join(out))' "${SUPP_PREFIX}" "${BRANCH}") || { echo "deliver push: the open-PR list (superseded check) returned no valid PR list (non-JSON body); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }
+for N in ${SUPP_CANDIDATES}; do
+` + closeUnit + `
+  echo "deliver push: closed superseded PR ${N} (an earlier instance of Loop ${LOOP_NAME})"
+  if [ -n "${SUPP_CLOSED}" ]; then SUPP_CLOSED="${SUPP_CLOSED},"; fi
+  SUPP_CLOSED="${SUPP_CLOSED}${N}"
+done
 if [ -n "${PR_NUM}" ]; then
   # An open PR for the branch: reuse it (idempotent) — an existing PR's body
   # is NOT updated by the operator (the operator's delivery evidence is the
@@ -1716,7 +1815,11 @@ else
   fi
   PLAN_FILE=${SRC}/plan.md
   PLAN_MAX=` + strconv.Itoa(deliverPlanMaxBytes) + `
-  export BRANCH BASE DRAFT TITLE_PREFIX PR_TITLE FACTS PLAN_FILE PLAN_MAX
+  # T-104 (ruling 2): the closures are recorded in the new PR body (one
+  # "supersedes #N, closed" line per closed PR — the durable record beside
+  # the Loop Events the operator emits per closure).
+  SUPERSEDED=${SUPP_CLOSED}
+  export BRANCH BASE DRAFT TITLE_PREFIX PR_TITLE FACTS PLAN_FILE PLAN_MAX SUPERSEDED
   PAYLOAD=$(python3 -c ` + shellQuote(deliverPushPayloadPython) + `)
   [ -n "${PAYLOAD}" ] || { echo "deliver push: the PR payload was not built (python3 json failed)"; exit 1; }
   # Gitea's PR create can reject a non-existent base branch; the push above
@@ -1750,6 +1853,11 @@ fi
   echo "commit=${PINNED}"
   echo "prNumber=${PR_NUM}"
   echo "prURL=${PR_URL}"
+  # T-104: the superseded PRs this push closed (empty = none): the operator
+  # parses the optional line strictly and records one Loop Event per
+  # closed PR (the closure record beside the delivered PR's durable
+  # record).
+  echo "superseded=${SUPP_CLOSED}"
 } > /dev/termination-log
 `
 	return corev1.Container{
@@ -1810,7 +1918,10 @@ var (
 // message STRICTLY (the operator's trust boundary for the delivery
 // evidence). The message is the push container's stdout written to
 // /dev/termination-log (the four lines: branch=, commit=, prNumber=,
-// prURL=). It is kubelet-recorded (not a claim), but the operator asserts:
+// prURL= — plus the OPTIONAL fifth line superseded=, the superseded PRs
+// the push closed — the one-open-PR-per-Loop-name invariant, T-104;
+// absent or empty means none). It is kubelet-recorded (not a claim), but
+// the operator asserts:
 //
 //   - the message is sized (<= deliverTermMsgMaxBytes).
 //   - branch == the delivery branch (<prefix><loop>).
@@ -1825,6 +1936,8 @@ var (
 //     from spec.workspace.repo. The PR page comes from the provider's own
 //     html_url (never assembled by the push script): a URL that names any
 //     other repo, or the wrong path segment, is rejected.
+//   - superseded (when non-empty) is a comma-separated list of positive PR
+//     numbers (each a positive integer, like prNumber).
 //
 // A malformed or foreign message is rejected (ok=false, non-nil error with
 // the specific validation failure). The operator treats a terminated push
@@ -1894,7 +2007,36 @@ func parseDeliverTermination(msg string, loop *coxv1alpha1.Loop) (deliverOutcome
 	if u.Path != wantPath {
 		return deliverOutcome{}, false, fmt.Errorf("prURL path %q does not match the provider's PR page path %q", u.Path, wantPath)
 	}
-	return deliverOutcome{Branch: branch, Commit: commit, PRNumber: prNum, PRURL: prURL}, true, nil
+	// superseded (T-104) is optional: the superseded PRs the push closed
+	// (the one-open-PR-per-Loop-name invariant). An empty value (the line
+	// present but nothing closed — or the line absent) means none; a
+	// malformed entry (not a positive PR number) is a malformed message.
+	var superseded []int64
+	if s := fields["superseded"]; s != "" {
+		for part := range strings.SplitSeq(s, ",") {
+			n, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || n <= 0 {
+				return deliverOutcome{}, false, fmt.Errorf("superseded %q is not a list of positive PR numbers", s)
+			}
+			superseded = append(superseded, n)
+		}
+	}
+	return deliverOutcome{Branch: branch, Commit: commit, PRNumber: prNum, PRURL: prURL, Superseded: superseded}, true, nil
+}
+
+// deliverSupersededEvents records one Loop Event per superseded PR the push
+// closed (T-104, ruling 2): each closure is recorded in the Loop's event
+// stream beside the delivered PR's durable record (status.delivery + the
+// Delivered event name the delivered PR; the Events name the closed ones —
+// an earlier instance of the same Loop name). No closure: no event.
+func deliverSupersededEvents(r *LoopReconciler, loop *coxv1alpha1.Loop, outcome deliverOutcome) {
+	if r.Recorder == nil {
+		return
+	}
+	for _, n := range outcome.Superseded {
+		r.Recorder.Eventf(loop, corev1.EventTypeNormal, "SupersededPRClosed",
+			"closed superseded PR %d (an earlier instance of Loop %s; one open PR per Loop name — T-104)", n, loop.Name)
+	}
 }
 
 // deliverJobPodSelector is the label selector the deliver pod NetworkPolicy
@@ -2185,6 +2327,10 @@ func (r *LoopReconciler) deliverReadbackChanged(ctx context.Context, loop *coxv1
 		r.Recorder.Eventf(loop, corev1.EventTypeNormal, "Delivered",
 			"delivered %s to branch %s (PR %d)", outcome.Commit, outcome.Branch, outcome.PRNumber)
 	}
+	// T-104: record each superseded PR the push closed (one event per
+	// closed PR — the closure record beside the delivered PR's durable
+	// record above).
+	deliverSupersededEvents(r, loop, outcome)
 	return true, nil
 }
 
@@ -2230,8 +2376,13 @@ func (r *LoopReconciler) ensureDeliverReadback(ctx context.Context, loop *coxv1a
 // ``` fence is closed by a plan line that carries three backticks, and every
 // line after it renders as ordinary markdown in the delivered PR body
 // (operator-looking headings, remote images, links, @mentions). Markdown
-// honours a longer fence, and the plan stays verbatim inside it. The python
+// honours a longer fence, and the plan stays verbatim inside it. T-104:
+// when the push closed superseded PRs (SUPERSEDED env, comma-separated PR
+// numbers — the one-open-PR-per-Loop-name invariant), the body gains one
+// "supersedes #N, closed" line per closed PR (the durable record in the PR
+// body beside the Loop Events the operator emits per closure; empty or
+// absent SUPERSEDED leaves the body unchanged). The python
 // source is a single Go double-quoted string literal (\n-escaped newlines,
 // \"-escaped quotes, and the backticks are just characters in the literal --
 // a Go raw string would terminate at the first backtick).
-const deliverPushPayloadPython = "import json, os\nfacts = os.environ.get(\"FACTS\", \"\")\nif not facts:\n    facts = \"Delivered by coxswain (facts unavailable)\"\ntry:\n    with open(os.environ[\"PLAN_FILE\"], \"rb\") as f:\n        raw = f.read()\nexcept OSError:\n    raw = b\"\"\nplan = raw.decode(\"utf-8\", \"replace\")\nplan_max = int(os.environ.get(\"PLAN_MAX\", \"16384\"))\nif len(plan) > plan_max:\n    cut = plan.rfind(\"\\n\", 0, plan_max)\n    if cut < 0:\n        cut = plan_max\n    plan = plan[:cut] + \"\\n(truncated: the plan exceeded the %d-byte cap)\" % plan_max\nlongest = 0\nrun = 0\nfor ch in plan:\n    if ch == \"`\":\n        run += 1\n        if run > longest:\n            longest = run\n    else:\n        run = 0\nfence = \"`\" * max(3, longest + 1)\nif not plan.strip():\n    plan_section = \"\\n---\\n\\n## Plan (written by the agent, untrusted)\\n\\n_(no plan recorded)_\"\nelse:\n    plan_section = \"\\n---\\n\\n## Plan (written by the agent, untrusted)\\n\\n\" + fence + \"markdown\\n\" + plan + \"\\n\" + fence\nbody = facts + plan_section + \"\\n\"\npayload = {\n    \"title\": os.environ[\"TITLE_PREFIX\"] + os.environ[\"PR_TITLE\"],\n    \"head\": os.environ[\"BRANCH\"],\n    \"base\": os.environ[\"BASE\"],\n    \"body\": body,\n    \"draft\": os.environ.get(\"DRAFT\", \"true\") == \"true\",\n}\nprint(json.dumps(payload))"
+const deliverPushPayloadPython = "import json, os\nfacts = os.environ.get(\"FACTS\", \"\")\nif not facts:\n    facts = \"Delivered by coxswain (facts unavailable)\"\ntry:\n    with open(os.environ[\"PLAN_FILE\"], \"rb\") as f:\n        raw = f.read()\nexcept OSError:\n    raw = b\"\"\nplan = raw.decode(\"utf-8\", \"replace\")\nplan_max = int(os.environ.get(\"PLAN_MAX\", \"16384\"))\nif len(plan) > plan_max:\n    cut = plan.rfind(\"\\n\", 0, plan_max)\n    if cut < 0:\n        cut = plan_max\n    plan = plan[:cut] + \"\\n(truncated: the plan exceeded the %d-byte cap)\" % plan_max\nlongest = 0\nrun = 0\nfor ch in plan:\n    if ch == \"`\":\n        run += 1\n        if run > longest:\n            longest = run\n    else:\n        run = 0\nfence = \"`\" * max(3, longest + 1)\nif not plan.strip():\n    plan_section = \"\\n---\\n\\n## Plan (written by the agent, untrusted)\\n\\n_(no plan recorded)_\"\nelse:\n    plan_section = \"\\n---\\n\\n## Plan (written by the agent, untrusted)\\n\\n\" + fence + \"markdown\\n\" + plan + \"\\n\" + fence\nbody = facts + plan_section + \"\\n\"\nsupp = os.environ.get(\"SUPERSEDED\", \"\")\nif supp:\n    parts = [p for p in supp.split(\",\") if p.strip()]\n    body = body + \"\\n\" + \"\\n\".join(\"supersedes #%s, closed\" % p for p in parts) + \"\\n\"\npayload = {\n    \"title\": os.environ[\"TITLE_PREFIX\"] + os.environ[\"PR_TITLE\"],\n    \"head\": os.environ[\"BRANCH\"],\n    \"base\": os.environ[\"BASE\"],\n    \"body\": body,\n    \"draft\": os.environ.get(\"DRAFT\", \"true\") == \"true\",\n}\nprint(json.dumps(payload))"

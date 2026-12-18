@@ -1,0 +1,229 @@
+# Live-homelab dogfood run (A0.1) — the guardrailed sample.
+#
+# This is the isolation + Loop bundle for ONE live-cluster dogfood run,
+# parameterised on the run namespace (guardrail 1, docs/DOGFOOD.md §2):
+#
+#   dogfood-<goal>-<TS>      e.g. dogfood-todo-20261218-120000
+#
+# It is NOT runnable as-is: every `<...>` value is a placeholder the run
+# fills from docs/DOGFOOD.md §2 step 2 (the namespace naming, the goal's repo,
+# the model endpoint for the run, the registries in scope). Every object
+# names the guardrail it implements:
+#
+#   Namespace        — guardrail 1: dedicated namespace; the Loop, its
+#                      pods, PVCs and Secrets live there and nowhere else.
+#   ResourceQuota    — guardrail 2: caps sized to ONE Loop + its verify
+#                      Job (not the cluster): a runaway run cannot starve
+#                      owner workloads (the vLLM nodes, ComfyUI, the
+#                      operator).
+#   NetworkPolicy    — guardrail 4 (the CNI fence, I265): default-deny
+#                      ingress + egress for every pod in the run namespace;
+#                      egress is allowed ONLY to DNS, the model endpoint,
+#                      the git host and the image registries — never to
+#                      owner workloads (see docs/DOGFOOD.md §2, guardrail 4,
+#                      for the negative control that pins this).
+#   Loop             — the run itself. Guardrail 3 (egress + secret
+#                      scoping) is carried by its fields: the
+#                      gitCredentialSecret is a per-run Secret scoped to
+#                      the goal's repo (fine-grained PAT, contents + PRs
+#                      R/W only), and spec.agent's endpoint is the model
+#                      only. Guardrail 5 (owner gate) is the label
+#                      `target: homelab` — a Loop with that note is the
+#                      owner's per-goal opt-in; kind-ref is the default
+#                      and nothing auto-targets this namespace.
+#
+# The run itself (provision, apply, watch, roll back, file defects) is
+# documented in docs/DOGFOOD.md §2 (the run) and §3 (capture + defect
+# intake) — including guardrails 5 (the owner gate) and 6 (snapshot +
+# rollback), which are procedure, not objects.
+#
+# Verification (this task, T-110): every object below passed
+# `kubectl apply --dry-run=server` against a cluster with the current
+# CRDs — see the T-110 PR for the cluster, SHA and outputs. NOTHING here
+# was applied to the live cluster by this task (guardrail 5: the live
+# run is a separate, owner-gated task).
+#
+# Apply order (dry-run FIRST, then two applies — a dependent object
+# applied before its namespace is Active fails with NotFound, and kubectl
+# does not retry that):
+#
+#   kubectl apply --dry-run=server -f <rendered>          # per object,
+#                                                         # ns present
+#   kubectl apply -f <rendered>                           # Namespace only
+#   kubectl wait ns <RUN-NAMESPACE> --for=condition=Active --timeout=60s
+#   kubectl apply -f <rendered>                           # re-apply: the
+#                                                         # dependents pass
+#                                                         # (idempotent)
+#
+# It is applied by path only (not part of `kubectl apply -k config/samples/`;
+# it is deliberately absent from config/samples/kustomization.yaml): it is
+# parameterised (the <...> placeholders), so a blind `-k` apply would ship
+# unrendered names, and it targets the live cluster under the A0.1 owner
+# gate — the run renders it first (docs/DOGFOOD.md §2).
+---
+# Guardrail 1 — dedicated namespace. <RUN-NAMESPACE> = dogfood-<goal>-<TS>.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: <RUN-NAMESPACE>
+---
+# Guardrail 2 — ResourceQuota, sized to one Loop + its verify Job:
+# the run's pods (agent sandbox + proxies, verify Job, checkpoint Job),
+# the workspace PVC (1Gi default, spec.workspace.sizeLimit can raise it —
+# cap it here) and the agent/verify scratch (tmpSizeLimit 4Gi each).
+# A goal that needs more raises the quota in its own run plan (recorded in
+# the capture) — the quota is never raised to "the cluster".
+#
+# No count.* keys: count-based quotas are rejected by some API server
+# versions ("must be a standard resource for quota" — T-110's dry run
+# showed this on a kind v1.37.0 cluster); the pods/CPU/memory/storage
+# caps above are the operative guardrail.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: dogfood-quota
+  namespace: <RUN-NAMESPACE>
+spec:
+  hard:
+    pods: "10"
+    requests.cpu: "4"
+    limits.cpu: "4"
+    requests.memory: 16Gi
+    limits.memory: 16Gi
+    persistentvolumeclaims: "4"
+    requests.storage: 16Gi
+---
+# Guardrail 4 — the CNI fence (I265), in operational form.
+#
+# podSelector {} + policyTypes [Ingress, Egress]: EVERY pod in the run
+# namespace — including the agent sandbox, the proxies the operator
+# creates for the Loop, and the verify Job — has:
+#
+#   - NO ingress (a dogfood pod is a client, not a service endpoint),
+#   - egress ONLY to the four allow rules below. Anything else — owner
+#     workloads on the LAN (the .20 vLLM LB is the ONLY allowed owner
+#     service, and only on its model port), other namespaces' services,
+#     the kubernetes API from a pod the operator would not create — is
+#     denied by the default.
+#
+# The operator's per-Loop egress proxy (J5b) already narrows the agent
+# pod's egress to its allowlist (ADR-0007/0008); this policy is the
+# NAMESPACE-level fence around the whole run, so a defect in the
+# per-Loop policy cannot reach owner workloads either.
+#
+# Negative control (T-110 AC4, in the PR): the rendered egress section
+# contains exactly these four allow rules and no rule that would allow
+# owner workloads — no owner-CIDR beyond the single model-host /32,
+# no namespaceSelector/serviceSelector peer into another namespace,
+# no catch-all ipBlock 0.0.0.0/0.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dogfood-fence
+  namespace: <RUN-NAMESPACE>
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    # 1. DNS — cluster resolution (the egress proxy resolves its
+    #    allowlist names; the runner resolves the git host). No `to`:
+    #    any destination on 53 (kube-dns answers in-cluster).
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. The model endpoint — the ONLY owner service a run may touch,
+    #    on its model port only. <MODEL-CIDR>:<MODEL-PORT> is the run's
+    #    model (e.g. the lab vLLM load balancer 192.168.1.20/32:8000).
+    #    `ports` is a sibling of `to` (the API rejects `to[].ports`).
+    - to:
+        - ipBlock:
+            cidr: <MODEL-CIDR> # e.g. 192.168.1.20/32
+      ports:
+        - protocol: TCP
+          port: <MODEL-PORT> # e.g. 8000
+    # 3. The git host — the goal's repo only (the token in
+    #    gitCredentialSecret is scoped to that repo; guardrail 3).
+    #    <GIT-CIDR> is the repo host's address at run time (re-resolve
+    #    per run; a CNI with FQDN support may prefer a dnsName rule —
+    #    document the substitution in the capture).
+    - to:
+        - ipBlock:
+            cidr: <GIT-CIDR> # e.g. github.com at run time
+      ports:
+        - protocol: TCP
+          port: 443
+    # 4. The image registries the sandbox pulls from (runner/verify
+    #    images). In-cluster pulls are done by the kubelet from the node
+    #    network (outside this policy), so this rule guards the
+    #    in-namespace pulls and any image work the run does itself.
+    - to:
+        - ipBlock:
+            cidr: <REGISTRY-CIDR> # e.g. ghcr.io / docker.io at run time
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The run itself (guardrails 3 + 5 live on its fields/label).
+#
+# Guardrail 3 — egress + secret scoping: gitCredentialSecret is a
+# per-run Secret holding a fine-grained PAT scoped to the goal's repo
+# (contents R/W + pull requests R/W — the todo-app PAT shape, A0 goal 1);
+# spec.agent names the model endpoint only.
+#
+# Guardrail 5 — owner gate: the `target: homelab` label is the recorded
+# opt-in note; a Loop without an owner-approved goal never gets this
+# label, and nothing auto-targets the live cluster.
+apiVersion: coxswain.wattu.com/v1alpha1
+kind: Loop
+metadata:
+  name: <GOAL> # e.g. todo (short; the run namespace carries the TS)
+  namespace: <RUN-NAMESPACE>
+  labels:
+    target: homelab
+spec:
+  # Placeholder — the verbatim goal (a real task on the owner repo, not
+  # a planted sample; docs/DOGFOOD.md §2 step 1: the owner approves the goal).
+  goal: >-
+    PLACEHOLDER — the goal verbatim, e.g. "build the basic CRUD todo app
+    (list, add, toggle, delete) in papawattu/todo-app so the app's own
+    test suite and the smoke check pass".
+  workspace:
+    # The goal's repo (placeholder: the run's real repo + ref).
+    repo: https://github.com/OWNER/GOAL-REPO.git
+    ref: main
+    # Per-run scoped token (guardrail 3); the Secret is created in
+    # <RUN-NAMESPACE> before the Loop (docs/DOGFOOD.md §2 step 2).
+    gitCredentialSecret: github-cred
+    # The A0.2 step-4 lesson (T-68): a compile-sized workspace fills the
+    # 1Gi default — set the size for the goal's build (capped by the
+    # quota's storage above).
+    sizeLimit: 4Gi
+  verify:
+    # Placeholder: the goal's OWN test command (from the goal's README),
+    # plus a smoke check — NOT coxswain's lint (that is coxswain's own
+    # dogfood convention).
+    acceptanceChecks:
+      - <THE-GOAL-TEST-COMMAND> # e.g. go test ./...
+      - <THE-SMOKE-CHECK> # e.g. the app's own smoke script
+    preset: go
+    # A0.2 step 4 (T-20): the 1Gi default verify scratch evicts a
+    # `go build ./...` of a real repo — 4Gi is the probe-proven size.
+    tmpSizeLimit: 4Gi
+  agent:
+    # The model (placeholders: the run's endpoint + key Secret).
+    modelEndpoint: <MODEL-HOST:PORT> # e.g. 192.168.1.20:8000
+    endpointSecretRef: model-endpoint-key # Secret in <RUN-NAMESPACE>
+    model: <MODEL> # e.g. qwen3.8-27b
+    # A0.2 step 4 (T-26): 4Gi scratch, proven by the probe.
+    tmpSizeLimit: 4Gi
+  loop:
+    # The token/step budget guardrail: a real-repo goal that needs more
+    # than these bounds is a defect signal — record it, don't silently
+    # extend the budget (A0 goal 1 spec).
+    maxSteps: 25
+    maxIterations: 5

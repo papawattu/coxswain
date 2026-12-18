@@ -668,7 +668,8 @@ timeout or reduce the load or the context size. The retry count and backoff base
 cap without a final answer exits blocked ("maxSteps reached without a
 final answer"); the operator's bounded PhaseBlocked hold counts that and
 fails the Loop after 3 distinct blocked terminations rather than restarting
-forever. A goal that needs a longer agent session (a big plan, a long
+forever — with `reason=StepBudgetExhausted` (T-111) so the remedy (raise
+`spec.loop.maxSteps` or shrink the goal) is readable from the reason. A goal that needs a longer agent session (a big plan, a long
 implement phase) gets `spec.loop.maxSteps: 100`, not a rebuilt runner image.
 
 ## 9. Calico + KubeArmor VM (both gates enforcing)

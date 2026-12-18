@@ -1545,7 +1545,11 @@ spec:
                   hold the Loop forever with no visible reason. The count makes the
                   hold visible and bounded: attempts below the bound are held (with the
                   PhaseBlocked condition); at the bound the Loop fails terminally with
-                  the distinct PhaseBlocked reason (the F6/I65 pattern). It is removed
+                  the distinct PhaseBlocked reason (the F6/I65 pattern) — or the
+                  distinct StepBudgetExhausted reason when the episode's blocked claims
+                  are the runner's step-budget exhaustion (T-111: a consumer reading the
+                  reason can tell "raise spec.loop.maxSteps or shrink the goal" from
+                  "fix the workspace"). It is removed
                   when the episode resolves (a success claim, or a special-case claim
                   that takes over the hold) and, on any terminal failure by ANOTHER
                   reason, cleared with the stale surface; when the bound itself fails

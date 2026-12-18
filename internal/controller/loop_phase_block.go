@@ -37,9 +37,10 @@ func (r *LoopReconciler) clearStalePhaseBlockSurface(ctx context.Context, loop *
 			c := &loop.Status.Conditions[i]
 			if c.Type == string(coxv1alpha1.LoopPhaseFailed) &&
 				c.Status == metav1.ConditionTrue &&
-				c.Reason == phaseBlockConditionReason {
-				// The bound's own terminal record: the count is the audit
-				// trail, and the condition is already cleared.
+				isPhaseBlockTerminalReason(c.Reason) {
+				// The bound's own terminal record (the general PhaseBlocked
+				// reason or the T-111 StepBudgetExhausted one): the count is
+				// the audit trail, and the condition is already cleared.
 				return false
 			}
 		}
@@ -75,13 +76,36 @@ const (
 	// phaseBlockConditionReason is the condition reason for the PhaseBlocked
 	// condition and for the terminal Failed condition the bound exhaustion
 	// writes (the F6 convention: the Failed condition's reason names the
-	// distinct failure class).
+	// distinct failure class) — for a general blocked episode. A step-budget
+	// episode carries stepBudgetExhaustedReason instead (T-111).
 	phaseBlockConditionReason = "PhaseBlocked"
 
 	// phaseBlockFailedEventReason is the Warning Event reason on the
 	// terminal transition (I90: every state change has an Event; the
-	// transition into the hold uses phaseBlockConditionReason).
+	// transition into the hold uses phaseBlockConditionReason, or
+	// stepBudgetExhaustedReason for a step-budget episode — T-111).
 	phaseBlockFailedEventReason = "PhaseBlockFailed"
+
+	// stepBudgetExhaustedReason (T-111) is the distinct condition reason for
+	// the runner's step-budget exhaustion: when the episode's blocked claims
+	// carry the runner's one-line maxSteps refusal, the PhaseBlocked hold
+	// condition (below the bound), the hold Warning Event, the terminal
+	// Failed condition (in place of phaseBlockConditionReason) and the
+	// terminal Warning Event (in place of phaseBlockFailedEventReason) all
+	// carry it. A consumer reading status.conditions[].reason then tells
+	// "raise spec.loop.maxSteps or shrink the goal" (the remedy documented
+	// in docs/OPERATOR.md) apart from "fix the workspace" (the I47
+	// commit-cap case) without parsing the message, which keeps the
+	// runner's one-line reason in either case.
+	stepBudgetExhaustedReason = "StepBudgetExhausted"
+
+	// stepBudgetBlockedReason is the runner's one-line blockedReason for a
+	// run that reaches its model-round budget (COX_MAX_STEPS) without a
+	// final answer (the literal at runner/runner.go:764; documented at
+	// runner/cmd/main.go:35). Matching it on the claim is what gives the
+	// exhaustion its own reason (T-111, option 1: the runner's stable reason
+	// string, no claim schema change).
+	stepBudgetBlockedReason = "maxSteps reached without a final answer"
 
 	// phaseBlockMaxAttempts is the bound: the DISTINCT blocked terminations
 	// counted for one phase+iteration episode before the Loop fails
@@ -107,6 +131,27 @@ const (
 // PhaseBlocked machinery.
 func isModelUnavailableClaim(claim *PhaseClaim) bool {
 	return claim.Status == claimBlocked && strings.Contains(claim.BlockedReason, "ModelUnavailable")
+}
+
+// isStepBudgetBlockedClaim (T-111) reports whether the claim is the
+// runner's step-budget exhaustion: a blocked claim whose reason carries
+// the runner's one-line maxSteps refusal. Such an episode is handled by the
+// same bounded hold (count, bound, terminal failure) but carries the
+// distinct stepBudgetExhaustedReason on the hold condition and the terminal
+// Failed condition (in place of phaseBlockConditionReason) and on the
+// terminal Warning Event (in place of phaseBlockFailedEventReason).
+func isStepBudgetBlockedClaim(claim *PhaseClaim) bool {
+	return claim.Status == claimBlocked &&
+		strings.Contains(claim.BlockedReason, stepBudgetBlockedReason)
+}
+
+// isPhaseBlockTerminalReason (T-111) reports whether a terminal Failed
+// condition's reason is one of the bounded-hold terminal records: the
+// general phaseBlockConditionReason or the stepBudgetExhaustedReason. It
+// keeps clearStalePhaseBlockSurface from clearing the bound's own terminal
+// record (and its phaseBlock audit trail) for either reason.
+func isPhaseBlockTerminalReason(reason string) bool {
+	return reason == phaseBlockConditionReason || reason == stepBudgetExhaustedReason
 }
 
 // phaseBlockEpisode is the count's key: the blocked-claim episode the
@@ -158,7 +203,13 @@ func phaseBlockMessage(reason string) string {
 //     phase + Failed condition reason PhaseBlocked + the PhaseBlockFailed
 //     Warning Event + the PhaseBlocked condition cleared, the Failed
 //     condition carrying the durable record — F6's AgentFailed handling
-//     mirrored).
+//     mirrored). T-111: a step-budget episode (isStepBudgetBlockedClaim —
+//     the runner's one-line maxSteps refusal) gets the distinct
+//     StepBudgetExhausted reason on the hold condition, the hold Event, the
+//     terminal Failed condition and the terminal Event instead; every other
+//     blocked reason keeps PhaseBlocked / PhaseBlockFailed exactly as
+//     before, and the runner's one-line reason stays in the message in both
+//     cases.
 //   - any other (success) claim for the phase: the condition is cleared and
 //     the episode count removed (the hold is resolved). The advance itself
 //     is recordPhaseClaim's business, exactly as before.
@@ -237,17 +288,30 @@ func (r *LoopReconciler) applyPhaseBlockedSurfacing(ctx context.Context, loop *c
 	pb = loop.Status.PhaseBlock
 	msg := phaseBlockMessage(claim.BlockedReason)
 
+	// T-111: the reason the episode's surfaces carry. A step-budget
+	// episode (the runner's one-line maxSteps refusal) gets the distinct
+	// StepBudgetExhausted reason on the hold condition and the terminal
+	// Failed condition (in place of PhaseBlocked) and on the terminal
+	// Event (in place of PhaseBlockFailed); every other blocked reason
+	// keeps the general reasons (the I47 commit-cap behaviour, unchanged).
+	condReason := phaseBlockConditionReason
+	termEventReason := phaseBlockFailedEventReason
+	if isStepBudgetBlockedClaim(claim) {
+		condReason = stepBudgetExhaustedReason
+		termEventReason = stepBudgetExhaustedReason
+	}
+
 	// A: the condition + one Warning Event per transition into True. The
 	// Event is emitted BEFORE the status write (the PlanHashMismatch
 	// convention: if the status update conflicts, the requeue re-reads the
 	// claim; the Event is a diagnostic, never a gate input).
 	if !conditionTruePresent(loop, coxv1alpha1.PhaseBlockedCondition) {
 		if r.Recorder != nil {
-			r.Recorder.Eventf(loop, corev1.EventTypeWarning, phaseBlockConditionReason,
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, condReason,
 				"phase %s blocked: %s", claim.ObservedPhase, msg)
 		}
 	}
-	setCondition(loop, coxv1alpha1.PhaseBlockedCondition, metav1.ConditionTrue, phaseBlockConditionReason, msg)
+	setCondition(loop, coxv1alpha1.PhaseBlockedCondition, metav1.ConditionTrue, condReason, msg)
 
 	if pb.Attempts >= phaseBlockMaxAttempts {
 		// The bounded hold is exhausted. The remedy for a blocked claim is
@@ -255,19 +319,20 @@ func (r *LoopReconciler) applyPhaseBlockedSurfacing(ctx context.Context, loop *c
 		// it itself (unlike a sandbox infra failure, a blocked claim means
 		// the RUNNER RAN and chose to hold; recreating the sandbox re-runs
 		// the same work and re-produces the same refusal). Fail the Loop
-		// terminally with the distinct reason (the F6/I65 pattern): a
-		// Failed phase + the Failed condition (reason PhaseBlocked, the
-		// offender in the message) + the PhaseBlockFailed Warning Event,
-		// and clear the PhaseBlocked condition (the Failed condition is the
-		// durable record, mirroring F6). The count itself is kept on the
-		// status (status.phaseBlock) as the audit trail of the episode.
+		// terminally with the distinct reason (the F6/I65 pattern: PhaseBlocked
+		// for a general episode, StepBudgetExhausted for a step-budget one,
+		// T-111 — the offender in the message either way) + the terminal
+		// Warning Event (PhaseBlockFailed / StepBudgetExhausted), and clear
+		// the PhaseBlocked condition (the Failed condition is the durable
+		// record, mirroring F6). The count itself is kept on the status
+		// (status.phaseBlock) as the audit trail of the episode.
 		if r.Recorder != nil {
-			r.Recorder.Eventf(loop, corev1.EventTypeWarning, phaseBlockFailedEventReason,
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, termEventReason,
 				"phase %s held by a blocked claim %d times; failing the Loop: %s",
 				claim.ObservedPhase, pb.Attempts, msg)
 		}
 		setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
-			phaseBlockConditionReason,
+			condReason,
 			fmt.Sprintf("phase %s held by a blocked claim %d times: %s", claim.ObservedPhase, pb.Attempts, msg))
 		clearCondition(loop, coxv1alpha1.PhaseBlockedCondition)
 		loop.Status.Phase = coxv1alpha1.LoopPhaseFailed

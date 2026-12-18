@@ -1113,7 +1113,9 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// PhaseBlocked condition + one Warning Event per transition (A), and
 		// bound it: the blocked claims for the same phase+iteration episode
 		// are counted and, at the bound, the Loop fails terminally with the
-		// distinct PhaseBlocked reason (C — the F6/I65 pattern). It runs
+		// distinct PhaseBlocked reason (C — the F6/I65 pattern) — or the
+		// distinct StepBudgetExhausted reason for a step-budget episode (the
+		// runner's maxSteps refusal, T-111). It runs
 		// BEFORE recordPhaseClaim so the terminal path records no progress
 		// and advances nothing, and AFTER the PlanMismatch/PlanChanged
 		// branches so those special cases keep their own handling (their
@@ -1123,7 +1125,8 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		if terminal, blockChanged := r.applyPhaseBlockedSurfacing(ctx, loop, claim); terminal {
 			// Terminal: the Loop is Failed in place. No progress write, no
 			// advance, no applyModelAvailableCondition — the Failed condition
-			// and the PhaseBlockFailed Event are the record.
+			// and the terminal Event (PhaseBlockFailed, or StepBudgetExhausted
+			// for a step-budget episode — T-111) are the record.
 			return false, true, ""
 		} else {
 			changed = changed || blockChanged

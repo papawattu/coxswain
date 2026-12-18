@@ -298,3 +298,140 @@ BEFORE capture).
   build cache regrows to the same ~1.4G in the same scratch, and the root
   lint took 595s instead of 66s.
 - **Status:** fixed by T-78 (#655, 457c642, 2026-12-14; not yet in a release).
+
+## Run 2026-12-18: A0.1 first live-homelab dogfood run (T-113, kind-ref, papawattu/todo-app)
+
+First run that consumes the T-110 procedure (`docs/DOGFOOD.md`) + guardrailed
+sample (`config/samples/dogfood-homelab.yaml`) end to end, on kind-ref (lab VM
+192.168.1.62), owner-opted (PO stood in for the owner). Goal: A0 goal 1 (the
+basic CRUD todo app). Two runs, one capture directory (the AC3 shape): run 1
+Failed (`TamperedVerify`, root-caused below, D5) and run 2 re-run with the
+corrections (Manual plan gate armed, `verify.preset: none`). The full evidence
+capture (operator logs, verify pod init statuses, quota before/after, fence
+resolution, the run-2 plan text and the pinned acceptance checks) lives in the
+builder's capture dir and is cited in the T-113 done-mail.
+
+### T-113-D1 — the T-110 procedure and guardrailed sample omit the D102 per-namespace Secret opt-in
+
+- **Symptom:** a run following `docs/DOGFOOD.md` + `config/samples/dogfood-homelab.yaml`
+  verbatim holds the Loop Pending: `SecretsUsable=False reason=NamespaceNotEnabled`
+  ('the operator may not read Secrets in namespace <run-ns>; the D102
+  per-namespace opt-in is missing'). Demonstrated on kind-ref at ~12:59 UTC: the
+  run held at Pending until the opt-in was applied by hand.
+- **Root cause:** the D102 opt-in (a per-run-namespace RoleBinding
+  `coxswain-secret-reader` → `coxswain-coxswain-secret-reader` plus the
+  `coxswain.io/usable=true` label on each Secret the Loop names) is not in the
+  procedure or the sample; the sample ships the Secrets and references them, but
+  nothing enables the operator to read them in the run namespace.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** add the D102 opt-in to the T-110 procedure and the
+  guardrailed sample (or render the RoleBinding/labels from the install), so a
+  guarded run following the documented procedure does not hold at Pending.
+- **Status:** open — workaround applied in the run (RoleBinding + labels,
+  recorded in the capture); the procedure/sample still omit the step.
+
+### T-113-D2 — operator-managed clone/deliver Jobs declare no resources; the sample quota counts them (P1)
+
+- **Symptom:** the `todo-clone` Job's pods were never created under the
+  guardrailed sample's ResourceQuota (8+ FailedCreate events over ~13 min, then
+  DeadlineExceeded; Job failed): `failed quota: dogfood-quota: must specify
+  limits.cpu for: clone; limits.memory for: clone; requests.cpu; requests.memory`.
+- **Root cause (shown, not inferred):** at 0c2f172
+  `internal/controller/loop_clone_job.go` declares no
+  `corev1.ResourceRequirements` on the clone container (nor the fence-wait
+  init); `loop_deliver_job.go` is the same — while `loop_controller.go`,
+  `loop_dns_forwarder.go`, `loop_sandbox_fence_wait.go` and
+  `loop_verify_job.go` do declare resources. The sample's quota (guardrail 2)
+  counts requests/limits cpu+memory, so every resource-less pod in the run
+  namespace is Forbidden.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** declare default resources on the operator-managed Job pods
+  (clone, deliver), or ship a count-only quota in the sample — owner decision.
+- **Status:** open (P1) — workaround applied in the run (quota merge-patched to
+  drop the four cpu/mem keys; quota before/after in the capture); the operator
+  and the sample are unchanged.
+
+### T-113-D3 — KubeArmor agent DaemonSet cannot schedule on the tainted control plane (P1)
+
+- **Symptom:** `PolicyEnforced=False reason=NodeNotEnforcing` held the sandbox
+  Suspended (D30 fail-closed) for ~18 min; the KubeArmor bpf DaemonSet reported
+  DESIRED=2 of 3 nodes — no agent pod on the control plane.
+- **Root cause (shown, not inferred):** all 3 kind-ref nodes carry the full
+  `kubearmor.io/*` label set (incl. `enforcer=bpf`), but the KubeArmor bpf
+  DaemonSet has a nodeSelector on that set and NO tolerations, so it cannot
+  schedule on the `node-role.kubernetes.io/control-plane:NoSchedule`-tainted
+  control plane. As installed, kind-ref can never pass the D30 gate for any
+  Loop whose sandbox lands on the control plane (and the labels are identical on
+  all nodes, so there is no worker-only pin to fall back to).
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** add the control-plane toleration to the KubeArmor agent
+  DaemonSet in the install (applied by hand in the run, recorded), or pin the
+  operator to worker nodes with `--loop-node-selector` where such a label
+  exists.
+- **Status:** open (P1) — workaround applied in the run (DS toleration patched
+  ~13:47 UTC; agent Ready ~13:49Z; `PolicyEnforced=True` seconds later); the
+  install artifact is unchanged.
+
+### T-113-D4 — the guardrailed sample ships without the owner gate: `approval.mode` defaults to Auto (P1-equivalent)
+
+- **Symptom:** run 1 passed `Planning -> Implementing` with no plan, no hold and
+  no approval (`status.plan=None`, `planAttempt=0`; the operator log is silent
+  on plans between the phase timestamps). Guardrail 5 (owner gate) was not
+  exercised at all.
+- **Root cause (shown, not inferred, 0c2f172):**
+  `api/v1alpha1/loop_types.go:33-36` — "ApprovalModeAuto is the default: no
+  approval hold"; `internal/controller/loop_s4_phase.go:690` gates the
+  Planning→Implementing hold only when `approvalMode(loop)==Manual`. The
+  guardrailed sample and the T-110 procedure set no `approval.mode`, so a run
+  following the documented procedure executes with NO owner approval of the
+  plan.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** set `spec.approval.mode: Manual` in the guardrailed sample
+  (and name the gate in the procedure), so a guarded run holds for owner plan
+  approval by default; document that Auto mode deliberately skips the gate.
+- **Status:** open (P1-equivalent guardrail gap) — workaround applied in the
+  run (run 2 applied with `approval.mode: Manual`; the gate held at
+  `AwaitingApproval` from 14:26:42Z, demonstrated).
+
+### T-113-D5 — the Go verify preset's protected globs make goal 1 undeliverable (TamperedVerify)
+
+- **Symptom:** run 1 failed terminal `Failed=True reason=TamperedVerify`
+  ('a protected path changed between baseCommit and verifiedCommit'); the
+  verify init container `tamper` exited 1 with 'tamper: protected paths
+  changed: go.mod, main_test.go'; the acceptance checks never ran.
+- **Root cause (shown, not inferred, 0c2f172):** `spec.verify.preset: go` (the
+  CRD default) expands to protected globs `[:(glob)**/*_test.go,
+  :(glob)**/testdata/**, :(glob)go.mod, :(glob)go.sum]`
+  (`internal/tamper/tamper.go` goPresetGlobs). The base scaffold already
+  contains `go.mod` and `main_test.go`, and goal 1 requires the agent to add
+  automated tests (and, as a Go app, touch the module file). ANY change or
+  addition of `go.mod`/`go.sum`/`*_test.go` is flagged tampered → terminal
+  Failed. The goal-1 text is structurally incompatible with the default Go
+  preset.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** the procedure/sample should document the preset selection
+  (and that `preset: none` keeps the tamper init running with only explicit
+  `protectedPaths`), or the sample should set `verify.preset: none` for a
+  goal that must add tests; a goal text that requires test changes cannot run
+  under the default Go preset as written.
+- **Status:** open — workaround applied in the run (run 2 applied with
+  `verify.preset: none`; the F60 Go canary subversion negative control is ABSENT
+  in run 2, recorded).
+
+### T-113-D6 — no VolumeSnapshotClass for rancher.io/local-path: checkpoints unenforceable (P2)
+
+- **Symptom:** `CheckpointsAvailable=False reason=NoSnapshotClassForDriver` —
+  'no VolumeSnapshotClass exists for the workspace PVC's CSI driver
+  rancher.io/local-path (spec.checkpoints=BestEffort...)'; the Loop carried on
+  with the A2 PVC-resume.
+- **Root cause:** kind-ref's workspace PVCs use the `rancher.io/local-path`
+  driver and no VolumeSnapshotClass is registered for it, so the
+  BestEffort checkpoint path cannot create snapshots; guardrail 6
+  (snapshot+rollback) is partially unenforceable on kind-ref as installed.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** install/register a VolumeSnapshotClass for the driver in
+  the kind-ref setup (or in the procedure's cluster prep), or state the
+  checkpoint limitation in the procedure for local-path clusters.
+- **Status:** open (P2) — the run namespace is disposable (cleanup deletes it)
+  and the operator state is recorded, so the guardrail was met in its
+  namespace form; the snapshot half is unenforceable as installed.

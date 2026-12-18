@@ -402,6 +402,14 @@ func runConnectSNIRead(t *testing.T, p *h, clientHello []byte) (allowed bool) {
 // TestConnectSNIShortHello proves a ClientHello under 512 bytes is still
 // parsed and allowed (the old Peek(512) blocked on short hellos forever).
 func TestConnectSNIShortHello(t *testing.T) {
+	// T-102: this spec dials real internet (151.101.0.223:443): the CONNECT
+	// path dials the resolved IP directly (main.go) and bypasses the p.dialer
+	// test seam. Under -short (the verify-go image sets GOFLAGS=-short; the
+	// verify env is default-deny, so the dial would time out) the spec skips;
+	// a plain host/CI `go test` runs it.
+	if testing.Short() {
+		t.Skip("requires real internet (dials 151.101.0.223:443); verify env is default-deny (T-102)")
+	}
 	hello := egresstest.BuildClientHello(testAllowHost)
 	if len(hello) >= 512 {
 		t.Fatalf("test setup: hello is %d bytes, want < 512", len(hello))
@@ -417,6 +425,12 @@ func TestConnectSNIShortHello(t *testing.T) {
 // 512 is still found and allowed (the old Peek(512) returned only the first
 // 512 bytes and reported SNI absent, denying legitimate traffic).
 func TestConnectSNISNIPastByte512(t *testing.T) {
+	// T-102: real-internet dial (151.101.0.223:443) via the CONNECT path's
+	// direct net.DialTimeout; skipped under -short (verify-go image), runs on
+	// host/CI. See TestConnectSNIShortHello.
+	if testing.Short() {
+		t.Skip("requires real internet (dials 151.101.0.223:443); verify env is default-deny (T-102)")
+	}
 	hello := egresstest.BuildHelloWithPadding(testAllowHost, 480) // SNI past byte 512
 	if idx := bytes.Index(hello, []byte(testAllowHost)); idx < 512 {
 		t.Fatalf("test setup: SNI at offset %d is not past byte 512", idx)

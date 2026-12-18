@@ -136,7 +136,15 @@ and became its own fix task (the slice with the same ID).
   T-111 (the distinct `StepBudgetExhausted` condition reason on the hold
   condition, the terminal Failed condition and the terminal Warning Event
   for the runner's step-budget exhaustion). The "re-run owed" residual
-  stays, owed with the next dogfood run that hits the limit.
+  stays, owed with the next dogfood run that hits the limit. Update
+  2026-12-18 (T-113 run 2, kind-ref, todo-app goal 1): the owed re-run did
+  NOT hit the limit — the Loop terminated `Failed reason=Stalled` (stall
+  detector, 3 identical verify failures; root cause T-113-D7) before any
+  step-budget exhaustion, and no `StepBudgetExhausted` condition appeared.
+  Budget consumed before termination: 1493 activeSeconds / 72 requests /
+  367897 prompt tokens / 13234 completion tokens (capture
+  loop-r2-final.json, `dogfood-todo-20261218-123228`). The re-run debt
+  stays with the next dogfood run that hits the limit.
 
 ### T-29 — PLAN.md cut at 4 KiB with no marker
 
@@ -298,3 +306,213 @@ BEFORE capture).
   build cache regrows to the same ~1.4G in the same scratch, and the root
   lint took 595s instead of 66s.
 - **Status:** fixed by T-78 (#655, 457c642, 2026-12-14; not yet in a release).
+
+## Run 2026-12-18: A0.1 first live-homelab dogfood run (T-113, kind-ref, papawattu/todo-app)
+
+First run that consumes the T-110 procedure (`docs/DOGFOOD.md`) + guardrailed
+sample (`config/samples/dogfood-homelab.yaml`) end to end, on kind-ref (lab VM
+192.168.1.62), owner-opted (PO stood in for the owner). Goal: A0 goal 1 (the
+basic CRUD todo app). Two runs, one capture directory (the AC3 shape): run 1
+Failed (`TamperedVerify`, root-caused below, D5) and run 2 re-run with the
+corrections (Manual plan gate armed, `verify.preset: none`). The full evidence
+capture (operator logs, verify pod init statuses, quota before/after, fence
+resolution, the run-2 plan text and the pinned acceptance checks) lives in the
+builder's capture dir and is cited in the T-113 done-mail.
+
+### T-113-D1 — the T-110 procedure and guardrailed sample omit the D102 per-namespace Secret opt-in
+
+- **Symptom:** a run following `docs/DOGFOOD.md` + `config/samples/dogfood-homelab.yaml`
+  verbatim holds the Loop Pending: `SecretsUsable=False reason=NamespaceNotEnabled`
+  ('the operator may not read Secrets in namespace <run-ns>; the D102
+  per-namespace opt-in is missing'). Demonstrated on kind-ref at ~12:59 UTC: the
+  run held at Pending until the opt-in was applied by hand.
+- **Root cause:** the D102 opt-in (a per-run-namespace RoleBinding
+  `coxswain-secret-reader` → `coxswain-coxswain-secret-reader` plus the
+  `coxswain.io/usable=true` label on each Secret the Loop names) is not in the
+  procedure or the sample; the sample ships the Secrets and references them, but
+  nothing enables the operator to read them in the run namespace.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** add the D102 opt-in to the T-110 procedure and the
+  guardrailed sample (or render the RoleBinding/labels from the install), so a
+  guarded run following the documented procedure does not hold at Pending.
+- **Status:** open — workaround applied in the run (RoleBinding + labels,
+  recorded in the capture); the procedure/sample still omit the step.
+
+### T-113-D2 — operator-managed clone/deliver Jobs declare no resources; the sample quota counts them (P1)
+
+- **Symptom:** the `todo-clone` Job's pods were never created under the
+  guardrailed sample's ResourceQuota (8+ FailedCreate events over ~13 min, then
+  DeadlineExceeded; Job failed): `failed quota: dogfood-quota: must specify
+  limits.cpu for: clone; limits.memory for: clone; requests.cpu; requests.memory`.
+- **Root cause (shown, not inferred):** at 0c2f172
+  `internal/controller/loop_clone_job.go` declares no
+  `corev1.ResourceRequirements` on the clone container (nor the fence-wait
+  init); `loop_deliver_job.go` is the same — while `loop_controller.go`,
+  `loop_dns_forwarder.go`, `loop_sandbox_fence_wait.go` and
+  `loop_verify_job.go` do declare resources. The sample's quota (guardrail 2)
+  counts requests/limits cpu+memory, so every resource-less pod in the run
+  namespace is Forbidden.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** declare default resources on the operator-managed Job pods
+  (clone, deliver), or ship a count-only quota in the sample — owner decision.
+- **Status:** open (P1) — workaround applied in the run (quota merge-patched to
+  drop the four cpu/mem keys; quota before/after in the capture); the operator
+  and the sample are unchanged.
+
+### T-113-D3 — KubeArmor agent DaemonSet cannot schedule on the tainted control plane (P1)
+
+- **Symptom:** `PolicyEnforced=False reason=NodeNotEnforcing` held the sandbox
+  Suspended (D30 fail-closed) for ~18 min; the KubeArmor bpf DaemonSet reported
+  DESIRED=2 of 3 nodes — no agent pod on the control plane.
+- **Root cause (shown, not inferred):** all 3 kind-ref nodes carry the full
+  `kubearmor.io/*` label set (incl. `enforcer=bpf`), but the KubeArmor bpf
+  DaemonSet has a nodeSelector on that set and NO tolerations, so it cannot
+  schedule on the `node-role.kubernetes.io/control-plane:NoSchedule`-tainted
+  control plane. As installed, kind-ref can never pass the D30 gate for any
+  Loop whose sandbox lands on the control plane (and the labels are identical on
+  all nodes, so there is no worker-only pin to fall back to).
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** add the control-plane toleration to the KubeArmor agent
+  DaemonSet in the install (applied by hand in the run, recorded), or pin the
+  operator to worker nodes with `--loop-node-selector` where such a label
+  exists.
+- **Status:** open (P1) — workaround applied in the run (DS toleration patched
+  ~13:47 UTC; agent Ready ~13:49Z; `PolicyEnforced=True` seconds later); the
+  install artifact is unchanged.
+
+### T-113-D4 — the guardrailed sample ships without the owner gate: `approval.mode` defaults to Auto (P1-equivalent)
+
+- **Symptom:** run 1 passed `Planning -> Implementing` with no plan, no hold and
+  no approval (`status.plan=None`, `planAttempt=0`; the operator log is silent
+  on plans between the phase timestamps). Guardrail 5 (owner gate) was not
+  exercised at all.
+- **Root cause (shown, not inferred, 0c2f172):**
+  `api/v1alpha1/loop_types.go:33-36` — "ApprovalModeAuto is the default: no
+  approval hold"; `internal/controller/loop_s4_phase.go:690` gates the
+  Planning→Implementing hold only when `approvalMode(loop)==Manual`. The
+  guardrailed sample and the T-110 procedure set no `approval.mode`, so a run
+  following the documented procedure executes with NO owner approval of the
+  plan.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** set `spec.approval.mode: Manual` in the guardrailed sample
+  (and name the gate in the procedure), so a guarded run holds for owner plan
+  approval by default; document that Auto mode deliberately skips the gate.
+- **Status:** open (P1-equivalent guardrail gap) — workaround applied in the
+  run (run 2 applied with `approval.mode: Manual`; the gate held at
+  `AwaitingApproval` from 14:26:42Z, demonstrated).
+
+### T-113-D5 — the Go verify preset's protected globs make goal 1 undeliverable (TamperedVerify)
+
+- **Symptom:** run 1 failed terminal `Failed=True reason=TamperedVerify`
+  ('a protected path changed between baseCommit and verifiedCommit'); the
+  verify init container `tamper` exited 1 with 'tamper: protected paths
+  changed: go.mod, main_test.go'; the acceptance checks never ran.
+- **Root cause (shown, not inferred, 0c2f172):** `spec.verify.preset: go` (the
+  CRD default) expands to protected globs `[:(glob)**/*_test.go,
+  :(glob)**/testdata/**, :(glob)go.mod, :(glob)go.sum]`
+  (`internal/tamper/tamper.go` goPresetGlobs). The base repo at baseCommit
+  581a08a is a bare skeleton (`.gitignore` + `README.md` only — verified via
+  the GitHub API tree listing), so goal 1 REQUIRES the agent to CREATE
+  `go.mod` (the Go module file) and `*_test.go` (the automated tests the
+  goal demands). The tamper check flags any diff on a protected path,
+  additions included — the run-1 diff was exactly the two files the agent
+  created. ANY creation or change of `go.mod`/`go.sum`/`*_test.go` is
+  flagged tampered → terminal Failed. The goal-1 text is structurally
+  incompatible with the default Go preset.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** the procedure/sample should document the preset selection
+  (and that `preset: none` keeps the tamper init running with only explicit
+  `protectedPaths`), or the sample should set `verify.preset: none` for a
+  goal that must add tests; a goal text that requires test changes cannot run
+  under the default Go preset as written.
+- **Status:** open — workaround applied in the run (run 2 applied with
+  `verify.preset: none`; the F60 Go canary subversion negative control is ABSENT
+  in run 2, recorded).
+
+### T-113-D6 — no VolumeSnapshotClass for rancher.io/local-path: checkpoints unenforceable (P2)
+
+- **Symptom:** `CheckpointsAvailable=False reason=NoSnapshotClassForDriver` —
+  'no VolumeSnapshotClass exists for the workspace PVC's CSI driver
+  rancher.io/local-path (spec.checkpoints=BestEffort...)'; the Loop carried on
+  with the A2 PVC-resume.
+- **Root cause:** kind-ref's workspace PVCs use the `rancher.io/local-path`
+  driver and no VolumeSnapshotClass is registered for it, so the
+  BestEffort checkpoint path cannot create snapshots; guardrail 6
+  (snapshot+rollback) is partially unenforceable on kind-ref as installed.
+- **Slice:** unsliced (A1 intake).
+- **Proposed fix:** install/register a VolumeSnapshotClass for the driver in
+  the kind-ref setup (or in the procedure's cluster prep), or state the
+  checkpoint limitation in the procedure for local-path clusters.
+- **Status:** open (P2) — the run namespace is disposable (cleanup deletes it)
+  and the operator state is recorded, so the guardrail was met in its
+  namespace form; the snapshot half is unenforceable as installed.
+
+### T-113-D7 — verify toolchain older than sandbox toolchain + no check-output feedback on the iterate path: Go goal stalls on its own go.mod (P1)
+
+- **Symptom:** run 2 (Manual gate, `verify.preset: none`) terminated
+  `Failed=True reason=Stalled` at 15:01:37Z (Event
+  `Warning StallDetected loop/todo: "stall detector fired: 3 consecutive
+  identical verify failures (stallAction=Fail)"`). All three verify Jobs
+  (`todo-verify-{1,2,3}`) failed at `check-0` with the identical exit-1
+  output `go: go.mod requires go >= 1.26.12 (running go 1.26.11;
+  GOTOOLCHAIN=local)`; the tamper init exited 0 in all three (the D5
+  workaround held). No `StepBudgetExhausted` condition ever appeared (the
+  step budget was not hit; the stall detector terminated first). The agent
+  claimed `success` in iteration 3 (`status.progress.lastResultStatus` is
+  the agent claim status, `internal/controller/loop_s4_phase.go:591`) — its
+  own sandbox tests passed under its own toolchain.
+- **Root cause (shown, not inferred, 0c2f172):** two compounding defects.
+  (a) **Toolchain divergence:** the operator pins the verify check image to
+  a digest built when `golang:1.26` was Go 1.26.11 (`cmd/main.go:87`
+  `pinnedVerifyImage = "docker.io/library/golang:1.26@sha256:dd1390…"`,
+  confirmed in the verify Job spec: `check-0`/`check-1` run
+  `golang:1.26@sha256:dd1390…`, the error line reports `running go 1.26.11`;
+  `GOTOOLCHAIN=local` forbids a toolchain upgrade). The runner image is
+  built `FROM golang:1.26` FLOATING (`cmd/runner/Dockerfile`), and the
+  deployed runner `coxswain-runner:main-0c2f172` carries Go 1.26.12
+  (one-shot peek pod, `capture/sandbox-toolchain-r2.txt`: `go version
+  go1.26.12 linux/amd64`). `go mod init` in the sandbox writes
+  `go 1.26.12` into go.mod (final workspace, `capture/workspace-r2-final.txt`:
+  `module todo-app` / `go 1.26.12`), so EVERY `go test` in the verify image
+  is refused. The divergence is invisible to the agent: its own toolchain
+  runs the same checks green. (b) **Feedback gap on the default iterate
+  path:** the failed check's output reaches the agent only on the re-plan
+  path (`status.verify.lastFailureSummary` → `.coxswain/plan-feedback`,
+  `internal/controller/loop_verify_outcome_gates.go:660` +
+  `loop_approval.go:256-257`) — and even that channel is read by the
+  PLANNING prompt only (runner/phase.go planningPrompt, "REJECTION
+  FEEDBACK"); the implementing prompt reads goal + PLAN.md + memory +
+  commit-block only. The default `OnVerifyFailImplement` path
+  carries only the check name + exit code into
+  `status.progress.lastResultStatus` (`loop_verify_outcome_gates.go:633`)
+  — which the runner does not read (`runner/` never references
+  `lastResultStatus`), and the fresh-iteration implementing prompt contains
+  goal + plan + lessons only (`runner/phase.go` implementingPrompt;
+  the conversation is discarded on iteration change, `runner/phase.go`
+  A4). The agent therefore had no actionable signal across iterations 2-3
+  (workspace mtimes: go.mod untouched since 14:39; the agent probed
+  `.coxswain` for the check scripts at 14:59:26Z per the KubeArmor audit
+  stream) and repeated the same state → the stall detector correctly
+  terminated it.
+- **Slice:** unsliced (A1 intake). Operator code change (`cmd/main.go`
+  pin + runner prompt) — outside T-113 scope (spec: operator changes are a
+  separate devops task; AC9 requires the operator SHA unchanged before/after
+  the run).
+- **Proposed fix:** (1) align the toolchains — pin the verify check image
+  and the runner base to the SAME `golang` digest (or make the runner base
+  digest-pinned so `go mod init` cannot outdate the verifier); (2) feed the
+  failing check's name + exit code + output tail into the agent's next
+  implementing episode on the iterate path (write
+  `.coxswain/verify-feedback`, read it in implementingPrompt, mirroring the
+  re-plan path's plan-feedback channel) so a toolchain mismatch is
+  actionable; (3) document in the procedure that `go mod init` output must
+  be compatible with the verify image's Go until (1) lands.
+- **Status:** open (P1) — blocks A0 goal-1 delivery on the default Go path
+  (a Go goal on this repo cannot pass check-0 unless the agent independently
+  discovers and lowers the go directive, which the run's model demonstrably
+  could not across 3 iterations). Does not block the NEXT dogfood run in the
+  "Loop stuck / wrong plan / security bypass" sense: the Loop reached a
+  clean terminal state with the failure surfaced (Stalled condition +
+  StallDetected Event + `status.stallHistory`: 3 entries, identical
+  normalised check-output hash 180f14f7…), and a run can proceed with a
+  different stack or a plan-level directive constraint.

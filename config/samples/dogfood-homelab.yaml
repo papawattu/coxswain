@@ -1,12 +1,12 @@
 # Live-homelab dogfood run (A0.1) — the guardrailed sample.
 #
 # This is the isolation + Loop bundle for ONE live-cluster dogfood run,
-# parameterised on the run namespace (guardrail 1, docs/DOGFOOD.md §3):
+# parameterised on the run namespace (guardrail 1, docs/DOGFOOD.md §2):
 #
 #   dogfood-<goal>-<TS>      e.g. dogfood-todo-20261218-120000
 #
 # It is NOT runnable as-is: every `<...>` value is a placeholder the run
-# fills from docs/DOGFOOD.md §3 (the namespace naming, the goal's repo,
+# fills from docs/DOGFOOD.md §2 step 2 (the namespace naming, the goal's repo,
 # the model endpoint for the run, the registries in scope). Every object
 # names the guardrail it implements:
 #
@@ -187,7 +187,7 @@ metadata:
     target: homelab
 spec:
   # Placeholder — the verbatim goal (a real task on the owner repo, not
-  # a planted sample; docs/DOGFOOD.md §2 "pick the goal").
+  # a planted sample; docs/DOGFOOD.md §2 step 1: the owner approves the goal).
   goal: >-
     PLACEHOLDER — the goal verbatim, e.g. "build the basic CRUD todo app
     (list, add, toggle, delete) in papawattu/todo-app so the app's own
@@ -197,7 +197,7 @@ spec:
     repo: https://github.com/OWNER/GOAL-REPO.git
     ref: main
     # Per-run scoped token (guardrail 3); the Secret is created in
-    # <RUN-NAMESPACE> before the Loop (docs/DOGFOOD.md §4 step 2).
+    # <RUN-NAMESPACE> before the Loop (docs/DOGFOOD.md §2 step 2).
     gitCredentialSecret: github-cred
     # The A0.2 step-4 lesson (T-68): a compile-sized workspace fills the
     # 1Gi default — set the size for the goal's build (capped by the

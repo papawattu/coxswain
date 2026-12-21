@@ -248,7 +248,7 @@ var _ = Describe("T-32 (ADR-0015): the verify canary's toolchain-mismatch exit 4
 		// A LIVE reconciler: the --verify-image flag supplies the pinned digest
 		// (what cmd/main.go defaults it to). The canary must follow it.
 		r := f60Reconciler(nil)
-		const t32PinnedVerify = "docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
+		const t32PinnedVerify = "docker.io/library/golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
 		r.VerifyImage = t32PinnedVerify
 		jobName := f60DriveToVerifying(r, ns, name)
 		job := f60GetJob(ns, jobName)

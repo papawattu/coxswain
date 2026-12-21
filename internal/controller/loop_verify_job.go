@@ -333,13 +333,20 @@ var errVerifyProxyNotReady = errors.New("verify Job held: the egress proxy pod i
 // then 2, 3 … — 1 is skipped; F90; the pin in status.currentVerify is the
 // evidence the Job produces; the Job name carries the
 // iteration so a B4 re-run creates a NEW Job, never mutating the prior
-// one).
+// one). The name goes through the shared derivedName cap (I691, GH #691):
+// a batchv1.Job's pod template is defaulted by the apiserver with the label
+// job-name=<job.Name> (SetDefaults_Job), and label values are capped at 63
+// bytes — the uncapped <loop>-verify-N for a long eval-style Loop name was
+// rejected at admission ("spec.template.labels ... must be no more than 63
+// bytes"), so the Job was never created and its Succeeded was never
+// persisted. Names that already fit the budget come back byte-for-byte
+// unchanged (regression gate: loop_i691_job_name_cap_test.go).
 func verifyJobName(loop *coxv1alpha1.Loop) string {
 	iter := loop.Status.Iteration
 	if iter <= 0 {
 		iter = 1
 	}
-	return fmt.Sprintf("%s-verify-%d", loop.Name, iter)
+	return derivedName(loop.Name, fmt.Sprintf("-verify-%d", iter))
 }
 
 // verifyJobLabels are the labels the verify Job carries (the Loop's identity

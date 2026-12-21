@@ -73,9 +73,16 @@ import (
 // F90; the Job name carries the iteration so a re-plan /
 // re-implement creates a NEW Job, never mutating the prior one — the verify
 // Job's I65 pattern: a recreated Job has a new UID and its pod is matched by
-// the Job's UID, not just its name).
+// the Job's UID, not just its name). The name goes through the shared
+// derivedName cap (I691, GH #691): a batchv1.Job's pod template is defaulted
+// by the apiserver with the label job-name=<job.Name> (SetDefaults_Job), and
+// label values are capped at 63 bytes — the uncapped <loop>-memory-write-N
+// for the 49-char eval Loop names was 64 bytes and rejected at admission,
+// so the Job never existed and its Succeeded was never persisted. Names that
+// already fit the budget come back byte-for-byte unchanged (regression gate:
+// loop_i691_job_name_cap_test.go).
 func memoryWriterJobName(loop *coxv1alpha1.Loop) string {
-	return fmt.Sprintf("%s-memory-write-%d", loop.Name, max(1, loop.Status.Iteration))
+	return derivedName(loop.Name, fmt.Sprintf("-memory-write-%d", max(1, loop.Status.Iteration)))
 }
 
 // memoryWriteForLabelKey is the label the memory-writer Job and its NetworkPolicy

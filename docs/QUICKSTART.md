@@ -890,7 +890,7 @@ local/coxswain/coxswain-model-proxy:6b65dda
 local/coxswain/coxswain-tool-proxy:6b65dda
 local/coxswain/coxswain-egress-proxy:6b65dda
 library/golang:1.26
-library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+library/golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
 library/python:3.13-alpine
 library/python:3.13-alpine@sha256:bf12ecc0bea3f171d55145dd02c78b5eeb09f30ee2ac9cc2b4c9e4e8f5e30741
 alpine/git:v2.54.0
@@ -925,7 +925,7 @@ overrides), and the two lab-install images:
 | `local/coxswain/coxswain-model-proxy:<tag>` | `--proxy-image` |
 | `local/coxswain/coxswain-tool-proxy:<tag>` | `--tool-proxy-image` |
 | `local/coxswain/coxswain-egress-proxy:<tag>` | `--egress-proxy-image` |
-| `docker.io/library/golang:1.26@sha256:dd1390…` | verify Job default (`pinnedVerifyImage`) |
+| `docker.io/library/golang:1.26@sha256:32e411…` | verify Job default (`pinnedVerifyImage`; digest-equal to the runner base, ADR-0015(a)) |
 | `docker.io/library/python:3.13-alpine@sha256:bf12ec…` | CNI self-test probe default (`pinnedCNIProbeImage`) |
 | `docker.io/alpine/git:v2.54.0@sha256:e8ceed…` | workspace clone default (`pinnedWorkspaceGitImage`) |
 | `registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.4` | lab install (Makefile `kind-up` pre-load) |
@@ -968,7 +968,7 @@ docker exec <node> ctr -n k8s.io images tag \
   docker.io/alpine/git:v2.54.0
 # register the exact tag+digest ref (content hit when local; pulls otherwise)
 docker exec <node> ctr -n k8s.io images pull \
-  docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+  docker.io/library/golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
 ```
 
 

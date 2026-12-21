@@ -97,6 +97,52 @@ func TestDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
 	}
 }
 
+// The runner's base image is digest-pinned to the SAME golang digest as the
+// verify image (T-118 / ADOPTION-DEFECTS T-113-D7, ADR-0015(a) lockstep made
+// mechanical): the runner's Go toolchain writes the go.mod the verify checks
+// load, so a floating runner base can outdate the pinned verifier on the next
+// upstream Go patch release (T-113: runner go1.26.12 vs verify go1.26.11,
+// `go mod init` wrote `go 1.26.12`, every check refused under
+// GOTOOLCHAIN=local, 3 identical verify failures -> StallDetected). Bumping
+// the pair is a release operation: change this digest and the
+// pinnedVerifyImage constant together.
+func TestRunnerDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
+	mainGo := readRepoFile(t, "cmd/main.go")
+	m := regexp.MustCompile(`pinnedVerifyImage\s*=\s*"([^"]+)"\s*\+\s*"([0-9a-f]{64})"`).FindStringSubmatch(mainGo)
+	if m == nil {
+		t.Fatalf("cmd/main.go: pinnedVerifyImage not found in the expected \"<repo>@sha256:\" + \"<digest>\" form")
+	}
+	pinned := m[1] + m[2]
+	runner := readRepoFile(t, "cmd/runner/Dockerfile")
+	froms := regexp.MustCompile(`(?m)^FROM\s+(.+)$`).FindAllStringSubmatch(runner, -1)
+	if len(froms) == 0 {
+		t.Fatalf("cmd/runner/Dockerfile has no FROM line")
+	}
+	for _, f := range froms {
+		fields := strings.Fields(f[1])
+		var img string
+		for _, tok := range fields {
+			if !strings.HasPrefix(tok, "-") { // skip --platform=... build args
+				img = tok
+				break
+			}
+		}
+		if img == "" {
+			t.Errorf("runner Dockerfile FROM line %q: no image found", f[1])
+			continue
+		}
+		if !strings.Contains(img, "@sha256:") {
+			t.Errorf("runner Dockerfile FROM %q: base image is not digest-pinned "+
+				"(a floating tag drifts the runner's Go ahead of the pinned verify image; T-113-D7)", img)
+			continue
+		}
+		if img != pinned {
+			t.Errorf("runner Dockerfile base %q, want the pinned verify image %q "+
+				"(ADR-0015(a) lockstep: runner and verify must carry the same Go)", img, pinned)
+		}
+	}
+}
+
 // canonicalChecks returns the lines of the standard dogfood checks block in
 // docs/QUICKSTART.md (the fenced ```checks block after the T-78 marker).
 func canonicalChecks(t *testing.T) []string {

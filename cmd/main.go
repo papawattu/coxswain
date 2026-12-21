@@ -84,8 +84,15 @@ const (
 	pinnedCNIProbeImage     = cni.PinnedProbeImage
 	pinnedWorkspaceGitImage = "docker.io/alpine/git:v2.54.0@sha256:" +
 		"e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0"
+	// T-118 (T-113-D7, ADR-0015(a)): re-pinned to the lockstep go1.26.12 digest
+	// (golang:1.26 resolved 2026-12-21) so the pinned verifier is never older
+	// than the runner's Go. cmd/runner/Dockerfile builds FROM this SAME digest
+	// (digest-equal on both sides; images/verify-go guards the pair), so a
+	// future upstream Go patch cannot drift the runner ahead of the verifier
+	// again. Bumping the pair is a release operation: change this constant,
+	// cmd/runner/Dockerfile, Dockerfile.verify and the release notes together.
 	pinnedVerifyImage = "docker.io/library/golang:1.26@sha256:" +
-		"dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
+		"32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
 )
 
 func main() {

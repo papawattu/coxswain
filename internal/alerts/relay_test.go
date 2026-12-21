@@ -1212,6 +1212,18 @@ func TestRelayFirstEngineLineMakesItHealthy(t *testing.T) {
 //
 // Mutation: put the old per-line filter back (skip any line whose time is not
 // after since) → lines 5 and 6 are dropped and this fails.
+//
+// T-116 (R50): the scripted source re-serves its LAST attachment on every
+// later attach, so with a single attachment the relay's designed re-attach
+// (ADR-0016) resyncs at the anchor and re-emits the two out-of-order tail
+// lines every Retry (5ms here) cycle — the buffer stops holding stably 6
+// lines and the exact-count snapshot races the re-emit (flake: 8 lines for
+// 6, reproduced under GOMAXPROCS=1 + CPU load; see .samples/t116/). The
+// empty second attach models "the stream ended and no line arrived since
+// the anchor" (the ADR's clean-EOF case: no anchor in the re-read, one V(1)
+// gap line, nothing re-emitted), so the buffer holds exactly the first
+// attach's six lines. The resync / re-read-continuation semantics stay
+// covered by TestRelayReattachSkipsOnlyReplayedLines.
 func TestRelayKeepsOutOfOrderLines(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "kubearmor-out-of-order.jsonl"))
 	if err != nil {
@@ -1236,7 +1248,10 @@ func TestRelayKeepsOutOfOrderLines(t *testing.T) {
 		t.Fatalf("the fixture must be out of order (line 4 = %s, line 5 = %s, line 6 = %s)",
 			wantTimes[3], wantTimes[4], wantTimes[5])
 	}
-	src := &scriptedSource{attaches: []attachment{{lines: lines}}}
+	// Two attachments: the fixture, then an empty re-read (see T-116 note).
+	// []string{} (non-nil) so scriptedSource returns an empty reader, not a
+	// nil one.
+	src := &scriptedSource{attaches: []attachment{{lines: lines}, {lines: []string{}}}}
 	relay := f62NewRelay(src)
 	var buf bytes.Buffer
 	var mu sync.Mutex

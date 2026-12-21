@@ -55,6 +55,11 @@ OLD_VERIFY_PIN="docker.io/library/golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298
 OLD_GO="1.26.11"   # the T-113 pinned verify toolchain (operator-before-after.txt)
 PYALPINE="python:3-alpine"
 GIT_IMG="alpine/git:v2.54.0"
+# smart-HTTP git stand-in (python:3-alpine + git http-backend CGI): a dumb
+# `python -m http.server` cannot serve the smart-HTTP services, so the verify
+# job's shallow fetch (`git fetch --depth=1`, loop_verify_job.go) and the
+# agent's push fail on it ("dumb http transport does not support shallow").
+GIT_SMART_IMG="${GIT_SMART_IMG:-local/coxswain/git-smart:$TAG}"
 # the operator's pinned clone-Job git image (cmd/main.go pinnedWorkspaceGitImage)
 PINNED_GIT_IMG="docker.io/alpine/git:v2.54.0@sha256:e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0"
 KEEP_PROXY_TAG="${KEEP_PROXY_TAG:-c8851cd}"
@@ -78,6 +83,13 @@ record() { # record <PASS|FAIL|WARN> <name> <detail>
   esac
 }
 die() { echo "FATAL: $*" >&2; record FAIL fatal "$*" || true; exit 1; }
+
+# single-run guard (2026-12-21 run-8 lesson): a concurrent second run corrupts
+# cluster state and evidence, and a nohup'd run survives the kill of its
+# wrapper subshell (kill $! of `cmd &` hits the wrapper, not the nohup'd
+# child). Refuse to start while another run holds the lock.
+exec 9>/tmp/t118-e2e.lock
+flock -n 9 || die "another t118 e2e run holds /tmp/t118-e2e.lock (find it: pgrep -af 'bash test/e2e/t118-e2e.sh')"
 
 # every capture file opens with the sha header (I168)
 cap() {
@@ -144,8 +156,18 @@ else
   docker image inspect "$OPERATOR_IMG" >/dev/null || die "T118_SKIP_BUILD but $OPERATOR_IMG missing"
   docker image inspect "$RUNNER_IMG" >/dev/null || die "T118_SKIP_BUILD but $RUNNER_IMG missing"
 fi
-for img in "$OPERATOR_IMG" "$RUNNER_IMG" "$VERIFY_PIN" "$OLD_VERIFY_PIN"; do
-  docker pull "$img" >/dev/null 2>&1 || die "docker pull failed: $img"
+# the git stand-in image is small; build it on demand even in skip mode
+# (inspect first, so a repeat run skips the rebuild)
+docker image inspect "$GIT_SMART_IMG" >/dev/null 2>&1 || \
+  docker build -t "$GIT_SMART_IMG" -f "$REPO/test/e2e/git-smart/Dockerfile" "$REPO/test/e2e/git-smart" >/dev/null \
+  || die "git-smart stand-in image build failed"
+for img in "$OPERATOR_IMG" "$RUNNER_IMG" "$VERIFY_PIN" "$OLD_VERIFY_PIN" "$GIT_SMART_IMG"; do
+  # local/ images are built above (nothing to pull); registry images must be
+  # pulled on the host before kind load can import them
+  case "$img" in
+    local/*) ;;
+    *) docker pull "$img" >/dev/null 2>&1 || die "docker pull failed: $img" ;;
+  esac
   ~/go/bin/kind load docker-image "$img" --name "$KIND_CLUSTER_NAME" || die "kind load failed: $img"
 done
 docker pull "$PYALPINE" >/dev/null 2>&1 || die "docker pull failed: $PYALPINE"
@@ -157,24 +179,32 @@ docker pull "$PINNED_GIT_IMG" >/dev/null 2>&1 || die "docker pull failed: $PINNE
 docker pull "$GIT_IMG" >/dev/null 2>&1 || die "docker pull failed: $GIT_IMG"
 ~/go/bin/kind load docker-image "$GIT_IMG" --name "$KIND_CLUSTER_NAME" >/dev/null 2>&1 || true
 
-# every kind node must carry the NEW lockstep digest (and the old one, for the
-# negative control) — a missing preload would make the verify job's pull flaky
-# regardless of the fix.
+# every kind node must carry the NEW lockstep image content (and the old one,
+# for the negative control). The manifest LIST digests (32e411.../dd1390...) are
+# what the pod specs name; the node stores the amd64 manifest content, so the
+# check greps the amd64 content digests from `crictl images`:
+#   32e411... (list) -> 31634463... (amd64 manifest)
+#   dd1390... (list) -> ff4c919f... (amd64 manifest)
+#   e8ceedc7... (pinned alpine/git) -> 3027a6e7... (amd64 manifest)
+# A missing preload still lets a node pull on demand (this cluster reaches
+# docker.io), so a miss is a WARN, not a fail.
 cap "$EV/node-preload.txt"
-NODE_CONTAINERS=$(docker ps --format '{{.Names}}' | grep -E "^k8s_${KIND_CLUSTER_NAME}-(control-plane|worker)" | sort)
+NODE_CONTAINERS=$(docker ps --format '{{.Names}}' | grep -E "^${KIND_CLUSTER_NAME}-(control-plane|worker)" | sort)
 [ -n "$NODE_CONTAINERS" ] || die "no kind node containers for cluster $KIND_CLUSTER_NAME"
-PRELOAD_OK=1
+PRELOAD_WARN=0
 for c in $NODE_CONTAINERS; do
-  for d in 32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 \
-           dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62 \
-           e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0; do
-    cnt=$(docker exec "$c" sh -c "ctr -n k8s.io images ls -q | grep -c ${d:0:16}" 2>/dev/null || echo 0)
-    echo "node=$c digest=${d:0:16} count=$cnt" >> "$EV/node-preload.txt"
-    [ "$cnt" != "0" ] || PRELOAD_OK=0
+  for d in 31634463dc82fd8b807be4307e4247c576118d7233c24a4e932756c52db4663f \
+           ff4c919f3ee4aa8f1711320d9a3a0fcd3e4966811c74b7d7b041073bc173da05 \
+           3027a6e7d26f5aaf4d32507d9e22159b1e6aaa8506d55f59d26e2d12ea2549cc; do
+    cnt=$(docker exec "$c" sh -c "ctr -n k8s.io content ls 2>/dev/null | grep -c ${d}" 2>/dev/null || echo 0)
+    echo "node=$c digest=${d:0:16} content-blobs=$cnt" >> "$EV/node-preload.txt"
+    [ "$cnt" != "0" ] || { PRELOAD_WARN=1; echo "WARN: node=$c missing content for $d (node can still pull on demand)"; }
   done
 done
-[ "$PRELOAD_OK" = 1 ] || die "a lockstep digest is missing on a node (see $EV/node-preload.txt)"
-record PASS preflight "cluster reachable; operator state saved (image $ORIG_IMG); digests preloaded on all nodes"
+if [ "$PRELOAD_WARN" = 1 ]; then
+  record WARN preload "a lockstep content digest is missing on a node (see $EV/node-preload.txt); nodes can pull on demand"
+fi
+record PASS preflight "cluster reachable; operator state saved (image $ORIG_IMG)"
 
 # --- 2. deploy the branch operator ---------------------------------------------
 # The branch build is deployed with the EXISTING proxy component tags (proxies
@@ -203,8 +233,13 @@ RESTORED=0
 SEED=""
 cleanup() {
   [ -n "$SEED" ] && rm -rf "$SEED"
+  if [ "${T118_KEEP:-0}" = 1 ]; then
+    echo "-- T118_KEEP=1: leaving $OPERATOR_IMG deployed and ns $NS in place"
+    RESTORED=1
+    return 0
+  fi
+  [ -n "$NS" ] && $K delete ns "$NS" --wait=false >/dev/null 2>&1 || true
   [ "$RESTORED" = 1 ] && return 0
-  [ "${T118_KEEP:-0}" = 1 ] && { echo "-- T118_KEEP=1: leaving $OPERATOR_IMG deployed"; return 0; }
   echo "-- restoring original operator image/args"
   $K -n coxswain-system set image deploy/coxswain-controller-manager manager="$ORIG_IMG" >/dev/null 2>&1 || true
   $K -n coxswain-system patch deploy coxswain-controller-manager --type=json \
@@ -225,8 +260,14 @@ $K -n coxswain-system patch deploy coxswain-controller-manager --type=json \
 timeout_get 300 sh -c "$K -n coxswain-system get deploy coxswain-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}'" \
   | grep -q "^$OPERATOR_IMG$" || die "operator image not rolled out"
 $K -n coxswain-system rollout status deploy/coxswain-controller-manager --timeout=300s || die "rollout timeout"
-# operator log for the whole run (tee while it is alive — T-123 note)
-$K -n coxswain-system logs -f deploy/coxswain-controller-manager -c manager > "$EV/operator.log.raw" 2>&1 &
+# operator log for the whole run (tee while it is alive — T-123 note).
+# Attach to the NEW pod by name: `logs -f deploy/...` attaches to whichever
+# pod it picks and kept the dying old pod's stream on the 2026-12-21 run,
+# losing every branch-operator reconcile line (the t118-e2e lines were
+# missing entirely from operator.log).
+NEW_OP_POD=$($K -n coxswain-system get pod -l "app.kubernetes.io/name=coxswain,control-plane=controller-manager" --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -1 | cut -d/ -f2)
+[ -n "$NEW_OP_POD" ] || die "could not resolve the new operator pod"
+$K -n coxswain-system logs -f "$NEW_OP_POD" -c manager > "$EV/operator.log.raw" 2>&1 &
 OP_LOG_PID=$!
 echo "$OP_LOG_PID" > "$EV/operator.log.pid"
 sleep 3
@@ -237,8 +278,11 @@ $K create namespace "$NS" >/dev/null || die "namespace create"
 
 cap "$EV/toolchain-identity.txt"
 echo "-- runner image go version"
+# NB: --command is REQUIRED here — the runner image has ENTRYPOINT
+# ["/usr/local/bin/runner"], and kubectl run's trailing args would become the
+# runner's arguments (COX_GOAL-empty startup) instead of the container command.
 $K -n "$NS" run t118-go-runner --restart=Never --image="$RUNNER_IMG" --image-pull-policy=IfNotPresent \
-  -- go version >> "$EV/toolchain-identity.txt" 2>&1 || die "t118-go-runner create"
+  --command -- go version >> "$EV/toolchain-identity.txt" 2>&1 || die "t118-go-runner create"
 wait_phase "$NS" t118-go-runner Succeeded 240 \
   || { $K -n "$NS" logs t118-go-runner >> "$EV/toolchain-identity.txt" 2>&1 || true; die "runner go-version pod failed"; }
 $K -n "$NS" logs t118-go-runner >> "$EV/toolchain-identity.txt" 2>&1 || true
@@ -272,14 +316,21 @@ fi
 # dumb git server + stand-in model
 echo "-- building seed repo"
 SEED=$(mktemp -d)
-( cd "$SEED" && git init -q -b initial work && mkdir work
+( cd "$SEED" && { git init -q -b initial work; mkdir -p work
   echo "# todo-app" > work/README.md
+  git -C work add README.md
   git -C work -c user.email=t118@local -c user.name=t118 commit -qm \
     "initial (README only; no go.mod — the agent runs go mod init)"
   git clone -q --bare work todo-app.git
   git -C todo-app.git update-server-info
+  # the stand-in serves smart-HTTP (git http-backend); the agent PUSHES its
+  # artifact to this repo, so receive-pack must be enabled over http
+  git -C todo-app.git config http.receivepack true
   tar -czf seed.tgz todo-app.git
-  base64 < seed.tgz > seed.tgz.b64 ) || die "seed repo build failed"
+  base64 < seed.tgz > seed.tgz.b64; } ) || die "seed repo build failed"
+# positive control: the bare repo must actually carry the initial commit
+git -C "$SEED/todo-app.git" rev-parse -q --verify refs/heads/initial >/dev/null \
+  || die "seed repo has no initial branch (git add missing?)"
 
 $K -n "$NS" create configmap t118-git-seed --from-file=seed.tgz.b64="$SEED/seed.tgz.b64" >/dev/null || die "git seed cm"
 $K -n "$NS" create configmap t118-standin --from-file=standin.py="$REPO/test/e2e/t118-standin.py" >/dev/null || die "standin cm"
@@ -289,10 +340,12 @@ kind: Pod
 metadata:
   name: t118-git-standin
   namespace: $NS
+  labels:
+    app: t118-git-standin
 spec:
   containers:
   - name: git
-    image: $PYALPINE
+    image: $GIT_SMART_IMG
     imagePullPolicy: IfNotPresent
     command: ["sh", "-c"]
     args:
@@ -300,7 +353,12 @@ spec:
       set -e
       mkdir -p /srv
       base64 -d /seed/seed.tgz.b64 | tar -xz -C /srv
-      exec python3 -m http.server 8000 --directory /srv
+      # the seed tarball is built on the host (host uid owns the files); the
+      # container runs as root, and git refuses a root-owned check of a
+      # non-root-owned repo ("dubious ownership") — normalize ownership so
+      # git http-backend can serve it
+      chown -R root:root /srv
+      exec python3 /serve.py
     volumeMounts:
     - name: seed
       mountPath: /seed
@@ -308,6 +366,18 @@ spec:
   - name: seed
     configMap:
       name: t118-git-seed
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: t118-git-standin
+  namespace: $NS
+spec:
+  selector:
+    app: t118-git-standin
+  ports:
+  - port: 8000
+    targetPort: 8000
 EOF
 cat > "$SEED/model-standin.yaml" <<EOF
 apiVersion: v1
@@ -315,6 +385,8 @@ kind: Pod
 metadata:
   name: t118-model-standin
   namespace: $NS
+  labels:
+    app: t118-model-standin
 spec:
   containers:
   - name: standin
@@ -332,16 +404,40 @@ spec:
       name: t118-standin
   - name: log
     emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: t118-model-standin
+  namespace: $NS
+spec:
+  selector:
+    app: t118-model-standin
+  ports:
+  - port: 8080
+    targetPort: 8080
 EOF
 $K apply -f "$SEED/git-standin.yaml" >/dev/null || die "git-standin apply"
 $K apply -f "$SEED/model-standin.yaml" >/dev/null || die "model-standin apply"
-$K -n "$NS" expose pod t118-git-standin --name=t118-git-standin --port=8000 >/dev/null || die "git svc"
-$K -n "$NS" expose pod t118-model-standin --name=t118-model-standin --port=8080 >/dev/null || die "model svc"
+# Services are created in the pod YAMLs above (kubectl expose refuses pods
+# without labels)
 $K -n "$NS" create secret generic model-endpoint-key --from-literal=model-key=standin >/dev/null || die "model cred secret"
+# D102 per-namespace Secret opt-in (docs/UPGRADE.md, R30): the operator's
+# ClusterRole has no secrets rule; the run ns must bind the shipped
+# coxswain-secret-reader ClusterRole to the operator's SA and the named
+# Secret must carry coxswain.io/usable="true", or the Loop holds
+# SecretsUsable=False (reason NamespaceNotEnabled).
+$K -n "$NS" create rolebinding coxswain-secret-reader \
+  --clusterrole=coxswain-secret-reader \
+  --serviceaccount=coxswain-system:coxswain-controller-manager >/dev/null \
+  || die "D102 rolebinding (clusterrole missing on this cluster?)"
+$K -n "$NS" label secret model-endpoint-key coxswain.io/usable=true >/dev/null || die "D102 secret label"
 wait_running2 "$NS" t118-git-standin t118-model-standin 240 \
   || { $K -n "$NS" get pods >> "$EV/toolchain-identity.txt" 2>&1 || true; die "stand-in pods not running"; }
-# the Loop's modelEndpoint must be IP:port (the proxy resolves with ndots:1
-# and the T-113 dogfood used a host IP): the model service's ClusterIP.
+# the Loop's modelEndpoint must be the in-cluster Service FQDN (or a bare
+# same-namespace name): a raw ClusterIP makes modelPeer() emit an ipBlock/32
+# peer, which the CNI (post-DNAT) blocks — run 7, 2026-12-21.
+# The ClusterIP is still captured for the preflight probes.
 MODEL_IP=$($K -n "$NS" get svc t118-model-standin -o jsonpath='{.spec.clusterIP}')
 [ -n "$MODEL_IP" ] || die "model service ClusterIP unreadable"
 # I284B kind finding: with the per-Loop ndots:1 forwarder, in-cluster
@@ -351,8 +447,10 @@ GIT_IP=$($K -n "$NS" get svc t118-git-standin -o jsonpath='{.spec.clusterIP}')
 [ -n "$GIT_IP" ] || die "git service ClusterIP unreadable"
 
 cap "$EV/preflight-reachability.txt"
+# alpine/git has ENTRYPOINT ["git"] — --command overrides it, else the args
+# become `git git ls-remote ...` ('git' is not a git command).
 $K -n "$NS" run t118-clone-test --restart=Never --image="$GIT_IMG" --image-pull-policy=IfNotPresent \
-  -- git ls-remote "http://$GIT_IP:8000/todo-app.git" >> "$EV/preflight-reachability.txt" 2>&1 || die "clone-test create"
+  --command -- git ls-remote "http://$GIT_IP:8000/todo-app.git" >> "$EV/preflight-reachability.txt" 2>&1 || die "clone-test create"
 wait_phase "$NS" t118-clone-test Succeeded 180 \
   || { $K -n "$NS" logs t118-clone-test >> "$EV/preflight-reachability.txt" 2>&1 || true; die "dumb-git ls-remote preflight failed (see $EV/preflight-reachability.txt)"; }
 $K -n "$NS" logs t118-clone-test >> "$EV/preflight-reachability.txt" 2>&1 || true
@@ -384,10 +482,10 @@ spec:
     (GET/POST /todos, POST /todos/complete, POST /todos/delete) plus
     main_test.go with a CRUD test. One language, in-memory only.
   workspace:
-    repo: http://$GIT_IP:8000/todo-app.git
+    repo: http://t118-git-standin.$NS.svc:8000/todo-app.git
     ref: initial
   agent:
-    modelEndpoint: $MODEL_IP:8080
+    modelEndpoint: t118-model-standin.$NS.svc:8080
     endpointSecretRef: model-endpoint-key
   loop:
     maxSteps: 25
@@ -426,16 +524,51 @@ if [ -n "$SB_POD" ]; then
   $K -n "$NS" logs "$SB_POD" -c agent --tail=2000 >> "$EV/agent-log.txt" 2>&1 || true
 fi
 # fallback (the sandbox is suspended/deleted on terminal Loops): read go.mod
-# straight from the workspace PVC with a helper pod
+# straight from the workspace PVC with a helper pod. (The artifact itself
+# does NOT come from the repo: the verify job's import-agent init imports the
+# pinned commit from the agent-workspace PVC's object store via git
+# alternates — the repo holds only the trusted base, verified-commit
+# annotation and the verify job spec prove it.)
 if ! grep -qE '^go ' "$EV/go.mod.txt" 2>/dev/null; then
   cap "$EV/go.mod-pvc.txt"
+  OVR=$(python3 - "$LOOP-workspace" "$PYALPINE" <<'PYEOF'
+import json, sys
+claim, img = sys.argv[1], sys.argv[2]
+print(json.dumps({"spec": {"volumes": [{"name": "ws", "persistentVolumeClaim": {"claimName": claim}}],
+                    "containers": [{"name": "t118-pvc-read", "image": img,
+                                    "command": ["sh", "-c", "cat /data/go.mod || echo NO-GOMOD"],
+                                    "volumeMounts": [{"name": "ws", "mountPath": "/data"}]}]}}))
+PYEOF
+) || die "pvc-read overrides build failed"
+  # a malformed overrides string is a silent disaster: kubectl run accepts an
+  # empty value, the pod runs the bare image's default entrypoint and exits
+  # instantly with NO output (run 10, 2026-12-21: a stray ')' in the old
+  # one-liner made python3 die and the capture was empty — go.mod
+  # unproven). Validate before use.
+  echo "$OVR" | python3 -m json.tool >/dev/null || die "pvc-read overrides JSON invalid"
   $K -n "$NS" run t118-pvc-read --restart=Never --image="$PYALPINE" --image-pull-policy=IfNotPresent \
-    --overrides="$(python3 -c "import json;print(json.dumps({'spec':{'volumes':[{'name':'ws','persistentVolumeClaim':{'claimName':'$LOOP-workspace'}}],'containers':[{'name':'t118-pvc-read','image':'$PYALPINE','command':['sh','-c','cat /data/go.mod || echo NO-GOMOD'],'volumeMounts':[{'name':'ws','mountPath':'/data'}]}]})))")" \
-    || true
+    --overrides="$OVR" || die "t118-pvc-read create"
   wait_phase "$NS" t118-pvc-read Succeeded 120 || true
   $K -n "$NS" logs t118-pvc-read >> "$EV/go.mod-pvc.txt" 2>&1 || true
   grep -E '^go ' "$EV/go.mod-pvc.txt" >/dev/null 2>&1 && { echo "# (sandbox was gone; go.mod read from PVC $LOOP-workspace via t118-pvc-read)"; cat "$EV/go.mod-pvc.txt" >> "$EV/go.mod.txt"; }
+  # self-diagnosis: the helper ALWAYS prints (go.mod or NO-GOMOD); anything
+  # else means the pod did not run the command — capture its state.
+  if ! grep -qE '^go |NO-GOMOD' "$EV/go.mod-pvc.txt" 2>/dev/null; then
+    echo "-- pvc-read produced no output; pod state:" >> "$EV/go.mod-pvc.txt"
+    $K -n "$NS" get pod t118-pvc-read -o yaml >> "$EV/go.mod-pvc.txt" 2>&1 || true
+  fi
 fi
+# diagnostic fallback: the repo state at capture time. The repo is the trusted
+# BASE (the verify job fetches it), so a go.mod here would only exist if the
+# agent had pushed one — record either way.
+grep -qE '^go ' "$EV/go.mod.txt" 2>/dev/null || {
+  cap "$EV/go.mod-repo.txt"
+  $K -n "$NS" run t118-gomod-clone --restart=Never --image="$GIT_IMG" --image-pull-policy=IfNotPresent \
+    --command -- sh -c "git clone --depth 1 -q http://t118-git-standin.$NS.svc:8000/todo-app.git /tmp/a 2>/dev/null && cat /tmp/a/go.mod || echo NO-GOMOD" >/dev/null 2>&1 || true
+  wait_phase "$NS" t118-gomod-clone Succeeded 120 || true
+  $K -n "$NS" logs t118-gomod-clone >> "$EV/go.mod-repo.txt" 2>&1 || true
+  grep -qE '^go ' "$EV/go.mod-repo.txt" 2>/dev/null && { echo "# (go.mod read from the pushed stand-in repo via t118-gomod-clone)"; cat "$EV/go.mod-repo.txt" >> "$EV/go.mod.txt"; }
+}
 cap "$EV/verify-jobs.txt"
 $K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o wide >> "$EV/verify-jobs.txt" 2>&1 || true
 # the I65 recreate pattern may leave several verify jobs (one per iteration):
@@ -459,6 +592,20 @@ print(json.dumps(spec, indent=1))
   for c in canary check-0; do
     cap "$EV/verify-$c.txt"
     $K -n "$NS" logs job/"$VJ" -c "$c" --tail=2000 >> "$EV/verify-$c.txt" 2>&1 || true
+  done
+fi
+# and capture the LAST verify job whether or not it succeeded — a FAILED
+# verify Job is exactly when the logs are needed (2026-12-21 run: the
+# clone-base init died on the dumb-HTTP stand-in and no evidence was
+# captured because only the last SUCCESSFUL job was teed)
+LAST_VJ=$($K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o name 2>/dev/null | sed 's#.*/##' | grep -E "^${LOOP}-verify-[0-9]+$" | awk '{n=$0; sub(/^.*-verify-/, "", n); print n "\t" $0}' | sort -n | tail -1 | cut -f2)
+if [ -n "$LAST_VJ" ] && [ "$LAST_VJ" != "$VJ" ]; then
+  cap "$EV/verify-last-job-spec.txt"
+  $K -n "$NS" get job "$LAST_VJ" -o yaml >> "$EV/verify-last-job-spec.txt" 2>&1 || true
+  LAST_CTRS=$($K -n "$NS" get job "$LAST_VJ" -o jsonpath='{range .spec.template.spec.initContainers[*]}{.name} {end}{range .spec.template.spec.containers[*]}{.name} {end}' 2>/dev/null)
+  for c in $LAST_CTRS; do
+    cap "$EV/verify-last-$c.log.txt"
+    $K -n "$NS" logs job/"$LAST_VJ" -c "$c" --tail=2000 >> "$EV/verify-last-$c.log.txt" 2>&1 || true
   done
 fi
 kill "$OP_LOG_PID" 2>/dev/null || true

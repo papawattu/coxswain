@@ -1016,8 +1016,10 @@ your commands, so a `go test` on a deadlocked test, or a fetch on a half-open
 connection, can hang until the deadline.
 
 **What to do for a hung check:** `kubectl logs -n <ns> <loop>-verify-1-<pod>
--c check-0` to see where it stopped, and give the command its own bound
-(`go test -timeout 120s ./...`). A Failed Loop has no CLI retry — fix the
+-c check-0` to see where it stopped (for a Loop whose name is longer than 54
+characters the Job name is capped with a hash suffix, GH #691 — find the pod
+with `kubectl get pods -n <ns> -l coxswain.io/loop=<loop>`), and give the
+command its own bound (`go test -timeout 120s ./...`). A Failed Loop has no CLI retry — fix the
 check and re-apply the Loop. The deadline is the operator's
 `--verify-deadline-seconds` (shipped default 1800s, T-90), not a per-Loop
 field: if a legitimate run needs longer, raise that flag (or shorten the

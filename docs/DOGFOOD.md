@@ -214,6 +214,14 @@ build or the homelab GitOps SHA — the two are the same only when the
 cluster runs `main`); a capture that cannot carry the sha says so in a
 labelled `# NOTE` header.
 
+The agent's run log must be **teed while the run is alive** (T-113, run
+20261218-123228: the log was never teed and the run namespace cleanup
+made it unrecoverable — DOGFOOD.md §3.1's agent-log item then had no
+capture and only a gap note): `kubectl logs -f <runner-pod>` (or the
+sandbox pod) into `agent-log-<attempt>.txt` during the run, not from a
+post-hoc `kubectl logs` after the namespace is gone. Namespace cleanup
+for a finished run deletes every pod log with it.
+
 ### 3.2 The run card (`README.txt`)
 
 Goal (verbatim), the target (kind-ref / homelab + the owner-gate record

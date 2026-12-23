@@ -2694,13 +2694,14 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	)
 	// S3 (GAP 1): the goal, set by the operator only (COX_* is I34-protected).
 	// The runner reads it as its prompt; a non-runner image ignores it.
-	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: loop.Spec.Goal})
+	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: kubeletLiteral(loop.Spec.Goal)})
 	agentEnv = append(agentEnv, acceptanceCheckEnv(loop)...)
 	// P5e (R28 I94): the derived delivery title, set by the operator only
 	// (COX_* is I34-protected). The runner uses it as the implement-commit
 	// subject; the deliver Job uses the same string for the PR title, so the
 	// commit subject and the PR title match.
-	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxDeliveryTitle, Value: deliverytitle.Title(loop.Spec.Goal)})
+	title := kubeletLiteral(deliverytitle.Title(loop.Spec.Goal))
+	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxDeliveryTitle, Value: title})
 	// C2 (ADR-0006 item 2): the agent holds no model key. It talks to the local
 	// proxy sidecar (COX_MODEL_BASE_URL), which holds the key and injects auth.
 	// The operator sets this; a Loop cannot override it (COX_* names are
@@ -4392,14 +4393,12 @@ func isToolEnv(name string) bool {
 // spec.verify.acceptanceChecks entry, so the agent knows which commands the
 // verify Job will run. One var per check, not one list: Linux limits a single
 // env string to 128 KiB, and 16 checks of the maximum length can pass that.
-// Kubernetes expands $(NAME) in env values and reads $$ as an escaped $, so
-// each $ is doubled for the runner to receive the command exactly as written.
 func acceptanceCheckEnv(loop *coxv1alpha1.Loop) []corev1.EnvVar {
 	env := make([]corev1.EnvVar, 0, len(loop.Spec.Verify.AcceptanceChecks))
 	for i, check := range loop.Spec.Verify.AcceptanceChecks {
 		env = append(env, corev1.EnvVar{
 			Name:  coxAcceptanceCheckPrefix + strconv.Itoa(i),
-			Value: strings.ReplaceAll(check, "$", "$$"),
+			Value: kubeletLiteral(check),
 		})
 	}
 	return env
@@ -7651,6 +7650,14 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// kubeletLiteral escapes text for a container's command or env value so that the
+// container receives it as written. The kubelet rewrites both: "$$" becomes
+// "$", and "$(NAME)" becomes the value of env var NAME when the container has
+// one. Doubling every "$" undoes that.
+func kubeletLiteral(s string) string {
+	return strings.ReplaceAll(s, "$", "$$")
+}
+
 // phaseInitCommand (S4, ADR-0004; B3 approval files; D154 mechanism (a))
 // returns the phase-init container's argv: ONE exec of the operator-image
 // binary /usr/local/bin/coxswain-init (internal/initcmds), no shell. The
@@ -7684,7 +7691,7 @@ func phaseInitCommand(desiredPhase coxv1alpha1.LoopPhase, iteration, planAttempt
 		"--iteration=" + strconv.Itoa(iteration),
 		"--plan-attempt=" + strconv.Itoa(planAttempt),
 		"--plan-hash=" + planHash,
-		"--plan-feedback=" + planFeedback,
+		"--plan-feedback=" + kubeletLiteral(planFeedback),
 	}
 }
 

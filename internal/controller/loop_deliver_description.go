@@ -500,7 +500,7 @@ func handoffClaimsFromLoop(loop *coxv1alpha1.Loop) *handoffClaims {
 		return nil
 	}
 	claims := &handoffClaims{Reason: c.Reason}
-	if h := loop.Status.Handoff; h != nil && c.Reason == handoffRecordedReason {
+	if h := loop.Status.Handoff; h != nil {
 		claims.NotDone, claims.Issues, claims.Withheld = h.NotDone, h.Issues, h.Withheld
 		// status.handoff.truncated is also set when only a command was cut. The
 		// reader drops every command before it drops an entry, so entries can be
@@ -563,7 +563,7 @@ func wrapEntry(label, text string) string {
 	var s strings.Builder
 	s.WriteString(label)
 	column := 0
-	for _, word := range strings.Fields(text) {
+	for _, word := range strings.FieldsSeq(text) {
 		width := utf8.RuneCountInString(word)
 		switch {
 		case column == 0:

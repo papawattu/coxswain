@@ -563,7 +563,7 @@ func wrapEntry(label, text string) string {
 	var s strings.Builder
 	s.WriteString(label)
 	column := 0
-	for _, word := range strings.FieldsSeq(text) {
+	for word := range strings.FieldsSeq(text) {
 		width := utf8.RuneCountInString(word)
 		switch {
 		case column == 0:

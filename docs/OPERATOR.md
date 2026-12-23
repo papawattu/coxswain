@@ -544,6 +544,11 @@ there, `$$` ran as `$`, and `$(HOME)` was replaced by the container's `HOME`. If
 a check doubles `$` to work around that, remove the doubling. To read a variable,
 use the shell's `$HOME`.
 
+The agent is shown these commands in its Planning and Implementing prompts, so
+the goal does not need to repeat them. Don't put a secret in a check. Showing
+them changes nothing about the gate: the verify Job still runs the checks from
+the spec, on the pinned commit.
+
 **Verify output.** When verify passes, the operator records what each check
 printed (stdout and stderr) in `status.verify.checkOutputs`, and the PR body
 shows it in a `Verify output` section, one block per check with its command,

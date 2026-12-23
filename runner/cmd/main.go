@@ -16,6 +16,9 @@
 //
 // Environment (all operator-set; a Loop cannot set COX_* names, I34):
 //   - COX_GOAL: the goal / prompt (spec.goal).
+//   - COX_ACCEPTANCE_CHECK_0, _1, …: the commands the verify Job will run
+//     (spec.verify.acceptanceChecks), listed in the prompts. Read from 0 up to
+//     the first missing number; none is valid (the prompts are unchanged).
 //   - COX_MODEL_BASE_URL: the per-Loop model proxy Service URL
 //     (http://<loop>-proxy.<ns>.svc:8080, the bare base). The runner appends
 //     /v1/chat/completions to it (vLLM serves its API under /v1; the proxy is
@@ -123,6 +126,19 @@ func parseCOXMaxSteps(v string) int {
 		return 0
 	}
 	return n
+}
+
+// acceptanceChecksFromEnv reads COX_ACCEPTANCE_CHECK_0, _1, … up to the first
+// missing number.
+func acceptanceChecksFromEnv() []string {
+	var checks []string
+	for i := 0; ; i++ {
+		check, ok := os.LookupEnv("COX_ACCEPTANCE_CHECK_" + strconv.Itoa(i))
+		if !ok {
+			return checks
+		}
+		checks = append(checks, check)
+	}
 }
 
 // planMaxBytesMin/planMaxBytesMax bound the operator-set COX_PLAN_MAX_BYTES
@@ -240,6 +256,8 @@ func main() {
 		Workspace: workspace,
 		Goal:      goal,
 		BaseURL:   baseURL,
+		// Informational: the agent is told what verify will run.
+		AcceptanceChecks: acceptanceChecksFromEnv(),
 		// ADR-0006: the agent holds no model key; the proxy injects auth. The
 		// runner sends no API key (the proxy does not require one from the
 		// agent).

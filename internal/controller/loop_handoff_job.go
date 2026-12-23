@@ -23,13 +23,15 @@ import (
 )
 
 // The handoff-read Job (docs/PLAN-VOYAGES.md M2). Once a Loop has finished, or
-// has passed verify and waits for its delivery, this Job reads the .coxswain/handoff.json the runner left on the workspace,
-// screens it (pkg/handoff) and reports it in its termination message; the
-// operator records it on status.handoff and the HandoffRecorded condition.
+// has passed verify and waits for its delivery, this Job reads the
+// .coxswain/handoff.json the runner left on the workspace, screens it
+// (pkg/handoff) and reports it in its termination message; the operator records
+// it on status.handoff and the HandoffRecorded condition.
 //
 // The content is the agent's claim (ADR-0004): it is shown, also in the PR
-// description, and never decides anything. The Job is separate from the memory writer because that one runs
-// only for some outcomes and needs the shared memory volume.
+// description, and never decides anything. The Job is separate from the memory
+// writer because that one runs only for some outcomes and needs the shared
+// memory volume.
 
 const (
 	// handoffForLabel selects the Job's pod: for its NetworkPolicy and for the

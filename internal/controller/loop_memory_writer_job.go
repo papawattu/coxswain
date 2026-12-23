@@ -98,7 +98,7 @@ func memoryWriterJobLabels(loopName string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/part-of": partOfCoxswain,
 		verifyLoopLabel:             loopName,
-		"coxswain.io/component":     "memory-writer",
+		componentLabel:              "memory-writer",
 		memoryWriteForLabelKey:      loopName,
 		managedByLabel:              "coxswain-controller",
 	}

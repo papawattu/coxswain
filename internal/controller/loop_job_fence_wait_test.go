@@ -48,6 +48,7 @@ func jobPodSpecsUnderTest(t *testing.T, r *LoopReconciler) map[string]corev1.Pod
 		"verify":        r.buildVerifyJobSpec(loop, "").Template.Spec,
 		"memory-writer": r.buildMemoryWriterJob(loop, "fenced-memory", "succeeded").Spec.Template.Spec,
 		"judge":         judge.Spec.Template.Spec,
+		"handoff":       r.buildHandoffJob(loop).Spec.Template.Spec,
 		"deliver":       r.buildDeliverJobSpec(loop).Template.Spec,
 	}
 }

@@ -268,8 +268,8 @@ kubectl cox logs <loop> --component deliver  # the deliver Job log
 ```
 
 **Finished Jobs are deleted after 24 hours** (`ttlSecondsAfterFinished`), with
-their pods and pod logs: the verify, clone, deliver, judge and memory-writer
-Jobs. Read or save a Job's log within that time. What the operator recorded on
+their pods and pod logs: the verify, clone, deliver, judge, handoff and
+memory-writer Jobs. Read or save a Job's log within that time. What the operator recorded on
 the Loop (status and conditions) stays. A failed delivery is not retried when
 its Job expires; use the `coxswain.io/redeliver` annotation.
 
@@ -287,7 +287,7 @@ Loop.
 
 - `--memory-writer-image` (REQUIRED — the operator refuses to start without
   it): the operator's own image. It is the image EVERY operator-binary
-  container runs — the memory-writer Job, the verify-scan init and judge Job,
+  container runs — the memory-writer and handoff Jobs, the verify-scan init and judge Job,
   and (D154 (a)) the sandbox's phase-init and memory-copy-in init containers
   (run on every sandbox). Those binaries exist only in the operator image, so
   an empty value (no default, no fallback) would wedge every sandbox's init
@@ -478,6 +478,8 @@ It shows:
 - **Delivery** (the branch, PR number and URL the deliver Job recorded;
   omitted until there is one). A failed delivery is not shown here — it is the
   `Delivered` condition with reason `DeliveryFailed`.
+- **Handoff** (what the agent says about its last implementing run; see below).
+  This block is the agent's word, not the operator's record.
 
 The full audit trail (phase + verify-failure history) is:
 
@@ -490,6 +492,36 @@ The plan the agent wrote (`.coxswain/PLAN.md` in the workspace):
 ```sh
 kubectl cox plan <loop>
 ```
+
+### The agent's handoff
+
+After each implementing run the runner writes `.coxswain/handoff.json` on the
+workspace volume, also when the run was blocked. It holds:
+
+- what the agent says it left undone (its `NOT DONE:` reply lines);
+- problems it says it found outside the goal (its `ISSUE:` lines);
+- the last 10 shell commands with their exit codes. Only the reference runner's
+  own engine records these; an agent adapter's CLI runs its own commands.
+
+Once the Loop is `Succeeded` or `Failed`, the operator starts one Job,
+`<loop>-handoff-<iteration>`. It mounts the workspace read-only, has no network
+and no credential, and runs the operator's own image. It drops every entry that
+looks like it holds a secret and cuts what is too long, and the operator records
+the rest on `status.handoff`. The secret screen is the one the shared memory
+uses: it knows common token shapes, so treat the text as you would a pod log.
+
+The handoff is a claim. The operator does not check it, and it never changes the
+phase, the verify result or the delivery. The `HandoffRecorded` condition says
+what became of it:
+
+| Condition | Meaning |
+|---|---|
+| `HandoffRecorded=True reason=Recorded` | `status.handoff` holds the claims. The message counts the entries withheld as possible secrets. |
+| `HandoffRecorded=False reason=Missing` | There is no handoff: the agent never finished an implementing run, or the runner is older or not ours. A Normal Event `HandoffMissing` is sent once. |
+| `HandoffRecorded=False reason=Unavailable` | There may be one, but it could not be used: the file is over 64 KiB, not valid, or not a regular file, or the Job failed. The message says which. A Warning Event `HandoffUnavailable` is sent once. |
+| `HandoffRecorded=Unknown reason=Reading` | The Job is running. The Loop's proxy pods stay until it ends (at most 5 minutes). |
+
+A Loop that finished before the operator was upgraded has no such condition.
 
 ### Who may write Loop status (P6c, D114)
 
@@ -1411,7 +1443,7 @@ kubectl taint node <n> coxswain.io/pool=loops:NoSchedule
 ```
 
 **What is pinned (D101):** the sandbox pod, the model and Judge proxy pods,
-the egress and tool proxy pods, and the verify, Judge, deliver and
+the egress and tool proxy pods, and the verify, Judge, deliver, handoff and
 memory-writer Jobs.
 
 **The pool also scopes the policy gate.** With `--loop-node-selector` set,

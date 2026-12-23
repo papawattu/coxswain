@@ -24,6 +24,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -159,12 +160,21 @@ func lessonsPromptSection() string {
 // sentence is recoverable; storing only the first line would persist a
 // fragment silently. A line that is not part of a lesson is ignored. The
 // capLessons step bounds the joined text.
-func parseLessons(answer string) []string {
+func parseLessons(answer string) []string { return parseMarked(answer, lessonPrefix) }
+
+const lessonPrefix = "LESSON:"
+
+// replyMarkers are the line prefixes the prompts ask for. Each one ends the
+// entry before it.
+var replyMarkers = []string{lessonPrefix, notDonePrefix, issuePrefix}
+
+// parseMarked extracts the entries that start with prefix, with the
+// continuation rule described on parseLessons.
+func parseMarked(answer, prefix string) []string {
 	var out []string
-	cur := -1 // index in out of the lesson still accepting continuations
+	cur := -1 // index in out of the entry still accepting continuations
 	for line := range strings.SplitSeq(answer, "\n") {
 		t := strings.TrimSpace(line)
-		const prefix = "LESSON:"
 		switch {
 		case strings.HasPrefix(t, prefix):
 			cur = -1
@@ -173,7 +183,7 @@ func parseLessons(answer string) []string {
 				out = append(out, text)
 				cur = len(out) - 1
 			}
-		case t == "":
+		case t == "" || slices.ContainsFunc(replyMarkers, func(m string) bool { return strings.HasPrefix(t, m) }):
 			cur = -1
 		case cur >= 0:
 			out[cur] += " " + t

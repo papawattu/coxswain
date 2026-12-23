@@ -6,10 +6,10 @@ This is the reference for the agent adapter images. The plan and its decisions a
 
 **The adapter binary.** An adapter image runs the same binary as the reference runner, `/usr/local/bin/runner`. When the image carries `/etc/coxswain/engine.json`, the runner does each phase's agent work with that CLI (`runner.CLIEngine`) instead of its own model loop. Everything else is the runner's, unchanged:
 - the desired phase;
-- the prompts, including memory and the `LESSON:` instruction;
+- the prompts, including memory and the `LESSON:`, `NOT DONE:` and `ISSUE:` instructions;
 - `PLAN.md`;
 - the commit, made by the adapter, which resets anything the agent staged and leaves `.coxswain` out;
-- `lessons.json`;
+- `lessons.json` and `handoff.json` (without the commands: the CLI runs its own);
 - the claim and `result.json`.
 
 **The engine spec** (`agents/<name>/engine.json`) names:

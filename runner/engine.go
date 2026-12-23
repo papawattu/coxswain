@@ -42,6 +42,9 @@ type EngineResult struct {
 	Answer string
 	// Trace is a short, human-readable record of what the engine did.
 	Trace []string
+	// commands are the shell commands the engine ran, for the handoff file.
+	// Only the built-in engine sees them: a CLI engine's commands are its own.
+	commands []commandRun
 	// Err is non-empty when the engine could not produce an answer. It is the
 	// claim's blocked reason (e.g. "ModelUnavailable: …", "EngineFailed: …").
 	Err string
@@ -96,9 +99,9 @@ func newModelEngine(cfg PhaseConfig) modelEngine {
 
 // Run drives the model with the shell tool.
 func (e modelEngine) Run(ctx context.Context, req EngineRequest) EngineResult {
-	answer, trace, modelErr := driveModel(
+	answer, trace, commands, modelErr := driveModel(
 		ctx, &http.Client{}, e.baseURL, e.apiKey, e.model, req.Workspace,
 		req.Messages, e.maxSteps, e.shellTimeout, e.modelTimeout, e.ladder, e.extraBody,
 	)
-	return EngineResult{Answer: answer, Trace: trace, Err: modelErr}
+	return EngineResult{Answer: answer, Trace: trace, commands: commands, Err: modelErr}
 }

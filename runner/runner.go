@@ -182,6 +182,10 @@ type Result struct {
 	// call — writeClaim has no workspace path to read the lessons file itself).
 	LessonsAvailable bool `json:"lessonsAvailable"`
 
+	// HandoffAvailable is true when .coxswain/handoff.json is on the workspace.
+	// Set before writeClaim, like LessonsAvailable.
+	HandoffAvailable bool `json:"handoffAvailable"`
+
 	// S5a (B3): the 40-hex head commit SHA the runner committed to at the end
 	// of a successful Implementing run (committed in the workspace repo with
 	// the agent's committed work). It rides into the ADR-0004 claim and the
@@ -230,6 +234,10 @@ type Result struct {
 	// runner's working memory, persisted to conversation.json, not a claim
 	// field).
 	toolConversation []chatMessage
+
+	// commands are the shell commands this run made (the handoff file's; not
+	// part of result.json, whose toolTrace has their output).
+	commands []commandRun
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +382,7 @@ func run(cfg runConfig) Result {
 		{Role: jsonRoleUser, Content: cfg.Prompt},
 	}
 
-	answer, trace, modelErr := driveModel(
+	answer, trace, _, modelErr := driveModel(
 		context.Background(), client, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.Workspace,
 		messages, maxSteps, shellTimeout, modelTimeout, ladder, cfg.ExtraBody,
 	)
@@ -557,12 +565,15 @@ func callModel(
 // hold the pipe open and hang the runner past the timeout. R58 I273 (D142):
 // ctx is the phase's stop context — a stop (SIGTERM) during a shell command
 // ends the command promptly instead of waiting for it to finish.
-func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Duration) (string, error) {
+//
+// The commandRun is the command with its exit code; it is nil when the
+// arguments named no command (nothing ran).
+func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Duration) (string, *commandRun, error) {
 	var args struct {
 		Command string `json:"command"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-		return "", fmt.Errorf("bad tool args: %w", err)
+		return "", nil, fmt.Errorf("bad tool args: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -597,10 +608,14 @@ func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Dur
 	}()
 
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return truncateToolOutput(string(out) + " (exit: " + err.Error() + ")"), nil
+	ran := &commandRun{Command: args.Command, ExitCode: -1}
+	if cmd.ProcessState != nil {
+		ran.ExitCode = cmd.ProcessState.ExitCode() // -1 when a signal ended it
 	}
-	return truncateToolOutput(string(out)), nil
+	if err != nil {
+		return truncateToolOutput(string(out) + " (exit: " + err.Error() + ")"), ran, nil
+	}
+	return truncateToolOutput(string(out)), ran, nil
 }
 
 // truncateToolOutput caps s to maxToolOutputBytes, keeping the head and the
@@ -662,9 +677,10 @@ func driveModel(
 	ctx context.Context, client *http.Client, baseURL, apiKey, model, workspace string,
 	messages []chatMessage, maxSteps int, shellTimeout, modelTimeout time.Duration,
 	ladder modelRetryLadder, extraBody map[string]any,
-) (string, []string, string) {
+) (string, []string, []commandRun, string) {
 	known := knownTools
 	trace := []string{}
+	var commands []commandRun
 
 	for step := range maxSteps {
 		// I11: bound each model request with modelTimeout, derived from the
@@ -705,7 +721,7 @@ func driveModel(
 			log.Printf("runner: call model: retry %d/%d in %s: %v", attempt+1, ladder.retries, backoff, err)
 			select {
 			case <-ctx.Done():
-				return "", append(trace, "call model: context cancelled"), "context cancelled"
+				return "", append(trace, "call model: context cancelled"), commands, "context cancelled"
 			case <-time.After(backoff):
 			}
 		}
@@ -714,12 +730,12 @@ func driveModel(
 			// message carries ModelUnavailable so the operator (or the
 			// termination log) can surface the reason.
 			errMsg := "ModelUnavailable: " + modelErr.Error()
-			return "", append(trace, "call model: "+errMsg), errMsg
+			return "", append(trace, "call model: "+errMsg), commands, errMsg
 		}
 
 		// No tool calls → the model is done; its content is the final answer.
 		if len(msg.ToolCalls) == 0 {
-			return msg.Content, trace, ""
+			return msg.Content, trace, commands, ""
 		}
 
 		// Record the assistant turn (with its tool calls) for the next request.
@@ -749,9 +765,12 @@ func driveModel(
 				})
 				continue
 			}
-			out, err := execShell(ctx, workspace, tc.Function.Arguments, shellTimeout)
+			out, ran, err := execShell(ctx, workspace, tc.Function.Arguments, shellTimeout)
 			if err != nil {
 				out = err.Error()
+			}
+			if ran != nil {
+				commands = append(commands, *ran)
 			}
 			trace = append(trace, "step "+strconv.Itoa(step)+": "+out)
 			messages = append(messages, chatMessage{
@@ -761,7 +780,8 @@ func driveModel(
 			})
 		}
 	}
-	return "", append(trace, "maxSteps reached without a final answer"), "maxSteps reached without a final answer"
+	const reason = "maxSteps reached without a final answer"
+	return "", append(trace, reason), commands, reason
 }
 
 // writeResult marshals r to path, creating parent directories.

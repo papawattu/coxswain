@@ -394,6 +394,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				// presence on the workspace volume (the operator's gate reads it
 				// from status.progress). Set it BEFORE the writeClaim call.
 				res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
+				res.HandoffAvailable = handoffFileAvailable(cfg.Workspace)
 				writeClaimOrBlock(claimPath, &res)
 				return res
 			}
@@ -402,6 +403,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// on the workspace volume (the operator's gate reads it from
 		// status.progress). Set it BEFORE the writeClaim call.
 		res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
+		res.HandoffAvailable = handoffFileAvailable(cfg.Workspace)
 		writeClaimOrBlock(claimPath, &res)
 		return res
 	}
@@ -481,6 +483,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 				PlanMismatch:      true,
 			}
 			log.Printf("runner: %s", blockedReason)
+			removeStaleHandoff(cfg.Workspace)
 			break
 		}
 		var implAnswer string
@@ -493,6 +496,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		if stopClosed {
 			return Result{}
 		}
+		writeHandoffFile(cfg.Workspace, implAnswer, res.commands)
 		res = commitAndLessons(cfg, res, implAnswer)
 	}
 	// A4: persist the conversation for a next phase run WITHOUT a pod
@@ -518,6 +522,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 	// bool, not a function call — writeClaim has no workspace path to read
 	// the lessons file itself).
 	res.LessonsAvailable = lessonsFileAvailable(cfg.Workspace)
+	res.HandoffAvailable = handoffFileAvailable(cfg.Workspace)
 	if err := writeResult(filepath.Join(cfg.Workspace, resultDirName, resultFileName), res); err != nil {
 		res.Status = statusBlocked
 		res.VerificationNotes = fmt.Sprintf("write result: %v", err)
@@ -647,6 +652,7 @@ func drivePhaseOnce(cfg PhaseConfig, prompt, phase string, conversation []chatMe
 		ObservedPhase: phase,
 	}
 	res.toolConversation = messages
+	res.commands = er.commands
 	// F43 P2-1: an EMPTY successful Planning answer is refused like a failed
 	// call: writing it would leave a 0-byte PLAN.md over a plan the user may
 	// have approved (the same harm as a blocked run, reached by success).
@@ -841,6 +847,9 @@ func writeClaim(path string, res Result) error {
 		// call — writeClaim has no workspace path to read the lessons file
 		// itself).
 		LessonsAvailable bool `json:"lessonsAvailable"`
+		// handoffAvailable: the handoff file is on the workspace. The operator
+		// starts the handoff-read Job for it once the Loop has finished.
+		HandoffAvailable bool `json:"handoffAvailable"`
 	}
 	c := claim{
 		ObservedPhase:    res.ObservedPhase,
@@ -851,6 +860,7 @@ func writeClaim(path string, res Result) error {
 		Iteration:        res.Iteration,
 		PlanAttempt:      res.PlanAttempt,
 		LessonsAvailable: res.LessonsAvailable,
+		HandoffAvailable: res.HandoffAvailable,
 	}
 	data, err := json.Marshal(c)
 	if err != nil {
@@ -1534,6 +1544,7 @@ func implementingPrompt(workspace, goal string, planCap int) string {
 	// P5b: the lessons transport (the runner proposes lessons into
 	// .coxswain/lessons.json; the operator screens and persists them).
 	p += lessonsPromptSection()
+	p += handoffPromptSection()
 	// I47 A2: when the persisted claim is a BLOCKED Implementing commit
 	// claim, the section carries the runner's own refusal (the claim's
 	// VerificationNotes) verbatim under a fixed header — the agent is the

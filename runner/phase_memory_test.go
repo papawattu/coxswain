@@ -89,7 +89,7 @@ func TestPromptUnchangedWhenMemoryAbsent(t *testing.T) {
 		"Run the acceptance checks to confirm your work. " +
 		"Your plan lives in .coxswain/PLAN.md; do not create a root PLAN.md. " +
 		"End your reply with a summary of the files you changed and the verification you ran.\n\nGOAL:\n" +
-		"do the thing" + lessonsPromptSection()
+		"do the thing" + lessonsPromptSection() + handoffPromptSection()
 	if got := implementingPrompt(ws, "do the thing", planMaxBytes); got != wantImpl {
 		t.Fatalf("implementing prompt with absent memory differs from the P5b\n"+
 			"baseline (pre-P5a + lessons section):\nGOT:\n%s\nWANT:\n%s", got, wantImpl)

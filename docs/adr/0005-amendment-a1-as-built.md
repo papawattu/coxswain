@@ -35,7 +35,7 @@ message**: `internal/controller/loop_s4_phase.go:313`
 parsing the agent container's terminated status into the strict claim object).
 The runner mirrors the strict claim object
 (`observedPhase`, `status`, `blockedReason` plus `headCommit`, `iteration`,
-`planAttempt`, `planMismatch`, `lessonsAvailable`; `runner/phase.go:659-703`)
+`planAttempt`, `planMismatch`, `lessonsAvailable`, `handoffAvailable`; `runner/phase.go:659-703`)
 into `/dev/termination-log` (`runner/phase.go:171-184`; the writer is
 `writeClaim`, `runner/phase.go:658`). The operator's own comment records the
 pattern: "no exec, no kubelet ReadFile, and no new RBAC"

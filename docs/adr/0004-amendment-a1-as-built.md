@@ -29,7 +29,7 @@ verificationNotes, lessons, nextIterationPlan, needs_input"), and a
 struct is `runner/runner.go:123-129` — `{Status, Summary, FilesChanged,
 VerificationNotes, NextIterationPlan, Lessons}` (plus `ToolTrace`,
 `ObservedPhase`, `Iteration`, `PlanAttempt`, `LessonsAvailable`,
-`HeadCommit`). `grep -rn -i 'needs_input\|NeedsInput' runner/` = 0 hits. The
+`HandoffAvailable`, `HeadCommit`). `grep -rn -i 'needs_input\|NeedsInput' runner/` = 0 hits. The
 `AwaitingApproval` phase exists (`api/v1alpha1/loop_types.go:111`) and is
 reached only by the plan-approval gate and its I93 re-hold — the phase is
 assigned at three sites, `internal/controller/loop_s4_phase.go:601`, `:625`

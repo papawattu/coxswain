@@ -140,7 +140,51 @@ func describeLoop(ctx context.Context, dc Deps, name string, out io.Writer) erro
 			}
 		}
 	}
+	// Handoff (status.handoff): the heading says it is the agent's word, because
+	// everything else here is the operator's own record.
+	if hmap, ok := getNestedMap(u, "status", "handoff"); ok {
+		w.printf("\nHandoff (claimed by the agent, not verified):\n")
+		for _, line := range handoffLines(hmap) {
+			w.printf("  %s\n", line)
+		}
+	}
 	return w.err()
+}
+
+// handoffLines renders the status.handoff block. An empty handoff still prints
+// a line: the agent claimed nothing, which is not the same as no handoff.
+func handoffLines(hmap map[string]any) []string {
+	var lines []string
+	texts := func(key, label string) {
+		items, _ := hmap[key].([]any)
+		for _, it := range items {
+			if s, _ := it.(string); s != "" {
+				lines = append(lines, fmt.Sprintf("%-11s %s", label, s))
+			}
+		}
+	}
+	texts("notDone", "not done:")
+	texts("issues", "issue:")
+	cmds, _ := hmap["commands"].([]any)
+	if ran := int(numberField(hmap, "commandsRun")); ran > 0 {
+		lines = append(lines, fmt.Sprintf("%-11s %d run, last %d shown", "commands:", ran, len(cmds)))
+	}
+	for _, it := range cmds {
+		if c, _ := it.(map[string]any); c != nil {
+			cmd, _ := c["command"].(string)
+			lines = append(lines, fmt.Sprintf("  exit %-4d %s", int(numberField(c, "exitCode")), cmd))
+		}
+	}
+	if n := int(numberField(hmap, "withheld")); n > 0 {
+		lines = append(lines, fmt.Sprintf("%-11s %d (looked like a secret)", "withheld:", n))
+	}
+	if tr, _ := hmap["truncated"].(bool); tr {
+		lines = append(lines, "some entries were cut or dropped to fit the limits")
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "nothing claimed")
+	}
+	return lines
 }
 
 // budgetLines renders the status.budget block, one line per field present.

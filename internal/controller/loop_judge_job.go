@@ -282,11 +282,11 @@ func replaceSuffix(s, old, new string) string {
 // Judge Job's NetworkPolicy is the judgeForLabel.
 func judgeJobLabels(loopName string) map[string]string {
 	return map[string]string{
-		labelPartOf:             partOfCoxswain,
-		verifyLoopLabel:         loopName,
-		judgeForLabel:           loopName,
-		"coxswain.io/component": judgeComponentValue,
-		managedByLabel:          managedByCoxswain,
+		labelPartOf:     partOfCoxswain,
+		verifyLoopLabel: loopName,
+		judgeForLabel:   loopName,
+		componentLabel:  judgeComponentValue,
+		managedByLabel:  managedByCoxswain,
 	}
 }
 

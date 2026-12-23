@@ -503,7 +503,8 @@ workspace volume, also when the run was blocked. It holds:
 - the last 10 shell commands with their exit codes. Only the reference runner's
   own engine records these; an agent adapter's CLI runs its own commands.
 
-Once the Loop is `Succeeded` or `Failed`, the operator starts one Job,
+Once the Loop has passed verify and waits for its delivery, or is `Succeeded` or
+`Failed`, the operator starts one Job,
 `<loop>-handoff-<iteration>`. It mounts the workspace read-only, has no network
 and no credential, and runs the operator's own image. It drops every entry that
 looks like it holds a secret and cuts what is too long, and the operator records
@@ -511,8 +512,18 @@ the rest on `status.handoff`. The secret screen is the one the shared memory
 uses: it knows common token shapes, so treat the text as you would a pod log.
 
 The handoff is a claim. The operator does not check it, and it never changes the
-phase, the verify result or the delivery. The `HandoffRecorded` condition says
-what became of it:
+phase, the verify result or whether the Loop delivers.
+
+The PR description shows the unfinished work and the issues in a section named
+`Handoff (claimed by the agent, not verified)`; the commands are only on the
+Loop. Read it before you merge: the checks can pass while the agent says that
+part of the goal is not done. The text is in a code block, so a mention in it
+notifies nobody and a "Fixes #1" closes nothing. The deliver Job waits for the
+handoff for at most 6 minutes, with `Delivered=False reason=InProgress` saying
+so; after that the PR is opened without it, and its description says that. A PR
+that is already open keeps its description when a delivery reuses it.
+
+The `HandoffRecorded` condition says what became of the handoff:
 
 | Condition | Meaning |
 |---|---|
@@ -568,7 +579,8 @@ deliver PR body is the operator's fixed template — its `Last verify` line
 states the declared-check count and the fact ("the N declared checks
 passed") and never maps checks to ACs. Evidence a PR reader should see is
 what a declared check prints (below; a grep with a positive control, not
-`grep -q`); never plan on agent-written PR-body content.
+`grep -q`). Never plan on agent-written PR-body content: the plan and the
+handoff are shown there, but they are the agent's word.
 
 A check runs exactly as written in the spec. The operator escapes `$` so that
 Kubernetes does not rewrite `$$` or `$(NAME)` in it. Earlier versions did not:

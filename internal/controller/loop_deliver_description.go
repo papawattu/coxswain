@@ -57,7 +57,11 @@
 //     score, reason, and truncated flag the operator recorded from the Judge
 //     Job's termination message — operator-recorded, never a runner claim).
 //     The Judge line renders ONLY when status.judge != nil; with status.judge
-//     nil the body is byte-identical to the pre-Judge body.
+//     nil the body is byte-identical to the pre-Judge body;
+//   - status.handoff and the HandoffRecorded condition: the ONE part that is the
+//     agent's claim and not a fact. It has its own section that says so, and the
+//     text (already screened and bounded, pkg/handoff) goes in a fence. No other
+//     line of the body reads it.
 //
 // Nothing read from result.json (the runner's claim) feeds the body: the
 // claim's observedPhase/status fields are not referenced here at all.
@@ -84,10 +88,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/pkg/handoff"
 )
 
 // deliverDescriptionConfigName is the deliver description ConfigMap's name:
@@ -209,6 +215,20 @@ type deliverDescription struct {
 	// the body must be byte-identical to the pre-Judge body). A non-nil
 	// judge with a nil Verdict is the "unavailable" case (D124).
 	Judge *judgeFacts
+	// Handoff carries the agent's claims (nil when the Loop has no
+	// HandoffRecorded condition: the body then has no Handoff section).
+	Handoff *handoffClaims
+}
+
+// handoffClaims is what the Handoff section shows.
+type handoffClaims struct {
+	// Reason is the HandoffRecorded condition's reason.
+	Reason   string
+	NotDone  []string
+	Issues   []string
+	Withheld int32
+	// MayHaveMore reports that entries may have been left out to fit the limits.
+	MayHaveMore bool
 }
 
 // verifyOutputFact is one check's line in the "Verify output" section.
@@ -468,7 +488,97 @@ func deliverDescriptionForLoop(loop *coxv1alpha1.Loop) deliverDescription {
 		VerifyHistory:      verifyHistory,
 		Budget:             budget,
 		Judge:              judgeFactsFromLoop(loop),
+		Handoff:            handoffClaimsFromLoop(loop),
 	}
+}
+
+// handoffClaimsFromLoop copies the agent's recorded claims, or returns nil when
+// the Loop has no HandoffRecorded condition.
+func handoffClaimsFromLoop(loop *coxv1alpha1.Loop) *handoffClaims {
+	c := handoffCondition(loop)
+	if c == nil {
+		return nil
+	}
+	claims := &handoffClaims{Reason: c.Reason}
+	if h := loop.Status.Handoff; h != nil && c.Reason == handoffRecordedReason {
+		claims.NotDone, claims.Issues, claims.Withheld = h.NotDone, h.Issues, h.Withheld
+		// status.handoff.truncated is also set when only a command was cut. The
+		// reader drops every command before it drops an entry, so entries can be
+		// missing only at the item limit or when no command is left.
+		claims.MayHaveMore = h.Truncated && (len(h.NotDone) >= handoff.MaxItems ||
+			len(h.Issues) >= handoff.MaxItems || len(h.Commands) == 0)
+	}
+	return claims
+}
+
+// handoffWrapColumns is where the Handoff section wraps: a code block does not
+// wrap by itself, and an entry is up to 300 characters.
+const handoffWrapColumns = 88
+
+// handoffSection renders the agent's claims. The text is the agent's, so it goes
+// in a fence it cannot close: there it is not markdown, a mention notifies
+// nobody, and "Fixes #1" closes nothing.
+func handoffSection(h *handoffClaims) string {
+	if h == nil {
+		return ""
+	}
+	var s strings.Builder
+	s.WriteString("\n## Handoff (claimed by the agent, not verified)\n\n")
+	switch h.Reason {
+	case handoffRecordedReason:
+	case handoffReadingReason:
+		s.WriteString("The agent's handoff was not read in time for this description. `kubectl cox describe` shows it once it is.\n")
+		return s.String()
+	default:
+		fmt.Fprintf(&s, "No handoff was recorded (%s), so it is not known whether the agent considers its work complete.\n", oneLine(h.Reason))
+		return s.String()
+	}
+	if len(h.NotDone)+len(h.Issues) == 0 {
+		s.WriteString("The agent claimed no unfinished work and no issues.\n")
+	} else {
+		s.WriteString("What the agent says it left undone and the issues it says it found. " +
+			"The operator did not check this, and it did not affect the verify result or this delivery.\n\n")
+		var block strings.Builder
+		for _, item := range h.NotDone {
+			block.WriteString(wrapEntry("not done: ", item))
+		}
+		for _, item := range h.Issues {
+			block.WriteString(wrapEntry("issue:    ", item))
+		}
+		fence := fenceFor(block.String())
+		fmt.Fprintf(&s, "%s\n%s%s\n", fence, block.String(), fence)
+	}
+	if h.MayHaveMore {
+		s.WriteString("\nSome entries may have been left out to fit the size limit.\n")
+	}
+	if h.Withheld > 0 {
+		fmt.Fprintf(&s, "\n%d handoff entry(s) withheld because they look like a secret.\n", h.Withheld)
+	}
+	return s.String()
+}
+
+// wrapEntry renders label and text on lines of about handoffWrapColumns,
+// broken at spaces, with the following lines indented under the text.
+func wrapEntry(label, text string) string {
+	var s strings.Builder
+	s.WriteString(label)
+	column := 0
+	for _, word := range strings.Fields(text) {
+		width := utf8.RuneCountInString(word)
+		switch {
+		case column == 0:
+		case column+1+width > handoffWrapColumns:
+			s.WriteString("\n" + strings.Repeat(" ", len(label)))
+			column = 0
+		default:
+			s.WriteString(" ")
+			column++
+		}
+		s.WriteString(word)
+		column += width
+	}
+	s.WriteString("\n")
+	return s.String()
 }
 
 // judgeFactsFromLoop copies status.judge into the facts struct (nil when
@@ -603,6 +713,7 @@ func renderDeliverDescriptionBody(d deliverDescription) string {
 			b.WriteString("- **Last verify:** no verify outcome recorded\n")
 		}
 	}
+	b.WriteString(handoffSection(d.Handoff))
 	b.WriteString(verifyOutputSection(d))
 	b.WriteString(verifyHistoryLines(d.VerifyHistory))
 	b.WriteString(budgetLines(d.Budget))

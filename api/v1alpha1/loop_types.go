@@ -1941,7 +1941,8 @@ type HandoffCommand struct {
 
 // Loop condition types (the DeliveredCondition pattern).
 const (
-	// HandoffRecordedCondition says what became of a finished Loop's handoff:
+	// HandoffRecordedCondition says what became of the handoff of a Loop that has
+	// finished or waits for its delivery:
 	// True (Recorded) when status.handoff holds the agent's claims, False when
 	// there is none (Missing) or it could not be read (Unavailable), Unknown
 	// (Reading) while the handoff-read Job runs. It never affects the phase.

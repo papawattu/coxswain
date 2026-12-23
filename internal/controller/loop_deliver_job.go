@@ -101,6 +101,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -954,6 +955,13 @@ func (r *LoopReconciler) ensureDeliverJob(ctx context.Context, loop *coxv1alpha1
 					"deliver Job held: the egress proxy pod is not Ready (clone-base would fail before the proxy is listening)")
 				return true, nil
 			}
+		}
+		// The PR description shows the agent's handoff claims, and a PR's body is
+		// set once, when it is created: wait for them, for a bounded time.
+		if handoffHoldsDelivery(loop, time.Now()) {
+			setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionFalse,
+				coxv1alpha1.ReasonDeliveryInProgress, deliverHandoffHoldMessage)
+			return true, nil
 		}
 		job := r.buildDeliverJob(loop)
 		if err := controllerutil.SetControllerReference(loop, job, r.Scheme); err != nil {

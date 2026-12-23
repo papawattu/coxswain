@@ -1953,8 +1953,17 @@ func setCheckCommands(spec *corev1.PodSpec, checks []string) {
 		if _, err := fmt.Sscanf(c.Name, "check-%d", &k); err != nil || k >= len(checks) {
 			continue
 		}
-		c.Command = []string{verifySh, "-c", checkTeed(checks[k], verifyTerminationLogPath, tailBytes)}
+		check := escapeKubeletExpansion(checks[k])
+		c.Command = []string{verifySh, "-c", checkTeed(check, verifyTerminationLogPath, tailBytes)}
 	}
+}
+
+// escapeKubeletExpansion doubles every "$" so that user text in a container's
+// command reaches the container as written. The kubelet rewrites the command
+// before it starts the container: "$$" becomes "$", and "$(NAME)" becomes the
+// value of the container's env var NAME when it has one.
+func escapeKubeletExpansion(s string) string {
+	return strings.ReplaceAll(s, "$", "$$")
 }
 
 // trustedContainerSecurityContext is the hardened profile every verify Job

@@ -218,6 +218,11 @@ type PhaseConfig struct {
 	APIKey    string
 	Model     string
 	ExtraBody map[string]any
+	// AcceptanceChecks are the commands the operator's verify Job will run
+	// (spec.verify.acceptanceChecks), listed in the Planning and Implementing
+	// prompts. Informational only: the runner never runs or judges them. Empty
+	// leaves the prompts unchanged.
+	AcceptanceChecks []string
 	// MaxSteps caps the number of model rounds WITHIN the phase (tool-call
 	// loops). Zero uses defaultMaxSteps.
 	MaxSteps int
@@ -419,7 +424,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// answer is cut at the cap (the cut, not the model, is what makes the
 		// file end mid-sentence; the marker makes that visible in the very
 		// artifact the approver reads and hashes).
-		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
+		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap)+acceptanceChecksSection(cfg.AcceptanceChecks), phase, conversation, stop,
 			func(answer string) { writePlan(cfg.Workspace, answer, planCap) })
 		if stopClosed {
 			return Result{}
@@ -478,7 +483,7 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 			break
 		}
 		var implAnswer string
-		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap), phase, conversation, stop,
+		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap)+acceptanceChecksSection(cfg.AcceptanceChecks), phase, conversation, stop,
 			// P5b: capture the implementing answer so the lessons proposal
 			// (the LESSON: lines) is written to the workspace file on success
 			// (the writeLessonsFile call below).
@@ -1334,6 +1339,25 @@ func planningPrompt(workspace, goal string, planCap int) string {
 		prompt += mem
 	}
 	return prompt
+}
+
+// acceptanceChecksSection lists the acceptance checks for the Planning and
+// Implementing prompts, or "" when there are none. Without it the agent is told
+// to run the acceptance checks but never told what they are, unless the author
+// repeats them in the goal. Each command is indented so a multi-line check stays
+// one readable block.
+func acceptanceChecksSection(checks []string) string {
+	if len(checks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nACCEPTANCE CHECKS (after this work is committed, the operator runs these commands " +
+		"from the repository root in a separate environment; every one must exit 0. " +
+		"Files they rely on may be protected, and changing a protected file fails the Loop):\n")
+	for i, check := range checks {
+		fmt.Fprintf(&b, "%d.\n    %s\n", i+1, strings.ReplaceAll(check, "\n", "\n    "))
+	}
+	return b.String()
 }
 
 // readPlanFeedback (B3) returns the rejection reason the operator wrote to

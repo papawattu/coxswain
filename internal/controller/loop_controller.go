@@ -195,6 +195,11 @@ const (
 	// spec.goal (S3, GAP 1: the goal was never passed to the agent). COX_* is
 	// I34-protected, so a Loop cannot override it.
 	coxGoal = "COX_GOAL"
+	// coxAcceptanceCheckPrefix prefixes the env vars carrying
+	// spec.verify.acceptanceChecks to the agent, one per check, numbered from
+	// 0. The runner lists them in its prompts; they inform the agent and are
+	// never a gate input (the verify Job reads the spec itself).
+	coxAcceptanceCheckPrefix = "COX_ACCEPTANCE_CHECK_"
 	// coxDeliveryTitle is the env var the operator sets on the agent carrying
 	// the derived delivery title (P5e, R28 I94): deliverytitle.Title(loop.Spec.Goal).
 	// It is the same string the deliver Job uses for the PR title, so the
@@ -2690,6 +2695,7 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// S3 (GAP 1): the goal, set by the operator only (COX_* is I34-protected).
 	// The runner reads it as its prompt; a non-runner image ignores it.
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: loop.Spec.Goal})
+	agentEnv = append(agentEnv, acceptanceCheckEnv(loop)...)
 	// P5e (R28 I94): the derived delivery title, set by the operator only
 	// (COX_* is I34-protected). The runner uses it as the implement-commit
 	// subject; the deliver Job uses the same string for the PR title, so the
@@ -4382,9 +4388,26 @@ func isToolEnv(name string) bool {
 	return strings.HasPrefix(name, "COX_TOOL_") && strings.HasSuffix(name, "_URL") && len(name) > len("COX_TOOL_")+len("_URL")
 }
 
+// acceptanceCheckEnv returns one COX_ACCEPTANCE_CHECK_<i> env var per
+// spec.verify.acceptanceChecks entry, so the agent knows which commands the
+// verify Job will run. One var per check, not one list: Linux limits a single
+// env string to 128 KiB, and 16 checks of the maximum length can pass that.
+// Kubernetes expands $(NAME) in env values and reads $$ as an escaped $, so
+// each $ is doubled for the runner to receive the command exactly as written.
+func acceptanceCheckEnv(loop *coxv1alpha1.Loop) []corev1.EnvVar {
+	env := make([]corev1.EnvVar, 0, len(loop.Spec.Verify.AcceptanceChecks))
+	for i, check := range loop.Spec.Verify.AcceptanceChecks {
+		env = append(env, corev1.EnvVar{
+			Name:  coxAcceptanceCheckPrefix + strconv.Itoa(i),
+			Value: strings.ReplaceAll(check, "$", "$$"),
+		})
+	}
+	return env
+}
+
 // isOperatorCoxEnv reports whether a spec.agent.env var name is an
 // operator-owned COX_* name the operator sets on the agent (COX_GOAL,
-// P5e/R28 I94 COX_DELIVERY_TITLE). Defence in depth: the CRD already
+// P5e/R28 I94 COX_DELIVERY_TITLE, COX_ACCEPTANCE_CHECK_<i>). Defence in depth: the CRD already
 // rejects any spec.agent.env name starting COX_ (I34), so this check is
 // unreachable in practice; it guards against a future CRD relaxation.
 // A user var with one of these names is dropped: the operator value wins
@@ -4394,7 +4417,7 @@ func isOperatorCoxEnv(name string) bool {
 	case coxGoal, coxDeliveryTitle:
 		return true
 	}
-	return false
+	return strings.HasPrefix(name, coxAcceptanceCheckPrefix)
 }
 
 // toolEnv is the COX_TOOL_<NAME>_URL env var for one tool in the effective

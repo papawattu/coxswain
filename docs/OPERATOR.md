@@ -538,6 +538,11 @@ passed") and never maps checks to ACs. Evidence a PR reader should see is
 what a declared check prints (below; a grep with a positive control, not
 `grep -q`); never plan on agent-written PR-body content.
 
+The agent is shown these commands in its Planning and Implementing prompts, so
+the goal does not need to repeat them. Don't put a secret in a check. Showing
+them changes nothing about the gate: the verify Job still runs the checks from
+the spec, on the pinned commit.
+
 **Verify output.** When verify passes, the operator records what each check
 printed (stdout and stderr) in `status.verify.checkOutputs`, and the PR body
 shows it in a `Verify output` section, one block per check with its command,

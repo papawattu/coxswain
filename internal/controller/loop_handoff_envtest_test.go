@@ -160,6 +160,7 @@ var _ = Describe("Handoff claims", func() {
 		s6Reconcile(r, ns, name)
 		s6Reconcile(r, ns, name)
 		c := handoffCondition(get())
+		Expect(c).NotTo(BeNil(), "a missing handoff must be surfaced")
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
 		Expect(c.Reason).To(Equal(handoffMissingReason))
 		_, err := job()

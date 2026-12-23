@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -135,7 +136,8 @@ func TestRefusedFiles(t *testing.T) {
 		"no file":         {with(func(string) error { return nil }), StatusMissing},
 		"no .coxswain":    {func(t *testing.T) string { return t.TempDir() }, StatusMissing},
 		"no workspace":    {func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }, StatusUnreadable},
-		"too large":       {content(strings.Repeat(" ", MaxFileBytes) + "{}"), StatusUnreadable},
+		// Valid JSON also after a cut at the limit, so only the size refuses it.
+		"too large":       {content("{}" + strings.Repeat(" ", MaxFileBytes)), StatusUnreadable},
 		"not JSON":        {content("secret words"), StatusUnreadable},
 		"wrong shape":     {content(`{"notDone":"secret words"}`), StatusUnreadable},
 		"huge exitCode":   {content(`{"commands":[{"exitCode":1e30}]}`), StatusUnreadable},
@@ -163,6 +165,25 @@ func TestClaimsArePrintableSingleLines(t *testing.T) {
 	})))
 	if len(r.Claims.NotDone) != 1 || r.Claims.NotDone[0] != "a [2Jb cd" || r.Claims.CommandsRun != 0 {
 		t.Errorf("claims = %+q, run %d", r.Claims.NotDone, r.Claims.CommandsRun)
+	}
+}
+
+// testdata/runner-handoff.json is the file the real runner wrote (the run in
+// runner/handoff_test.go, TestImplementingWritesHandoff), byte for byte.
+func TestReadsTheRunnersFile(t *testing.T) {
+	data, err := os.ReadFile("testdata/runner-handoff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := roundTrip(t, workspaceWith(t, string(data)))
+	want := Claims{
+		NotDone:     []string{"the docs are still old"},
+		Issues:      []string{"b_test.go is flaky"},
+		Commands:    []Command{{"true", 0}, {"exit 3", 3}, {"sleep 5", -1}},
+		CommandsRun: 3,
+	}
+	if r.Claims == nil || !reflect.DeepEqual(*r.Claims, want) {
+		t.Errorf("claims = %+v, want %+v", r.Claims, want)
 	}
 }
 

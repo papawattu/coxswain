@@ -133,9 +133,9 @@ func TestRefusedFiles(t *testing.T) {
 		ws     func(t *testing.T) string
 		status string
 	}{
-		"no file":         {with(func(string) error { return nil }), StatusMissing},
-		"no .coxswain":    {func(t *testing.T) string { return t.TempDir() }, StatusMissing},
-		"no workspace":    {func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }, StatusUnreadable},
+		"no file":      {with(func(string) error { return nil }), StatusMissing},
+		"no .coxswain": {func(t *testing.T) string { return t.TempDir() }, StatusMissing},
+		"no workspace": {func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }, StatusUnreadable},
 		// Valid JSON also after a cut at the limit, so only the size refuses it.
 		"too large":       {content("{}" + strings.Repeat(" ", MaxFileBytes)), StatusUnreadable},
 		"not JSON":        {content("secret words"), StatusUnreadable},

@@ -538,6 +538,12 @@ passed") and never maps checks to ACs. Evidence a PR reader should see is
 what a declared check prints (below; a grep with a positive control, not
 `grep -q`); never plan on agent-written PR-body content.
 
+A check runs exactly as written in the spec. The operator escapes `$` so that
+Kubernetes does not rewrite `$$` or `$(NAME)` in it. Earlier versions did not:
+there, `$$` ran as `$`, and `$(HOME)` was replaced by the container's `HOME`. If
+a check doubles `$` to work around that, remove the doubling. To read a variable,
+use the shell's `$HOME`.
+
 The agent is shown these commands in its Planning and Implementing prompts, so
 the goal does not need to repeat them. Don't put a secret in a check. Showing
 them changes nothing about the gate: the verify Job still runs the checks from

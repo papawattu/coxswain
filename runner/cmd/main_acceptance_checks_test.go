@@ -47,7 +47,8 @@ func TestEntrypointSendsAcceptanceChecksToTheModel(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	got := bodies.String()
-	if !strings.Contains(got, "check-zero") || !strings.Contains(got, "check-one") || strings.Contains(got, "check-three") {
+	if !strings.Contains(got, "check-zero") || !strings.Contains(got, "check-one") ||
+		strings.Contains(got, "check-three") {
 		t.Fatalf("model request must list checks 0 and 1 and stop at the gap; got %s", got)
 	}
 }

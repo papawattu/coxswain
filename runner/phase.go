@@ -424,7 +424,8 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 		// answer is cut at the cap (the cut, not the model, is what makes the
 		// file end mid-sentence; the marker makes that visible in the very
 		// artifact the approver reads and hashes).
-		res, stopClosed = drivePhaseOnce(cfg, planningPrompt(cfg.Workspace, cfg.Goal, planCap)+acceptanceChecksSection(cfg.AcceptanceChecks), phase, conversation, stop,
+		prompt := planningPrompt(cfg.Workspace, cfg.Goal, planCap) + acceptanceChecksSection(cfg.AcceptanceChecks)
+		res, stopClosed = drivePhaseOnce(cfg, prompt, phase, conversation, stop,
 			func(answer string) { writePlan(cfg.Workspace, answer, planCap) })
 		if stopClosed {
 			return Result{}
@@ -483,7 +484,8 @@ func PhaseRun(cfg PhaseConfig, stop <-chan any) Result {
 			break
 		}
 		var implAnswer string
-		res, stopClosed = drivePhaseOnce(cfg, implementingPrompt(cfg.Workspace, cfg.Goal, planCap)+acceptanceChecksSection(cfg.AcceptanceChecks), phase, conversation, stop,
+		prompt := implementingPrompt(cfg.Workspace, cfg.Goal, planCap) + acceptanceChecksSection(cfg.AcceptanceChecks)
+		res, stopClosed = drivePhaseOnce(cfg, prompt, phase, conversation, stop,
 			// P5b: capture the implementing answer so the lessons proposal
 			// (the LESSON: lines) is written to the workspace file on success
 			// (the writeLessonsFile call below).

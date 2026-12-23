@@ -487,7 +487,7 @@ func (r *LoopReconciler) buildJudgeJob(loop *coxv1alpha1.Loop) (*batchv1.Job, er
 		"COX_JUDGE_DIFF_PATH", "COX_JUDGE_RESULT_PATH",
 	} {
 		if v, ok := envMap[name]; ok {
-			env = append(env, corev1.EnvVar{Name: name, Value: v})
+			env = append(env, corev1.EnvVar{Name: name, Value: kubeletLiteral(v)})
 		}
 	}
 

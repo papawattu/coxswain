@@ -683,6 +683,7 @@ func TestWriteClaimCarriesPlanMismatch(t *testing.T) {
 		Iteration        int    `json:"iteration"`
 		PlanAttempt      int    `json:"planAttempt"`
 		LessonsAvailable bool   `json:"lessonsAvailable"`
+		HandoffAvailable bool   `json:"handoffAvailable"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

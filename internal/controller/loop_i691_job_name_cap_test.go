@@ -180,3 +180,14 @@ func TestI691DerivedNameCap(t *testing.T) {
 		t.Fatalf("collision: two long loops with a shared prefix derive the same name %q", first)
 	}
 }
+
+func TestI691HandoffJobName(t *testing.T) {
+	long, other := i691LongLoopNames()
+	got := assertI691JobName(t, handoffJobName, "handoff (220-char loop)", i691Loop(long, 0))
+	if got2 := handoffJobName(i691Loop(other, 0)); got2 == got {
+		t.Fatalf("two Loops share the Job name %q", got)
+	}
+	if n := handoffJobName(i691Loop("loop-a", 3)); n != "loop-a-handoff-3" {
+		t.Fatalf("short name = %q", n)
+	}
+}

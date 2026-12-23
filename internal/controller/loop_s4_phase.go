@@ -149,6 +149,9 @@ type PhaseClaim struct {
 	// lessons). An absent field (pre-P5b runners) is false: no lessons
 	// proposed, no writer Job.
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
+	// HandoffAvailable: the handoff file is on the workspace. An absent field
+	// (an older runner) is false: no handoff-read Job.
+	HandoffAvailable bool `json:"handoffAvailable,omitempty"`
 	// TerminationKey is the identity of the termination the live reader read
 	// the claim from (I47 follow-up): "<pod UID>/<container name>/<the
 	// termination's FinishedAt>". The key deliberately does NOT include a
@@ -282,6 +285,11 @@ func parsePhaseClaim(msg string) (*PhaseClaim, error) {
 	if v, ok := raw["lessonsAvailable"]; ok {
 		if err := json.Unmarshal(v, &claim.LessonsAvailable); err != nil {
 			return nil, fmt.Errorf("claim.lessonsAvailable is not a boolean: %w", err)
+		}
+	}
+	if v, ok := raw["handoffAvailable"]; ok {
+		if err := json.Unmarshal(v, &claim.HandoffAvailable); err != nil {
+			return nil, fmt.Errorf("claim.handoffAvailable is not a boolean: %w", err)
 		}
 	}
 	claim.ObservedPhase = coxv1alpha1.LoopPhase(op)
@@ -601,6 +609,7 @@ func (r *LoopReconciler) recordPhaseClaim(ctx context.Context, loop *coxv1alpha1
 		// never carried the field) must not mask a current claim's honest
 		// no-lessons report (the retroactive-write protection depends on it).
 		LessonsAvailable: claim.LessonsAvailable,
+		HandoffAvailable: claim.HandoffAvailable,
 	}
 	if loop.Status.Progress == nil || !progressEqual(loop.Status.Progress, p) {
 		// Copy the operator's pins onto the new progress record.
@@ -771,7 +780,8 @@ func progressEqual(a, b *coxv1alpha1.ProgressStatus) bool {
 	}
 	return a.Phase == b.Phase && a.LastResultStatus == b.LastResultStatus &&
 		a.BlockedReason == b.BlockedReason && a.Iteration == b.Iteration &&
-		a.PlanAttempt == b.PlanAttempt && a.LessonsAvailable == b.LessonsAvailable
+		a.PlanAttempt == b.PlanAttempt && a.LessonsAvailable == b.LessonsAvailable &&
+		a.HandoffAvailable == b.HandoffAvailable
 }
 
 // isStalePlanningClaim (I42b) detects a Planning claim from a previous plan

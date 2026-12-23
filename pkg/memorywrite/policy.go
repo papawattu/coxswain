@@ -239,6 +239,11 @@ func Screen(lessons []string) (survivors []string, reasons []string) {
 	return survivors, reasons
 }
 
+// MatchSecret reports whether text matches the static secret patterns (rule 1)
+// and names the pattern. It is the secret part of Screen on its own, for text
+// that is not a lesson (the handoff claims, pkg/handoff).
+func MatchSecret(text string) (string, bool) { return matchSecrets(text) }
+
 // matchSecrets returns the name of the first secrets pattern that matches
 // the lesson, and true; or ("", false) when no pattern matches. The scan
 // order is the secretsPatterns slice order (deterministic: the first named

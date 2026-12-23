@@ -1327,6 +1327,15 @@ type LoopStatus struct {
 	// +optional
 	Judge *JudgeStatus `json:"judge,omitempty"`
 
+	// handoff is what the agent CLAIMS about its last implementing run: what
+	// it left undone, the issues it found, and the commands it ran. The
+	// operator screened it for secrets and bounded it, but did not check it:
+	// it is not evidence and never affects a gate (ADR-0004). nil until a
+	// finished Loop's handoff was read; the HandoffRecorded condition says why
+	// there is none.
+	// +optional
+	Handoff *HandoffStatus `json:"handoff,omitempty"`
+
 	// judgeSummary is the one-word Judge signal shown in `kubectl get loop`
 	// (D131, D138): the most serious of Suspicious (the S1 diff scan) >
 	// False > Truncated > Unknown > True. Empty when there is no Judge and
@@ -1634,6 +1643,11 @@ type ProgressStatus struct {
 	// Loop with no lessons file must not get a retroactive write).
 	// +optional
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
+
+	// handoffAvailable is the claim that .coxswain/handoff.json is on the
+	// workspace volume. A finished Loop without it gets no handoff-read Job.
+	// +optional
+	HandoffAvailable bool `json:"handoffAvailable,omitempty"`
 }
 
 // BudgetExceededReason names the cap that was hit (P2c/P2d); empty until
@@ -1877,8 +1891,61 @@ type JudgeStatus struct {
 	At *metav1.Time `json:"at,omitempty"`
 }
 
+// HandoffStatus is the agent's handoff: unverified claims, screened for secrets
+// and bounded by the operator.
+type HandoffStatus struct {
+	// notDone is what the agent says it left undone.
+	// +kubebuilder:validation:MaxItems=5
+	// +kubebuilder:validation:items:MaxLength=300
+	// +optional
+	NotDone []string `json:"notDone,omitempty"`
+
+	// issues is the problems the agent says it found outside the goal.
+	// +kubebuilder:validation:MaxItems=5
+	// +kubebuilder:validation:items:MaxLength=300
+	// +optional
+	Issues []string `json:"issues,omitempty"`
+
+	// commands is the last shell commands of the run, oldest first. Only the
+	// reference runner's built-in engine records them.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Commands []HandoffCommand `json:"commands,omitempty"`
+
+	// commandsRun is how many commands the run made in all.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	CommandsRun int32 `json:"commandsRun,omitempty"`
+
+	// withheld is how many entries the operator dropped because they look like
+	// they contain a secret.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Withheld int32 `json:"withheld,omitempty"`
+
+	// truncated is true when an entry was cut or dropped to fit the limits.
+	// +optional
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// HandoffCommand is one shell command and its exit code, as claimed.
+type HandoffCommand struct {
+	// command is the command line, on one line.
+	// +kubebuilder:validation:MaxLength=200
+	Command string `json:"command"`
+
+	// exitCode is the command's exit code; -1 when a timeout or a signal ended
+	// it.
+	ExitCode int32 `json:"exitCode"`
+}
+
 // Loop condition types (the DeliveredCondition pattern).
 const (
+	// HandoffRecordedCondition says what became of a finished Loop's handoff:
+	// True (Recorded) when status.handoff holds the agent's claims, False when
+	// there is none (Missing) or it could not be read (Unavailable), Unknown
+	// (Reading) while the handoff-read Job runs. It never affects the phase.
+	HandoffRecordedCondition = "HandoffRecorded"
 	// PlanApprovedCondition (PLAN-BETA B3; PLAN.md Phase 4) is the plan
 	// approval signal. The operator is the SOLE writer: it sets it to True
 	// with reason Approved and a message that carries the SHA-256 of the

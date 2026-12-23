@@ -980,6 +980,9 @@ func terminalQuiescent(loop *coxv1alpha1.Loop) bool {
 	if deliveryExpected(loop) && !deliverySettledForPinnedCommit(loop) {
 		return false
 	}
+	if handoffReading(loop) {
+		return false
+	}
 	for i := range loop.Status.Conditions {
 		if loop.Status.Conditions[i].Type == memoryWriterConditionType {
 			return true
@@ -1400,6 +1403,12 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// (ADR-0004: the memory is best-effort) — the MemoryWriteDone condition
 	// + a Warning Event surface it. The Job is owned by the Loop
 	// (controller ref, so deleting the Loop garbage-collects it).
+	// The agent's handoff claims (docs/PLAN-VOYAGES.md M2). Before the memory
+	// writer: its recorded outcome is how the step tells a Loop that finished
+	// under an older operator. It returns no error: a claim shown to a person
+	// must not hold up the delivery below.
+	r.reconcileHandoff(ctx, &loop, &verifyRequeue)
+
 	if memErr := r.reconcileP5bMemoryWriter(ctx, &loop, &verifyRequeue); memErr != nil {
 		return ctrl.Result{}, memErr
 	}

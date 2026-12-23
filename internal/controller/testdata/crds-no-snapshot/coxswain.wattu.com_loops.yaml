@@ -1409,6 +1409,72 @@ spec:
                 - Paused
                 - CleaningUp
                 type: string
+              handoff:
+                description: |-
+                  handoff is what the agent CLAIMS about its last implementing run: what
+                  it left undone, the issues it found, and the commands it ran. The
+                  operator screened it for secrets and bounded it, but did not check it:
+                  it is not evidence and never affects a gate (ADR-0004). nil until a
+                  finished Loop's handoff was read; the HandoffRecorded condition says why
+                  there is none.
+                properties:
+                  commands:
+                    description: |-
+                      commands is the last shell commands of the run, oldest first. Only the
+                      reference runner's built-in engine records them.
+                    items:
+                      description: HandoffCommand is one shell command and its exit
+                        code, as claimed.
+                      properties:
+                        command:
+                          description: command is the command line, on one line.
+                          maxLength: 200
+                          type: string
+                        exitCode:
+                          description: |-
+                            exitCode is the command's exit code; -1 when a timeout or a signal ended
+                            it.
+                          format: int32
+                          type: integer
+                      required:
+                      - command
+                      - exitCode
+                      type: object
+                    maxItems: 10
+                    type: array
+                  commandsRun:
+                    description: commandsRun is how many commands the run made in
+                      all.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  issues:
+                    description: issues is the problems the agent says it found outside
+                      the goal.
+                    items:
+                      maxLength: 300
+                      type: string
+                    maxItems: 5
+                    type: array
+                  notDone:
+                    description: notDone is what the agent says it left undone.
+                    items:
+                      maxLength: 300
+                      type: string
+                    maxItems: 5
+                    type: array
+                  truncated:
+                    description: truncated is true when an entry was cut or dropped
+                      to fit the limits.
+                    type: boolean
+                  withheld:
+                    description: |-
+                      withheld is how many entries the operator dropped because they look like
+                      they contain a secret.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
               iteration:
                 default: 0
                 description: |-
@@ -1653,6 +1719,11 @@ spec:
                       blockedReason is the claim's reason when lastResultStatus is blocked
                       (size-limited on read).
                     type: string
+                  handoffAvailable:
+                    description: |-
+                      handoffAvailable is the claim that .coxswain/handoff.json is on the
+                      workspace volume. A finished Loop without it gets no handoff-read Job.
+                    type: boolean
                   iteration:
                     description: |-
                       iteration is the iteration the claim named (the runner's record of the

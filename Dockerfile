@@ -40,6 +40,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o co
 # Job's container runs /usr/local/bin/coxswain-judge).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-judge ./cmd/judge
 
+# The handoff-read Job runs the operator's own binary (cmd/handoff-reader;
+# /usr/local/bin/coxswain-handoff-read), like the memory-writer Job.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-handoff-read ./cmd/handoff-reader
+
 # The S1 diff scan (ADR-0005 D17.2) runs in the verify Job on this image
 # (/usr/local/bin/coxswain-subvert-scan, cmd/subvert-scan).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o coxswain-subvert-scan ./cmd/subvert-scan
@@ -66,6 +70,7 @@ COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/coxswain-memory-write /usr/local/bin/coxswain-memory-write
 COPY --from=builder /workspace/coxswain-init /usr/local/bin/coxswain-init
 COPY --from=builder /workspace/coxswain-judge /usr/local/bin/coxswain-judge
+COPY --from=builder /workspace/coxswain-handoff-read /usr/local/bin/coxswain-handoff-read
 COPY --from=builder /workspace/coxswain-subvert-scan /usr/local/bin/coxswain-subvert-scan
 COPY --from=builder /workspace/coxswain-dns-forwarder /usr/local/bin/coxswain-dns-forwarder
 USER 65532:65532

@@ -98,6 +98,40 @@ func TestDescribe_WithConditionsBudgetDelivery(t *testing.T) {
 	}
 }
 
+func TestDescribe_Handoff(t *testing.T) {
+	describe := func(h *coxv1alpha1.HandoffStatus) string {
+		fc := newFakeLoopClient()
+		fc.setLoop(typedLoop(t, func(l *coxv1alpha1.Loop) { l.Status.Handoff = h }))
+		return runCmd(t, Deps{Loops: fc}, func(ctx context.Context, dc Deps, ns, name string, out *bytes.Buffer) error {
+			return describeLoop(ctx, dc, name, out)
+		}, "loop1")
+	}
+	want := `
+Handoff (claimed by the agent, not verified):
+  not done:   the docs
+  issue:      a flaky test
+  commands:   12 run, last 2 shown
+    exit 0    go vet ./...
+    exit -1   go test ./...
+  withheld:   2 (looked like a secret)
+  some entries were cut or dropped to fit the limits
+`
+	out := describe(&coxv1alpha1.HandoffStatus{
+		NotDone: []string{"the docs"}, Issues: []string{"a flaky test"},
+		Commands:    []coxv1alpha1.HandoffCommand{{Command: "go vet ./..."}, {Command: "go test ./...", ExitCode: -1}},
+		CommandsRun: 12, Withheld: 2, Truncated: true,
+	})
+	if !strings.HasSuffix(out, want) {
+		t.Errorf("describe output:\n%s\nwant the end to be:\n%s", out, want)
+	}
+	if out := describe(&coxv1alpha1.HandoffStatus{}); !strings.HasSuffix(out, "not verified):\n  nothing claimed\n") {
+		t.Errorf("an empty handoff must say so:\n%s", out)
+	}
+	if out := describe(nil); strings.Contains(out, "Handoff") {
+		t.Errorf("no handoff must print no block:\n%s", out)
+	}
+}
+
 // F85 (the anti-regression for the original bug): a bogus status.budget key
 // cannot make describe print anything — the fixture here CAN invent one (it is
 // unstructured), and describe must still not read it.

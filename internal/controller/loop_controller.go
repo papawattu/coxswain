@@ -1405,8 +1405,9 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// (controller ref, so deleting the Loop garbage-collects it).
 	// The agent's handoff claims (docs/PLAN-VOYAGES.md M2). Before the memory
 	// writer: its recorded outcome is how the step tells a Loop that finished
-	// under an older operator. It returns no error: a claim shown to a person
-	// must not hold up the delivery below.
+	// under an older operator. It returns no error, so it cannot stop the
+	// steps below; the deliver Job waits for it for a bounded time
+	// (handoffHoldsDelivery), because the PR description shows the claims.
 	r.reconcileHandoff(ctx, &loop, &verifyRequeue)
 
 	if memErr := r.reconcileP5bMemoryWriter(ctx, &loop, &verifyRequeue); memErr != nil {

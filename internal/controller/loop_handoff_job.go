@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -21,14 +22,16 @@ import (
 	"github.com/papawattu/coxswain/pkg/handoff"
 )
 
-// The handoff-read Job (docs/PLAN-VOYAGES.md M2). Once a Loop has finished,
-// this Job reads the .coxswain/handoff.json the runner left on the workspace,
-// screens it (pkg/handoff) and reports it in its termination message; the
-// operator records it on status.handoff and the HandoffRecorded condition.
+// The handoff-read Job (docs/PLAN-VOYAGES.md M2). Once a Loop has finished, or
+// has passed verify and waits for its delivery, this Job reads the
+// .coxswain/handoff.json the runner left on the workspace, screens it
+// (pkg/handoff) and reports it in its termination message; the operator records
+// it on status.handoff and the HandoffRecorded condition.
 //
-// The content is the agent's claim (ADR-0004): it is shown and never decides
-// anything. The Job is separate from the memory writer because that one runs
-// only for some outcomes and needs the shared memory volume.
+// The content is the agent's claim (ADR-0004): it is shown, also in the PR
+// description, and never decides anything. The Job is separate from the memory
+// writer because that one runs only for some outcomes and needs the shared
+// memory volume.
 
 const (
 	// handoffForLabel selects the Job's pod: for its NetworkPolicy and for the
@@ -44,6 +47,12 @@ const (
 	// handoffJobDeadlineSeconds fails a Job whose pod never finishes, so the
 	// outcome is always recorded.
 	handoffJobDeadlineSeconds = int64(300)
+
+	// handoffDeliveryWait is the longest a delivery waits for the handoff: the
+	// Job's deadline plus a minute to record the outcome.
+	handoffDeliveryWait = time.Duration(handoffJobDeadlineSeconds)*time.Second + time.Minute
+
+	deliverHandoffHoldMessage = "deliver Job held: reading the agent's handoff for the PR description (at most 6 minutes)"
 )
 
 // HandoffRecorded reasons.
@@ -85,11 +94,17 @@ func handoffReading(loop *coxv1alpha1.Loop) bool {
 	return c != nil && c.Reason == handoffReadingReason
 }
 
-// reconcileHandoff records a finished Loop's handoff, once. A transient error
-// is logged and retried; it is never returned, so it cannot stop the rest of
-// the reconcile.
+// handoffHoldsDelivery reports whether the deliver Job waits for the handoff.
+// The wait is bounded, so a handoff that is never read cannot stop a delivery.
+func handoffHoldsDelivery(loop *coxv1alpha1.Loop, now time.Time) bool {
+	return handoffReading(loop) && now.Sub(handoffCondition(loop).LastTransitionTime.Time) < handoffDeliveryWait
+}
+
+// reconcileHandoff records the handoff of a Loop that has finished or is held
+// for its delivery, once. A transient error is logged and retried; it is never
+// returned, so it cannot stop the rest of the reconcile.
 func (r *LoopReconciler) reconcileHandoff(ctx context.Context, loop *coxv1alpha1.Loop, requeue *bool) {
-	if !isTerminalPhase(loop.Status.Phase) || r.b2RestoreHoldSuspended(loop) {
+	if (!isTerminalPhase(loop.Status.Phase) && !loopHoldingForDelivery(loop)) || r.b2RestoreHoldSuspended(loop) {
 		return
 	}
 	if handoffCondition(loop) == nil {

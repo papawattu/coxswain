@@ -352,7 +352,8 @@ section shows what each check printed on the passing run. So if a criterion
 needs evidence in the PR, have a declared check print it (a grep with a
 positive control, not `grep -q`), keep it short and put the line that matters
 last: only the end of a long output is kept (see "Verify output" in
-[OPERATOR.md](OPERATOR.md)). Never plan on agent-written PR-body content.
+[OPERATOR.md](OPERATOR.md)). Never plan on agent-written PR-body content: the
+`Plan` and `Handoff` sections are the agent's word, not evidence.
 
 **Linting in verify: the standard dogfood checks block (T-78).** A Loop on
 this repository can run the project's pinned golangci-lint as declared

@@ -1330,9 +1330,9 @@ type LoopStatus struct {
 	// handoff is what the agent CLAIMS about its last implementing run: what
 	// it left undone, the issues it found, and the commands it ran. The
 	// operator screened it for secrets and bounded it, but did not check it:
-	// it is not evidence and never affects a gate (ADR-0004). nil until a
-	// finished Loop's handoff was read; the HandoffRecorded condition says why
-	// there is none.
+	// it is not evidence and never affects a gate (ADR-0004). nil until the
+	// handoff was read, once the Loop has finished or waits for its delivery;
+	// the HandoffRecorded condition says why there is none.
 	// +optional
 	Handoff *HandoffStatus `json:"handoff,omitempty"`
 
@@ -1645,7 +1645,7 @@ type ProgressStatus struct {
 	LessonsAvailable bool `json:"lessonsAvailable,omitempty"`
 
 	// handoffAvailable is the claim that .coxswain/handoff.json is on the
-	// workspace volume. A finished Loop without it gets no handoff-read Job.
+	// workspace volume. A Loop without it gets no handoff-read Job.
 	// +optional
 	HandoffAvailable bool `json:"handoffAvailable,omitempty"`
 }
@@ -1941,7 +1941,8 @@ type HandoffCommand struct {
 
 // Loop condition types (the DeliveredCondition pattern).
 const (
-	// HandoffRecordedCondition says what became of a finished Loop's handoff:
+	// HandoffRecordedCondition says what became of the handoff of a Loop that has
+	// finished or waits for its delivery:
 	// True (Recorded) when status.handoff holds the agent's claims, False when
 	// there is none (Missing) or it could not be read (Unavailable), Unknown
 	// (Reading) while the handoff-read Job runs. It never affects the phase.

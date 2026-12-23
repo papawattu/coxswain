@@ -848,7 +848,8 @@ func writeClaim(path string, res Result) error {
 		// itself).
 		LessonsAvailable bool `json:"lessonsAvailable"`
 		// handoffAvailable: the handoff file is on the workspace. The operator
-		// starts the handoff-read Job for it once the Loop has finished.
+		// starts the handoff-read Job for it once the Loop has finished or
+		// waits for its delivery.
 		HandoffAvailable bool `json:"handoffAvailable"`
 	}
 	c := claim{

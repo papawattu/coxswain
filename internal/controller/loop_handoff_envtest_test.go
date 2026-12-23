@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -11,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -146,6 +148,64 @@ var _ = Describe("Handoff claims", func() {
 		Entry("Succeeded", coxv1alpha1.LoopPhaseSucceeded),
 		Entry("Failed", coxv1alpha1.LoopPhaseFailed),
 	)
+
+	// held returns a Loop that passed verify and waits for its delivery.
+	held := func(available bool) *LoopReconciler {
+		r, _ := finished(coxv1alpha1.LoopPhaseVerifying, available)
+		l := get()
+		l.Status.CurrentVerify = &coxv1alpha1.CurrentVerifyStatus{VerifiedCommit: s6HeadCommit}
+		setCondition(l, string(coxv1alpha1.LoopPhaseVerifying), metav1.ConditionTrue,
+			coxv1alpha1.ReasonVerifyingDelivering, "held for delivery")
+		Expect(k8sClient.Status().Update(ctx, l)).To(Succeed())
+		return r
+	}
+	delivering := func() bool {
+		err := k8sClient.Get(ctx, key(deliverJobName(name)), &batchv1.Job{})
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		return err == nil
+	}
+	description := func() string {
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, key(deliverDescriptionConfigName(name)), cm)).To(Succeed())
+		return cm.Data[deliverDescriptionDataKey]
+	}
+
+	It("holds the delivery until the claims are in the PR description", func() {
+		r := held(true)
+		for range 2 {
+			res := p5bMemoryWriterReconcile(r, ns, name)
+			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+			_, err := job()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(delivering()).To(BeFalse(), "a PR's description is set once, so the deliver Job must wait")
+			c := meta.FindStatusCondition(get().Status.Conditions, coxv1alpha1.DeliveredCondition)
+			Expect(c.Message).To(Equal(deliverHandoffHoldMessage))
+		}
+		finish(batchv1.JobComplete, `{"status":"ok","claims":{"notDone":["the wiki page"]}}`)
+		s6Reconcile(r, ns, name)
+		Expect(delivering()).To(BeTrue())
+		Expect(description()).To(ContainSubstring("not done: the wiki page"))
+		Expect(loopHoldingForDelivery(get())).To(BeTrue(), "the claim does not end or fail the delivery")
+	})
+
+	It("delivers without the claims when they are not read in time", func() {
+		r := held(true)
+		s6Reconcile(r, ns, name)
+		Expect(delivering()).To(BeFalse())
+		l := get()
+		handoffCondition(l).LastTransitionTime = metav1.NewTime(time.Now().Add(-handoffDeliveryWait))
+		Expect(k8sClient.Status().Update(ctx, l)).To(Succeed())
+		s6Reconcile(r, ns, name)
+		Expect(delivering()).To(BeTrue(), "the wait is bounded")
+		Expect(description()).To(ContainSubstring("not read in time"))
+	})
+
+	It("does not hold the delivery when there is no handoff", func() {
+		r := held(false)
+		s6Reconcile(r, ns, name)
+		Expect(delivering()).To(BeTrue())
+		Expect(description()).To(ContainSubstring("No handoff was recorded (Missing)"))
+	})
 
 	It("creates no Job while the Loop is still running", func() {
 		r, _ := finished(coxv1alpha1.LoopPhaseImplementing, true)

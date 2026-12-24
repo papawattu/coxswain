@@ -34,8 +34,8 @@ The `v*` release tags publish the public images and the `install.yaml` that
 points at them. Fetch and apply:
 
 ```sh
-# Pin the tag. v0.3.9 is the latest release (as of 2026-12-18).
-TAG=v0.3.9
+# Pin the tag. v0.3.10 is the latest release (as of 2026-12-24).
+TAG=v0.3.10
 curl -sfL "https://github.com/papawattu/coxswain/releases/download/${TAG}/install.yaml" \
   -o install.yaml
 kubectl apply -f install.yaml

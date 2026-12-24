@@ -139,10 +139,10 @@ kubectl -n coxswain-system rollout status deploy/coxswain-controller-manager
 
 Fetch the release's `install.yaml` and apply it. It installs the controller
 into the `coxswain-system` namespace (the manifest is namespaced + prefixed
-`coxswain-`). From a release tag (pin it; v0.3.9 is the latest release as of 2026-12-18):
+`coxswain-`). From a release tag (pin it; v0.3.10 is the latest release as of 2026-12-24):
 
 ```sh
-curl -sfL "https://github.com/papawattu/coxswain/releases/download/v0.3.9/install.yaml" \
+curl -sfL "https://github.com/papawattu/coxswain/releases/download/v0.3.10/install.yaml" \
   -o install.yaml
 kubectl apply -f install.yaml
 kubectl rollout status deploy/coxswain-controller-manager -n coxswain-system

@@ -83,6 +83,8 @@ UPGRADE PASS
 
 `across` was upgraded in the middle of its verify Job and still delivered. `old-done` had finished on v0.3.9 and did not run again. `smoke` ran wholly on the new version. All three used a scripted stand-in model. Shared memory was not covered by this run: the plain v0.3.9 manifest names no shared storage class, so the memory volume never bound.
 
+The published `install.yaml` was then applied to the `ref` cluster and to a second kind cluster. On each, a new Loop finished and delivered with 0 `forbidden` lines in the operator log, and the existing finished Loops did not change (`.samples/release-v0.3.10/deploy-ref.log`, `deploy-devbox.log`).
+
 ## Known issues
 
 - After the alert relay reconnects, it can report KubeArmor lines it already reported, so a blocked-action count can be too high (T-128, `docs/specs/t128-relay-resync-dedup.md`).

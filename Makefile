@@ -113,6 +113,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) rwx-storage-test
 	@# S10: the agent-matrix lab script's execution test (real probe and verdict functions, stubbed kubectl/docker).
 	$(MAKE) agent-matrix-lab-test
+	@# I290: the shell guard's execution test (real guard, fixture tree in a temp dir).
+	$(MAKE) hack-guard-test
 	@# Image provenance: every build recipe passes the checkout's revision and build time as the
 	@# org.opencontainers.image labels (real make recipes + the real e2e build lines, stubbed docker;
 	@# no cluster, ~5 s). A deployed image's origin must be shown, not guessed from its tag.
@@ -227,6 +229,13 @@ lint: golangci-lint ## Run golangci-lint linter
 	@# F72 review F6: the evil-agent e2e's verdict gate is a shell script, so shellcheck it too. Scoped to
 	@# the two scripts this item owns, at -S warning (they carry one style-level note each that predates it).
 	@for f in test/e2e/evil-agent-e2e.sh test/e2e/evil-agent-e2e-selftest.sh; do echo "shellcheck $$f"; shellcheck -S warning "$$f"; done
+	@# I290: the shell guard (the AGENTS.md shell test norms, made executable):
+	@# no pkill -f, no timeout around go test, no long sleeps in test flows.
+	./hack/hack-guard.sh
+
+.PHONY: hack-guard-test
+hack-guard-test: ## Run the I290 shell guard's execution test.
+	./hack/hack-guard.test.sh
 
 .PHONY: github-secret-test
 github-secret-test: ## D55: execution test for hack/github-secret.sh (stub kubectl + fake token; never the real token file).

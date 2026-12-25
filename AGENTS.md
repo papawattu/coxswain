@@ -1,5 +1,8 @@
 # coxswain - AI Agent Guide
 
+Reply in plain language (ISO 24495-1:2023): one idea per
+sentence, concrete nouns, no padding.
+
 ## Review protocol
 
 A separate reviewer agent reviews the builder's work. **Code is reviewed on
@@ -296,6 +299,7 @@ make test       # Run unit tests
   — `pgrep -x` matches every process with that exact name, which can be an
   unrelated process of the same name (the builder's own agent, a system
   service), so the kill can hit the wrong process.
+  (I290: `make lint` enforces no-`pkill -f` on hack scripts.)
 - **Every RBAC rule the new code needs must be exercised on kind, not only
   envtest** (B1 storageclasses P1). envtest runs as cluster-admin, so a missing
   rule OR a rule under the wrong API group is invisible there. A marker that
@@ -339,7 +343,7 @@ make test       # Run unit tests
 - **No `timeout` around `go test` and no long `sleep` in capture
   commands** (R28 I92). Use `make test`; wait on a condition with a bounded
   poll. `timeout 240 go test` and `sleep 3600` left envtest apiserver/etcd
-  orphans holding GiBs during R28.
+  orphans holding GiBs during R28. (I290: `make lint` enforces both on hack scripts; keepalives via `docker run` are exempt.)
 - **Use `~/go/bin/kind`** (or put it on `PATH` in hack scripts) (R28 I92).
   A `kind` not found on `PATH` is not a kind fault — check `~/go/bin` first
   before claiming the tooling is broken (see the rule above).
@@ -373,104 +377,16 @@ make test       # Run unit tests
   Run the old and new spec under the same stress (CPU burners,
   `GOMAXPROCS=1`, `-count=200`) and report both failure counts.
 
-## CLI Commands Cheat Sheet
+## Verification and deployment
 
-### Create API (your own types)
-```bash
-kubebuilder create api --group <group> --version <version> --kind <Kind>
-```
-
-### Deploy Image Plugin (scaffold to deploy/manage ANY container image)
-
-Generate a controller that deploys and manages a container image (nginx, redis, memcached, your app, etc.):
-
-```bash
-# Example: deploying memcached
-kubebuilder create api --group example.com --version v1alpha1 --kind Memcached \
-  --image=memcached:alpine \
-  --plugins=deploy-image.go.kubebuilder.io/v1-alpha
-```
-
-Scaffolds good-practice code: reconciliation logic, status conditions, finalizers, RBAC. Use as a reference implementation.
-
-
-### Create Webhooks
-```bash
-# Validation + defaulting
-kubebuilder create webhook --group <group> --version <version> --kind <Kind> \
-  --defaulting --programmatic-validation
-
-# Conversion webhook (for multi-version APIs)
-kubebuilder create webhook --group <group> --version v1 --kind <Kind> \
-  --conversion --spoke v2
-```
-
-### Controller for Core Kubernetes Types
-```bash
-# Watch Pods
-kubebuilder create api --group core --version v1 --kind Pod \
-  --controller=true --resource=false
-
-# Watch Deployments
-kubebuilder create api --group apps --version v1 --kind Deployment \
-  --controller=true --resource=false
-```
-
-### Controller for External Types (e.g., from other operators)
-
-Watch resources from external APIs (cert-manager, Argo CD, Istio, etc.):
-
-```bash
-# Example: watching cert-manager Certificate resources
-kubebuilder create api \
-  --group cert-manager --version v1 --kind Certificate \
-  --controller=true --resource=false \
-  --external-api-path=github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1 \
-  --external-api-domain=io \
-  --external-api-module=github.com/cert-manager/cert-manager
-```
-
-**Note:** Use `--external-api-module=<module>@<version>` only if you need a specific version. Otherwise, omit `@<version>` to use what's in go.mod.
-
-### Webhook for External Types
-
-```bash
-# Example: validating external resources
-kubebuilder create webhook \
-  --group cert-manager --version v1 --kind Issuer \
-  --defaulting \
-  --external-api-path=github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1 \
-  --external-api-domain=io \
-  --external-api-module=github.com/cert-manager/cert-manager
-```
-
-## Testing & Development
-
-```bash
-make test              # Run unit tests (uses envtest: real K8s API + etcd)
-make run               # Run locally (uses current kubeconfig context)
-```
-
-Tests use **Ginkgo + Gomega** (BDD style). Check `suite_test.go` for setup.
-
-## Deployment Workflow
-
-```bash
-# 1. Regenerate manifests
-make manifests generate
-
-# 2. Build & deploy
-export IMG=<registry>/<project>:tag
-make docker-build docker-push IMG=$IMG  # Or: kind load docker-image $IMG --name <cluster>
-make deploy IMG=$IMG
-
-# 3. Test
-kubectl apply -k config/samples/
-
-# 4. Debug
-kubectl logs -n <project>-system deployment/<project>-controller-manager -c manager -f
-```
-
+The Makefile is the source of truth: `make test` (unit, manifests and the
+hack-script execution tests), `make lint` (golangci-lint, the I68
+tracked-evidence guard, the I51 shellcheck sweep, and the I290 shell guard),
+and `hack/e2e.sh` for cluster e2e on kind (the test norms above own the
+cluster lifecycle). To deploy a build to a live cluster: `make deploy
+IMG=<registry>/<project>:tag` (kustomize + `dist/install.yaml`) or the Helm
+chart in `dist/chart` via `make helm-deploy`; `make undeploy` / `make
+helm-uninstall` remove it.
 ### API Design
 
 **Key markers for** `api/<version>/*_types.go`:

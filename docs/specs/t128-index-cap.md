@@ -1,0 +1,93 @@
+# The relay's emitted-lines index needs a limit (T-128 follow-up)
+
+**Status:** ready to build. P1. It must merge before the next release and before
+main is deployed to the homelab.
+**Origin:** the reviewer's finding on T-128 (PR #718, merged as 879f056).
+**Replaces:** ruling 2 and criterion 9 (retention) in
+`docs/specs/t128-relay-resync-dedup.md`. The other rulings stay.
+
+## Problem
+
+T-128 added an index of every line the alert relay accepted, so that a re-read
+never counts a line twice. The index grows for as long as the relay follows the
+pod. My ruling allowed that because I assumed few alert lines. An agent can
+break that assumption.
+
+- The reviewer measured about 100 bytes per distinct line: 96 MiB for 1,000,000
+  lines. The manager's memory limit is 128Mi (`config/manager/manager.yaml`).
+- By the reviewer's reading, the egress proxy writes a line for each request and
+  has no rate limit. A new host name each time makes each line distinct.
+- One Loop could therefore get the operator killed, and the operator serves
+  every Loop.
+
+Nobody has reproduced this on a cluster. It comes from reading the code and from
+the measurement above.
+
+## Users
+
+- **The platform operator.** One Loop must not stop the others.
+- **The person reading a blocked count.** It may be too low, and then it says so.
+  It is never too high.
+
+## Decisions
+
+1. **Keep only the lines that a re-read can return after the anchor.** The
+   re-attach filter already skips lines earlier than the latest accepted time,
+   and lines already accepted at that time. So the index can be emptied each time
+   the latest accepted time moves **strictly** forward. It must not be emptied
+   when a line has the same time: an identical line at that time would then let
+   an older line be counted twice.
+2. **Add a hard limit of 5,000 lines per followed container.** Decision 1 should
+   keep the index far below it. The limit covers cases such as a clock that
+   jumps.
+3. **Reaching the limit is not a gap.** Nothing is lost while the stream stays
+   attached. A gap is never cleared, and one KubeArmor stream covers every Loop
+   on its node. An early gap would let one Loop spoil the count of the others.
+4. **After the limit was reached, the next re-attach is careful.** It skips every
+   line until the first one that is strictly later than the latest accepted time.
+   Lines after that one are new. The relay reports the gap that exists today
+   (`AuditStreamGap`), so the count becomes a lower bound.
+
+Decision 1 comes from reading `follow()`. If the builder finds a case where it
+counts a line twice, that case wins: stop and send it to me.
+
+## Acceptance criteria
+
+1. **Bounded when time moves.** One attach delivers 1,000,000 distinct lines whose
+   time moves forward. The index never holds more than the lines accepted since
+   the latest accepted time last moved.
+2. **Bounded when time stands still.** One attach delivers 1,000,000 distinct
+   lines with the same time. The index never holds more than 5,000 lines.
+3. **All replay state is bounded.** `sinceAtMax`, `boundarySeen` and
+   `attachSeenAtBoundary` also hold accepted lines. The same limit and the same
+   test cover them. They do not keep whole raw lines, which can be 256 KiB each.
+4. **Memory is measured.** The PR gives the heap used by one follower at the
+   limit, with the command and its output. It is at most 2 MiB.
+5. **The count is exact while attached.** In criteria 1 and 2, the count is
+   1,000,000 and the stream is Healthy until it re-attaches.
+6. **Never too high.** After the limit was reached, at least 3 re-attaches re-read
+   the same lines. No line is emitted or counted twice. The Loop's stream state
+   is `Gap`, with reason `AuditStreamGap`.
+7. **Counting goes on.** In criterion 6, a new line that is later than the latest
+   accepted time is counted once. So is an out-of-order line that follows it.
+8. **The limit is visible.** The operator logs once per follower that the limit was
+   reached, and names the pod. The log line is on at the default log level.
+9. **T-128 still holds.** Its specs pass unchanged, including the one for
+   identical lines within one attach. A new spec covers decision 1's equal-time
+   case: anchor, older line, then a line identical to the anchor.
+10. **The gates are proven.** Each of these mutations fails a named spec: (a) no
+    limit; (b) the index is emptied on an equal time too; (c) after the limit, the
+    re-attach accepts lines that are not in the index. The PR gives the diff, the
+    command and the output.
+11. **A real run stays below the limit.** One Loop on kind builds and tests Go code
+    with KubeArmor on. The evidence gives the largest index size seen. The limit
+    is not reached and no gap is reported.
+12. **The docs match.** `docs/TROUBLESHOOTING.md` explains the log line and what a
+    lower bound means. Comments that call the index lifetime-long are corrected.
+
+## Out of scope
+
+- A rate limit in the egress proxy.
+- The limit on the learn summary (`learnSummaryMax`, 20,000 records per Loop). It
+  is bounded, but I have not checked its size against 128Mi.
+- The manager's memory limit.

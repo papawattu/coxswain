@@ -1347,6 +1347,7 @@ func (r *LoopReconciler) deliverCloneBaseContainerRendered(script string, creds 
 	return corev1.Container{
 		Name:         deliverCloneBase,
 		Image:        r.workspaceGitImage(),
+		Resources:    verifyTrustedResources(),
 		Env:          env,
 		Command:      []string{verifySh, "-c", script},
 		VolumeMounts: mounts,
@@ -1449,9 +1450,10 @@ git -c core.hooksPath=/dev/null ` + deliverSafeDirs() + ` -C "${DEST}" checkout 
 echo "deliver import-agent: imported ${PINNED} from the agent workspace PVC"
 `
 	return corev1.Container{
-		Name:    deliverImport,
-		Image:   r.workspaceGitImage(),
-		Command: []string{verifySh, "-c", script},
+		Name:      deliverImport,
+		Image:     r.workspaceGitImage(),
+		Resources: verifyTrustedResources(),
+		Command:   []string{verifySh, "-c", script},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: deliverScratchVol, MountPath: deliverScratchPath},
 			// The agent workspace PVC read-only (the exact bytes the verify
@@ -1871,6 +1873,7 @@ fi
 	return corev1.Container{
 		Name:         deliverPush,
 		Image:        r.deliverPushImage(),
+		Resources:    verifyTrustedResources(),
 		Env:          env,
 		Command:      []string{verifySh, "-c", script},
 		VolumeMounts: mounts,

@@ -533,6 +533,7 @@ func (r *LoopReconciler) buildMemoryWriterJob(loop *coxv1alpha1.Loop, pvcName, o
 						TerminationMessagePath:   termMsgPath,
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 						Env:                      r.memoryWriterEnvVars(loop, termMsgPath),
+						Resources:                verifyTrustedResources(),
 						VolumeMounts: []corev1.VolumeMount{
 							// The workspace PVC (READ-ONLY — the Job reads the
 							// lessons file but never writes the workspace).

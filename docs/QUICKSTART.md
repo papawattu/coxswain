@@ -30,6 +30,10 @@ You need a reachable cluster (kubectl in `~/.kube/config` pointing at it).
 For local dev the Makefile creates one: `make kind-up` (kind 1.34,
 agent-sandbox, KubeArmor), so the next two subsections are already done.
 
+**Tools for the kind path** (Linux, amd64): `git`, `make`, `curl`, Docker,
+[kind](https://kind.sigs.k8s.io/) v0.30.0, `kubectl` v1.34 and Go 1.26 or
+later. Go builds the `kubectl cox` CLI (§5).
+
 **The kind path, in order.** `make kind-up`, `hack/github-secret.sh` and
 `config/samples/` all live in the repo, so get it at the release tag first
 (`<release tag>` is the tag whose `install.yaml` you use in §2; the example
@@ -40,7 +44,12 @@ is `v0.3.10`):
    git clone https://github.com/papawattu/coxswain.git && cd coxswain
    git checkout v0.3.10       # your <release tag>
    ```
-2. `make kind-up` (this section).
+2. Create the cluster. `KIND_CLUSTER` is its name; `make kind-up` also makes it
+   the current `kubectl` context:
+   ```sh
+   export KIND_CLUSTER=coxswain-quickstart
+   make kind-up
+   ```
 3. Install the operator (§2).
 4. Patch in `--allow-unenforced-network` (the end of this section, "To add the
    network escape hatch"). kind's default CNI does not enforce NetworkPolicy,
@@ -329,7 +338,12 @@ spec:
 
 ```sh
 kubectl apply -f my-loop.yaml
+kubectl -n <namespace> wait loop/loop-sample --for=jsonpath='{.status.phase}'=Succeeded --timeout=60m
+kubectl -n <namespace> get loop loop-sample
 ```
+
+If the wait times out, `kubectl -n <namespace> get loop loop-sample -o yaml`
+shows the phase and the conditions that explain it.
 
 `agent.endpointSecretRef` and `agent.modelEndpoint` must be set together and
 are immutable, so a new endpoint means a new Loop.
@@ -502,7 +516,7 @@ finds it as `kubectl cox`:
 
 ```sh
 go build -o kubectl-cox ./cmd/kubectl-cox
-install -m 0755 kubectl-cox ~/.local/bin/kubectl-cox    # any directory on PATH
+install -D -m 0755 kubectl-cox ~/.local/bin/kubectl-cox    # any directory on PATH
 kubectl cox --help
 ```
 
@@ -515,7 +529,8 @@ go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.10    # your <rele
 
 The `cox` CLI (also installed as the `kubectl cox` plugin — `cmd/cox` and
 `cmd/kubectl-cox` share one command tree, `internal/cli`) reads Loop results.
-The subcommands (from `internal/cli`):
+Add `-n <namespace>` when the Loop is not in your kubeconfig context's
+namespace. The subcommands (from `internal/cli`):
 
 ```sh
 kubectl cox describe <loop>     # phase, iteration, conditions, budget, delivery

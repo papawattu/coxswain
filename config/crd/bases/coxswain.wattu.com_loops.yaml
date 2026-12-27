@@ -455,6 +455,18 @@ spec:
                     maximum: 65536
                     minimum: 1024
                     type: integer
+                  shellTimeoutSeconds:
+                    description: |-
+                      shellTimeoutSeconds is the time limit for ONE shell command that the
+                      agent runs (T-133). Absent uses the runner default (300s). At the limit
+                      the runner stops the command and tells the agent why. Raise it for a
+                      repository that takes longer to build or test; a command that hangs then
+                      wastes up to this long. Only the reference runner reads it; the operator
+                      passes it to the agent container as COX_SHELL_TIMEOUT.
+                    format: int32
+                    maximum: 3600
+                    minimum: 1
+                    type: integer
                   stallAction:
                     default: Fail
                     description: stallAction is the action taken when the stall detector

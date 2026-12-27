@@ -182,6 +182,10 @@ const (
 	// coxModelTimeout is the env var carrying spec.loop.modelTimeoutSeconds
 	// (F46) as a Go duration; the runner reads it into PhaseConfig.ModelTimeout.
 	coxModelTimeout = "COX_MODEL_TIMEOUT"
+	// coxShellTimeout is the env var carrying spec.loop.shellTimeoutSeconds
+	// (T-133) as a Go duration; the runner reads it into
+	// PhaseConfig.ShellTimeout (absent: the runner's default of 300s stands).
+	coxShellTimeout = "COX_SHELL_TIMEOUT"
 	// coxMaxSteps is the env var carrying spec.loop.maxSteps (T-28) as a bare
 	// integer; the runner reads it into the per-phase-run model-round cap
 	// (absent leaves the runner's compiled-in default of 25).
@@ -2735,6 +2739,11 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		// compiled-in default.
 		if t := loop.Spec.Loop.ModelTimeoutSeconds; t != nil && *t > 0 {
 			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxModelTimeout, Value: fmt.Sprintf("%ds", *t)})
+		}
+		// T-133: the time limit for one shell command
+		// (spec.loop.shellTimeoutSeconds); absent leaves the runner's default.
+		if t := loop.Spec.Loop.ShellTimeoutSeconds; t != nil && *t > 0 {
+			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxShellTimeout, Value: fmt.Sprintf("%ds", *t)})
 		}
 		// T-28: the model-round cap (spec.loop.maxSteps). Operator-set like
 		// the rest of COX_*; absent leaves the runner's compiled-in default

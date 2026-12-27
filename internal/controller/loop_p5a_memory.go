@@ -287,6 +287,23 @@ func memoryCopyInCommand() []string {
 	}
 }
 
+// sandboxInitResources returns the resources of the sandbox's own init
+// containers (memory-copy-in, init-phase): one short run of coxswain-init.
+// They stay at or below the agent's, so they do not raise what the pod counts
+// against a ResourceQuota.
+func sandboxInitResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    *newLimit("10m"),
+			corev1.ResourceMemory: *newLimit("32Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    *newLimit("500m"),
+			corev1.ResourceMemory: *newLimit("128Mi"),
+		},
+	}
+}
+
 // memoryCopyInContainer returns the copy-in init container: the operator's
 // OWN image (--memory-writer-image, D154 mechanism (a)), running the
 // operator-image binary /usr/local/bin/coxswain-init memory-copy-in (ONE
@@ -309,9 +326,10 @@ func (r *LoopReconciler) memoryCopyInContainer() corev1.Container {
 	trueP := true
 	readOnlyRootfs := true
 	return corev1.Container{
-		Name:    memoryCopyInContainerName,
-		Image:   r.memoryWriterImage(),
-		Command: memoryCopyInCommand(),
+		Name:      memoryCopyInContainerName,
+		Image:     r.memoryWriterImage(),
+		Resources: sandboxInitResources(),
+		Command:   memoryCopyInCommand(),
 		VolumeMounts: []corev1.VolumeMount{
 			// The memory PVC, READ-ONLY (the copy-in is a pure read of the PVC;
 			// the agent never mounts the memory PVC).

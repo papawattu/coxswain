@@ -632,7 +632,8 @@ func verifyTmpSizeLimit(loop *coxv1alpha1.Loop) string {
 }
 
 // verifyTrustedResources returns the resources of the verify Job's TRUSTED
-// containers (clone-base, import-agent, tamper, artifact — F58). They run the
+// containers (clone-base, import-agent, tamper, artifact — F58) and of the
+// clone, deliver, Judge, handoff and memory-writer Jobs' containers. They run the
 // operator's own scripts on the operator's image, so the values are constants
 // and spec.verify.resources does not move them. Burstable: a git operation on a
 // repo of unknown size may burst to 1 CPU / 1Gi, but must never reserve the

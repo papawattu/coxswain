@@ -19,7 +19,7 @@
 // the delete-path Forget) — the relay's own in-memory summary is specified
 // in internal/alerts (D119 step 1).
 //
-// Mutation m1: remove the learn-mode check in recordLearnSummary → the
+// Mutation m1: remove the learn-mode check in settleLearnSummary → the
 // "non-learn-mode Loop gets no ConfigMap" spec fails (the ConfigMap is
 // written for an enforcing Loop).
 // Mutation m2: skip the Update when the ConfigMap exists → the "the SAME

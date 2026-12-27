@@ -104,7 +104,7 @@ func TestLearnSummaryMergeIsUnionByMaxCount(t *testing.T) {
 }
 
 // TestLearnSummaryMergeEmptySides covers the degenerate cases: empty
-// existing (the create path), empty new (should not happen — recordLearnSummary
+// existing (the create path), empty new (should not happen — saveLearnSummary
 // bails on ok=false — but the merge itself must not panic), and both empty.
 func TestLearnSummaryMergeEmptySides(t *testing.T) {
 	newRecs := []alerts.Record{learnSummaryTestRecord("/tmp/a", 1, "2026-11-08T10:00:00Z")}

@@ -6,12 +6,16 @@
 #   dogfood-<goal>-<TS>      e.g. dogfood-todo-20261218-120000
 #
 # It is NOT runnable as-is: every `<...>` value is a placeholder the run
-# fills from docs/DOGFOOD.md §2 step 2 (the namespace naming, the goal's repo,
+# fills from docs/DOGFOOD.md §1.1 step 4 (the namespace naming, the goal's repo,
 # the model endpoint for the run, the registries in scope). Every object
 # names the guardrail it implements:
 #
 #   Namespace        — guardrail 1: dedicated namespace; the Loop, its
 #                      pods, PVCs and Secrets live there and nowhere else.
+#   RoleBinding      — lets the operator read the Secrets in this namespace.
+#                      Without it the Loop stays Pending. Each Secret the
+#                      Loop names also needs the label
+#                      `coxswain.io/usable=true` (docs/DOGFOOD.md §1.1).
 #   ResourceQuota    — guardrail 2: caps sized to ONE Loop + its verify
 #                      Job (not the cluster): a runaway run cannot starve
 #                      owner workloads (the vLLM nodes, ComfyUI, the
@@ -30,7 +34,9 @@
 #                      only. Guardrail 5 (owner gate) is the label
 #                      `target: homelab` — a Loop with that note is the
 #                      owner's per-goal opt-in; kind-ref is the default
-#                      and nothing auto-targets this namespace.
+#                      and nothing auto-targets this namespace. On kind-ref,
+#                      remove the label. spec.approval.mode is Manual, so
+#                      the owner approves the plan before any code changes.
 #
 # The run itself (provision, apply, watch, roll back, file defects) is
 # documented in docs/DOGFOOD.md §2 (the run) and §3 (capture + defect
@@ -43,17 +49,14 @@
 # was applied to the live cluster by this task (guardrail 5: the live
 # run is a separate, owner-gated task).
 #
-# Apply order (dry-run FIRST, then two applies — a dependent object
-# applied before its namespace is Active fails with NotFound, and kubectl
-# does not retry that):
+# Apply order (docs/DOGFOOD.md §1.1 has every step). The namespace and the
+# labelled Secrets come first: the dry run needs the namespace, and the Loop
+# is held until it can use its Secrets.
 #
-#   kubectl apply --dry-run=server -f <rendered>          # per object,
-#                                                         # ns present
-#   kubectl apply -f <rendered>                           # Namespace only
-#   kubectl wait ns <RUN-NAMESPACE> --for=condition=Active --timeout=60s
-#   kubectl apply -f <rendered>                           # re-apply: the
-#                                                         # dependents pass
-#                                                         # (idempotent)
+#   kubectl create namespace <RUN-NAMESPACE>
+#   # create and label the Secrets github-cred and model-endpoint-key
+#   kubectl apply --dry-run=server -f <rendered>
+#   kubectl apply -f <rendered>
 #
 # It is applied by path only (not part of `kubectl apply -k config/samples/`;
 # it is deliberately absent from config/samples/kustomization.yaml): it is
@@ -66,6 +69,26 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: <RUN-NAMESPACE>
+---
+# Lets the operator read the Secrets in this namespace, and no other. Without
+# it the Loop stays Pending with SecretsUsable=False/NamespaceNotEnabled.
+#
+# The ClusterRole name is the one install.yaml creates. A Helm install names
+# it `coxswain-secret-reader`: change roleRef.name for one. The API server
+# accepts a name that doesn't exist, so check it (docs/DOGFOOD.md §1.1).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coxswain-secret-reader
+  namespace: <RUN-NAMESPACE>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: coxswain-coxswain-secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: coxswain-controller-manager
+    namespace: coxswain-system
 ---
 # Guardrail 2 — ResourceQuota, sized to one Loop + its verify Job:
 # the run's pods (agent sandbox + proxies, verify Job, checkpoint Job),
@@ -196,13 +219,17 @@ spec:
     # The goal's repo (placeholder: the run's real repo + ref).
     repo: https://github.com/OWNER/GOAL-REPO.git
     ref: main
-    # Per-run scoped token (guardrail 3); the Secret is created in
-    # <RUN-NAMESPACE> before the Loop (docs/DOGFOOD.md §2 step 2).
+    # Per-run scoped token (guardrail 3); the Secret is created and
+    # labelled in <RUN-NAMESPACE> before the Loop (docs/DOGFOOD.md §1.1).
     gitCredentialSecret: github-cred
     # The A0.2 step-4 lesson (T-68): a compile-sized workspace fills the
     # 1Gi default — set the size for the goal's build (capped by the
     # quota's storage above).
     sizeLimit: 4Gi
+  # Guardrail 5 — the Loop stops at AwaitingApproval until the owner accepts
+  # the plan with `kubectl cox approve`. The CRD default, Auto, skips that.
+  approval:
+    mode: Manual
   verify:
     # Placeholder: the goal's OWN test command (from the goal's README),
     # plus a smoke check — NOT coxswain's lint (that is coxswain's own
@@ -210,6 +237,10 @@ spec:
     acceptanceChecks:
       - <THE-GOAL-TEST-COMMAND> # e.g. go test ./...
       - <THE-SMOKE-CHECK> # e.g. the app's own smoke script
+    # `go` fails the Loop (TamperedVerify) if the agent adds or changes a
+    # test, testdata, go.mod or go.sum. If the goal must do that, use
+    # `none`. You then lose those protected paths and the Go canary, which
+    # checks that the tests can fail. Record the choice in the run card.
     preset: go
     # A0.2 step 4 (T-20): the 1Gi default verify scratch evicts a
     # `go build ./...` of a real repo — 4Gi is the probe-proven size.

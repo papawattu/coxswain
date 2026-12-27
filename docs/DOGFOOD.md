@@ -45,44 +45,27 @@ that fails is an A2 input. If the pinned ghcr build does not exist yet
 cluster from a locally rendered `install.yaml` at the recorded main SHA
 (`make build-installer` + `kind load`), with the deviation recorded.
 
-**The model.** The lab vLLM endpoint `192.168.1.20:8000`, model
-`qwen3.8-27b` (the LAN vLLM load balancer over pi6/pi8/pve7). The run
-starts only when the endpoint answers:
+**The run.** Follow §1.1, then:
 
 ```console
-$ kubectl --context kind-ref -n <run-ns> run probe --rm -it --image=busybox --restart=Never -- sh -c 'wget -qO- --timeout=5 http://192.168.1.20:8000/v1/models && echo MODEL_UP || echo MODEL_DOWN'
-```
-
-record the model + endpoint in the README.
-
-**The repo + token.** `hack/github-secret.sh` (D55) builds the git
-credential Secret from `~/.config/coxswain/github-token` (owner-held,
-never committed). For a real-repo goal the token is a **fine-grained PAT
-scoped to that repo only** (contents R/W, pull requests R/W — the
-todo-app PAT shape); a run that needed more scope is a defect signal, not
-an adjustment. Create the Secret in the run namespace before the Loop:
-
-```console
-$ hack/github-secret.sh --secret github-cred --namespace <run-ns>
-```
-
-**The Loop.** A dedicated namespace per run (`dogfood-<goal>-<TS>`), then
-the Loop CR (QUICKSTART §4 shape; the sample
-`config/samples/loop-implement-missing-endpoint.yaml` is the reference
-for field names). The checks block declares the goal's own test command
-plus a smoke check — not coxswain's lint.
-
-```console
-$ kubectl --context kind-ref apply -f <the-loop-crd>.yaml
 $ kubectl --context kind-ref -n <run-ns> get loop -w
-$ kubectl --context kind-ref -n <run-ns> describe loop <loop>   # conditions
-$ kubectl cox plan <loop>                                          # the plan
+$ kubectl --context kind-ref -n <run-ns> describe loop <goal>   # conditions
 ```
 
-**The plan-approval gate.** The builder presents the plan attempt to the
-PO **before approval**; the plan text, the approval, the approver and the
-timestamp go in the capture README. A plan that is silently incomplete is
-a P1 (T-29 history — the marker must be checked).
+**The plan-approval gate.** The sample sets `spec.approval.mode: Manual`, so
+the Loop stops at `AwaitingApproval` once it has a plan. The CRD default is
+`Auto`. Auto skips the owner's approval: the agent starts to change code
+without anyone reading the plan. Don't use it for a dogfood run.
+
+```console
+$ kubectl cox --context kind-ref -n <run-ns> plan <goal>       # read the plan
+$ kubectl cox --context kind-ref -n <run-ns> approve <goal>    # after the PO accepts it
+```
+
+The builder presents the plan attempt to the PO **before approval**; the plan
+text, the approval, the approver and the timestamp go in the capture README. A
+plan that is silently incomplete is a P1 (T-29 history — the marker must be
+checked). After the approval the Loop moves to `Implementing`.
 
 **Stop + cleanup (guardrail 6, applied to kind-ref).** On completion (or
 owner stop) delete the run namespace and verify no orphaned resources
@@ -95,6 +78,119 @@ $ kubectl --context kind-ref delete ns <run-ns>
 
 The operator on kind-ref is left at a build of `main`, said in the
 report.
+
+### 1.1 Set up the run (both paths)
+
+Do these steps in order. The commands show `--context kind-ref`; on the
+homelab, use its context (§2). `<run-ns>` is `dogfood-<goal>-<TS>`.
+
+**Step 1. Check that KubeArmor runs on every node a sandbox can use.** Those
+are the nodes with the label `kubearmor.io/enforcer=bpf`. If the operator runs
+with `--loop-node-selector`, only the labelled nodes that match it count.
+
+```console
+$ kubectl --context kind-ref get nodes -l kubearmor.io/enforcer=bpf -o name
+$ kubectl --context kind-ref -n kubearmor get pods -l kubearmor-app=kubearmor \
+    -o custom-columns='NODE:.spec.nodeName,READY:.status.containerStatuses[0].ready'
+```
+
+Every node in the first list must be in the second with `true`. If one is
+missing, the operator holds every sandbox with `PolicyEnforced=False`, reason
+`NodeNotEnforcing`. The usual cause is the control-plane node's taint. This
+toleration fixes it:
+
+```console
+$ kubectl --context kind-ref -n kubearmor get ds    # the DaemonSet's name
+$ kubectl --context kind-ref -n kubearmor patch ds <name> --type merge -p \
+    '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+```
+
+The patch replaces any tolerations the DaemonSet has, so add those to the list.
+It also restarts the KubeArmor agents. **Never do that while a Loop runs**: it
+can lock up a node until the host reboots (`docs/QUICKSTART.md`, "Known
+limitations"). Run the check again afterwards, and record the patch in the
+capture.
+
+**Step 2. Create the namespace, and check the model.** The lab model is
+`qwen3.8-27b` at `192.168.1.20:8000` (the LAN vLLM load balancer over
+pi6/pi8/pve7). Run the probe now. After step 5 the quota rejects a pod that
+declares no CPU or memory.
+
+```console
+$ kubectl --context kind-ref create namespace <run-ns>
+$ kubectl --context kind-ref -n <run-ns> run probe --rm -it --image=busybox --restart=Never -- sh -c 'wget -qO- --timeout=5 http://192.168.1.20:8000/v1/models && echo MODEL_UP || echo MODEL_DOWN'
+```
+
+Go on only if it prints `MODEL_UP`. Record the model and endpoint in the README.
+
+**Step 3. Create the two Secrets the Loop names, and label them.**
+`hack/github-secret.sh` (D55) builds the git Secret from
+`~/.config/coxswain/github-token` (owner-held, never committed); set
+`COXSWAIN_GITHUB_TOKEN_FILE` to use another file. For a real-repo goal the token
+is a **fine-grained PAT scoped to that repo only** (contents R/W, pull requests
+R/W — the todo-app PAT shape); a run that needed more scope is a defect signal,
+not an adjustment. The script uses kubectl's current context. Give it a
+kubeconfig of its own, because changing the shared one affects everyone on the
+machine.
+
+```console
+$ kc=$(mktemp)    # readable by you only; delete it after the run
+$ kubectl config view --minify --flatten --context kind-ref > "$kc"
+$ KUBECONFIG="$kc" hack/github-secret.sh <run-ns> github-cred
+$ kubectl --context kind-ref -n <run-ns> create secret generic model-endpoint-key \
+    --from-literal=model-key=<the model API key>
+$ kubectl --context kind-ref -n <run-ns> label secret github-cred model-endpoint-key coxswain.io/usable=true
+```
+
+The lab model checks no key, but the Secret must exist: any value works. A
+Secret without the label holds the Loop with `SecretsUsable=False`, reason
+`SecretNotOptedIn`.
+
+**Step 4. Render the sample.** Copy `config/samples/dogfood-homelab.yaml` and
+fill every `<...>` placeholder, the goal, the repo and the ref.
+
+- `<GIT-CIDR>` and `<REGISTRY-CIDR>` are the hosts' addresses today. If a host
+  has several, add one `ipBlock` for each.
+- On kind-ref, remove the `target: homelab` label.
+- The checks are the goal's own test command and a smoke check, not coxswain's
+  lint.
+- The sample's RoleBinding lets the operator read this namespace's Secrets. It
+  names the ClusterRole that `install.yaml` creates. This command must find it:
+
+  ```console
+  $ kubectl --context kind-ref get clusterrole coxswain-coxswain-secret-reader
+  ```
+
+  A Helm install names it `coxswain-secret-reader`; change `roleRef.name` to that.
+- Choose `spec.verify.preset`, and record the choice in the run card:
+
+  | The goal | Preset | What it does |
+  |---|---|---|
+  | leaves tests, `go.mod` and `go.sum` alone | `go` (the sample) | The Loop fails with `TamperedVerify` if the agent adds or changes `*_test.go`, `testdata/`, `go.mod` or `go.sum` |
+  | must add or change any of those | `none` | Nothing protects those paths, and the Go canary doesn't run |
+
+  With `none` you lose two safeguards. The agent can weaken a test to make it
+  pass, and no canary checks that the tests can fail. Read the tests in the PR
+  yourself. Paths you list in `spec.verify.protectedPaths` stay protected.
+
+**Step 5. Dry-run the file, then apply it.**
+
+```console
+$ kubectl --context kind-ref apply --dry-run=server -f <rendered>.yaml
+$ kubectl --context kind-ref apply -f <rendered>.yaml
+```
+
+A manifest the CRD rejects is filed as a defect, not patched by hand (I90).
+kubectl warns that the namespace lacks the `last-applied-configuration`
+annotation, because step 2 created it. That is harmless.
+
+**Checkpoints.** A checkpoint is a volume snapshot, so it needs a
+`VolumeSnapshotClass` for the workspace volume's storage driver. Local-path
+storage, which kind-ref uses, has none. There the run has **no checkpoints**:
+the Loop shows `CheckpointsAvailable=False` and carries on, and you can't roll
+back or fork from an iteration. The workspace volume still survives a sandbox
+restart. Don't set `spec.checkpoints: Required` there: the Loop would fail at
+the start.
 
 ## 2. The live-cluster path (A0.1, owner-gated)
 
@@ -154,35 +250,27 @@ has not opted in runs on kind-ref, full stop.
 
 5. **Owner gate per goal.** As above: the opt-in is recorded (the
    `target: homelab` label + the owner's decision in the capture README),
-   one goal at a time, no batch opt-in.
+   one goal at a time, no batch opt-in. The owner also approves the plan:
+   the sample sets `spec.approval.mode: Manual` (§1, "The plan-approval
+   gate").
 
 6. **Snapshot + rollback.** Before the run, note the namespace's state
    (there should be none — it is fresh; a pre-existing namespace is a
    defect). After the run, delete the namespace; the Loop's finalizer
-   cleans its pods/PVC. A failed run that leaves orphaned resources is a
-   defect (A1 intake).
+   cleans its pods/PVC. This is a rollback of the namespace, not of the
+   Loop's work: that needs checkpoints (§1.1). A failed run that leaves
+   orphaned resources is a defect (A1 intake).
 
 ### The run (homelab GitOps path)
 
 1. **Opt in (guardrail 5).** The owner approves the goal; the run
    namespace name `dogfood-<goal>-<TS>` is fixed.
-2. **Provision.** Render `config/samples/dogfood-homelab.yaml` with the
-   placeholders filled (`<RUN-NAMESPACE>`, `<MODEL-CIDR>`/`<MODEL-PORT>`,
-   `<GIT-CIDR>`, `<REGISTRY-CIDR>`, the goal name/repo/ref, the checks,
-   the model endpoint + model — the Secret names `github-cred` and
-   `model-endpoint-key` are fixed in the sample). The recorded operator
-   SHA comes from the live deployment FIRST. Dry-run
-   the rendered manifest (`kubectl apply --dry-run=server`, the namespace
-   present) — a manifest the live CRD rejects is filed, not hand-patched
-   at apply time (I90). Then the apply order the sample header gives
-   (single apply fails on the not-yet-Active namespace: apply the file,
-   `kubectl wait ns <run-ns> --for=condition=Active`, re-apply the file —
-   idempotent). Create the per-run `github-cred` Secret (guardrail 3)
-   after the namespace is Active.
-3. **Run.** Apply the Loop (or push it through the same GitOps commit);
-   watch with the §1 commands against the homelab kubeconfig (a
-   short-lived session for the run, closed afterwards — no standing
-   session).
+2. **Provision.** Record the operator SHA from the live deployment first.
+   Then follow §1.1 against the homelab: steps 1 to 4, and the dry run in
+   step 5. Use a short-lived kubectl session for the run and close it
+   afterwards. The Secrets are created in that session and never committed.
+3. **Run.** Apply the rendered file, or push it through the GitOps repo. Watch
+   it, and approve the plan, with the commands in §1.
 4. **Capture.** §3, plus the operator SHA and the GitOps commit.
 5. **Roll back (guardrail 6).** Delete the run namespace via GitOps
    (remove the manifest); verify no orphaned resources remain (the
@@ -228,7 +316,8 @@ Goal (verbatim), the target (kind-ref / homelab + the owner-gate record
 for live runs), the model + endpoint, the operator tag/SHA, the harness
 (the reference runner, or which agent), the token scope (repo +
 permissions — never the token itself, the I84/A6 rule: no Secret data in
-evidence), the outcome (Succeeded / Failed + the failing output), the
+evidence), the verify preset and why (§1.1 step 4), the outcome
+(Succeeded / Failed + the failing output), the
 defects found (IDs or "none"), and any QUICKSTART deviations (A2
 consumes them; a deviation is data, not embarrassment).
 

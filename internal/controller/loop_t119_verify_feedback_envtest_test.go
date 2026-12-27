@@ -171,18 +171,37 @@ var _ = Describe("T-119: a failed check's output reaches the next Implementing r
 		Expect(recorded()).To(BeEmpty())
 	})
 
-	It("drops it when a later failure re-plans, so the run after the new plan has no old failure", func() {
-		setCheck(exited(1, first))
-		s5aReconcile(r, ns, name)
-		Expect(recorded()).NotTo(BeEmpty())
-		loop := getLoop()
-		loop.Spec.Verify.OnVerifyFail = coxv1alpha1.OnVerifyFailPlan
-		Expect(k8sClient.Update(ctx, loop)).To(Succeed())
-		nextVerify()
-		setCheck(exited(1, "FAIL two\n"))
-		loop = s5aReconcile(r, ns, name)
-		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
-		Expect(loop.Status.Verify.LastFailureSummary).To(ContainSubstring("FAIL two"))
-		Expect(recorded()).To(BeEmpty())
-	})
+	// The new plan already answers the failure, in both approval modes. The
+	// earlier Implement-path failure is there to prove that it goes too.
+	for _, mode := range []coxv1alpha1.ApprovalMode{coxv1alpha1.ApprovalModeAuto, coxv1alpha1.ApprovalModeManual} {
+		It("sends nothing to the Implementing run after a re-plan, approval mode "+string(mode), func() {
+			setCheck(exited(1, first))
+			s5aReconcile(r, ns, name)
+			Expect(recorded()).NotTo(BeEmpty())
+			nextVerify()
+			loop := getLoop()
+			loop.Spec.Verify.OnVerifyFail = coxv1alpha1.OnVerifyFailPlan
+			loop.Spec.Approval = &coxv1alpha1.Approval{Mode: mode}
+			Expect(k8sClient.Update(ctx, loop)).To(Succeed())
+			setCheck(exited(1, "FAIL two\n"))
+			loop = s5aReconcile(r, ns, name)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
+			Expect(loop.Status.Verify.LastFailureSummary).To(ContainSubstring("FAIL two"), "the planner still gets it")
+
+			if mode == coxv1alpha1.ApprovalModeManual {
+				setCondition(loop, coxv1alpha1.PlanApprovedCondition, metav1.ConditionTrue, "Approved",
+					"Approved: "+strings.Repeat("1234567890abcdef", 4))
+				Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+			}
+			s5aEnsureSandbox(ns, name)
+			r.readPhaseClaim = func(context.Context, *coxv1alpha1.Loop) (*PhaseClaim, error) {
+				return &PhaseClaim{ObservedPhase: coxv1alpha1.LoopPhasePlanning, Status: "success",
+					Iteration: loop.Status.Iteration, PlanAttempt: loop.Status.PlanAttempt}, nil
+			}
+			after := s5aReconcile(r, ns, name)
+			r.readPhaseClaim = func(context.Context, *coxv1alpha1.Loop) (*PhaseClaim, error) { return nil, nil }
+			Expect(after.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
+			Expect(feedbackFile()).To(BeEmpty())
+		})
+	}
 })

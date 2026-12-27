@@ -242,9 +242,8 @@ var _ = Describe("B4 re-plan on verify failure", func() {
 
 		// The default (Implement) behaviour is unchanged: back to
 		// IMPLEMENTING, iteration incremented. The failure summary is NOT set
-		// (the default path does not write lastFailureSummary — the check's
-		// name + exit code ride into status.progress instead, the alpha
-		// behaviour).
+		// (the default path does not write lastFailureSummary — the failure
+		// goes to status.verify.lastCheckFailure instead, T-119).
 		loop = b4Reconcile(r, ns, name)
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing),
 			"onVerifyFail default (empty): a failed verify goes to IMPLEMENTING (the alpha behaviour)")

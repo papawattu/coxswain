@@ -43,19 +43,30 @@ work there. The run carried on without them.
 
 ## Slice 1: every Job container declares resources (D2, operator code)
 
-1. Every container and init container in every pod the operator creates in a
-   Loop's namespace declares CPU and memory requests **and** limits. This
-   covers the clone, deliver and memory-writer Jobs and the sandbox's init
-   containers.
+1. Every container and init container in every pod that the operator **or the
+   `cox` CLI** creates in a Loop's namespace declares CPU and memory requests
+   **and** limits. At `406515d` these have none:
+   - the clone Job's container;
+   - the deliver Job's three containers (clone-base, import-agent and push);
+   - the memory writer's container;
+   - the sandbox's `phase-init` and memory copy-in init containers;
+   - the CLI's plan peek pod (`internal/cli/workspace.go`) and memory peek pod
+     (`internal/cli/memory_reader.go`). Without the first, the quota would stop
+     `cox plan` and `cox approve`, so the owner could not approve a plan.
+
+   The list came from reading the code. The spec in criterion 2 decides
+   whether it is complete.
 2. A spec builds each of those pods and fails, naming the pod and container,
    if one has no resources. Removing the clone container's resources makes it
    fail; the PR shows that diff, the command and the output.
-3. On kind, a Loop in a namespace with the sample's ResourceQuota, unchanged,
-   goes from clone to a delivered PR. The evidence shows zero
+3. On kind, a Loop with `approval.mode: Manual`, in a namespace with the
+   sample's ResourceQuota as this PR ships it, goes from clone to a delivered
+   PR. The plan is read with `cox plan` and approved with `cox approve`. The evidence shows zero
    `FailedCreate` events that mention the quota.
 4. The PR shows the same run failing on `main` before the fix, as the control.
-5. If the sample's quota is too small for one Loop, the PR changes it and shows
-   the sum. The operator's defaults are not cut to fit it.
+5. If the sample's quota is too small for one Loop, the PR raises it and shows
+   the sum. The CPU and memory caps stay in the quota, and the operator's
+   defaults are not cut to fit it.
 6. The clone and deliver limits are large enough for a clone of this
    repository. The kind run in criterion 3, or a second one, uses it.
 7. `docs/UPGRADE.md` says these pods now have limits, and gives the values.
@@ -79,8 +90,10 @@ work there. The run carried on without them.
    current CRDs. The PR pastes the command and its output.
 7. **The proof.** On kind-ref, a Loop made from the sample by following the
    procedure, with no step that isn't in it, reaches `AwaitingApproval`. The
-   sandbox was not held for Secrets or for KubeArmor. If slice 1 has not
-   merged, this proof waits for it, because the quota would stop the clone.
+   sandbox was not held for Secrets or for KubeArmor. Under the same quota,
+   `cox plan` prints the plan, `cox approve` accepts it, and the Loop moves to
+   `Implementing`. If slice 1 has not merged, this proof waits for it, because
+   the quota would stop the clone.
 8. Each fixed entry in `docs/ADOPTION-DEFECTS.md` gets its status after the
    merge, with the squash hash.
 

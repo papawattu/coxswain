@@ -69,6 +69,9 @@ verify environment is still invisible to it.
    - iteration 1 has no section, and its prompt is unchanged from today;
    - a second, different failure replaces the first;
    - a passing verify clears it;
+   - with `onVerifyFail: Plan`, in both Auto and Manual approval mode, the
+     Implementing prompt after the re-plan has no section. The new plan already
+     answers that failure;
    - a later planning prompt never shows it as rejection feedback, and a
      user's rejection reason still reaches the planner.
 7. **No decision while a check runs.** With the check container Waiting or
@@ -92,6 +95,8 @@ verify environment is still invisible to it.
   `.coxswain/verify-feedback` file beside `plan-feedback`.
 - If you reuse `lastFailureSummary`, check criterion 6 with care:
   `planApprovalFiles` puts that field ahead of the user's rejection reason.
+  In Auto mode nothing clears it after a re-plan: `applyApprovalGate` returns
+  before any of its clears.
 - A status or API comment change needs `make manifests`, and the CRD copies in
   `internal/controller/testdata` must match (T-97's guard).
 - An older runner image must ignore the new file without failing.

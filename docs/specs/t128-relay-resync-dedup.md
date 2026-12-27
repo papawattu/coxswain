@@ -153,7 +153,8 @@ not the number of distinct lines.
 2. **D118 kept:** a NEW out-of-order line (strictly-earlier
    `updatedTime`, LOG timestamp after the anchor, never previously
    emitted) is accepted and counted exactly once across a resync re-read.
-3. **Record identity evidence (real output, R49 I220):** the PR carries
+3. **Record identity evidence (real output, R49 I220):** for proxy lines, see
+   "Amendment" and criterion 10. For KubeArmor lines, the PR carries
    the real-testdata check that byte-identical content implies the same
    alert record (the per-event `updatedTime` in the content); if it cannot
    be established, the PR states the tie case is a suppression

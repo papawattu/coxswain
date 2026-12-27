@@ -86,7 +86,7 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 	exec, files, network := map[string]int{}, map[string]int{}, map[string]int{}
 	var execRejected map[string]bool
 	for _, r := range records {
-		// A host that the proxy refused for its length has a cut name.
+		// The proxy cut the name of a host that it refused for its length.
 		if r.Loop != loop || r.Namespace != namespace || r.Target == "" || alerts.HostTooLong(r) {
 			continue
 		}

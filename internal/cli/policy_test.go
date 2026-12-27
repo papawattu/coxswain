@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,7 @@ func TestSuggestPolicyFromOperatorLog(t *testing.T) {
 		`{"time":"2026-11-06T10:00:02Z","loop":"l2","namespace":"ns","iteration":"0","source":"kubearmor","action":"Audit","target":"/bin/sh","verdict":"allowed","detail":"operation=Process"}`,
 	}, "\n")
 	var out bytes.Buffer
-	if err := suggestPolicy(strings.NewReader(in), &out, "l1", "ns", "l1-suggested"); err != nil {
+	if err := suggestPolicy(strings.NewReader(in), &out, io.Discard, "l1", "ns", "l1-suggested"); err != nil {
 		t.Fatalf("suggest: %v", err)
 	}
 	got := out.String()
@@ -119,7 +120,7 @@ func TestSuggestPolicyEmptyInputFails(t *testing.T) {
 		`{"time":"2026-11-06T10:00:01Z","loop":"other","namespace":"ns","iteration":"0","source":"egress-proxy","action":"connect","target":"example.com:443","verdict":"blocked","detail":""}`,
 	}, "\n")
 	var out bytes.Buffer
-	err := suggestPolicy(strings.NewReader(in), &out, "l1", "ns", "l1-suggested")
+	err := suggestPolicy(strings.NewReader(in), &out, io.Discard, "l1", "ns", "l1-suggested")
 	if err == nil || !strings.Contains(err.Error(), "no audit records for Loop") {
 		t.Fatalf("want an error containing %q, got: %v", "no audit records for Loop", err)
 	}
@@ -230,5 +231,56 @@ func TestSuggestPolicyLearnSummaryDropped(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "dropped 3 record(s)") {
 		t.Errorf("stderr lacks the dropped warning:\n%s", errBuf.String())
+	}
+}
+
+// T-136: a Loop that got no room in the operator's memory has a summary with a
+// dropped count and no records. That is not "nothing needed".
+func TestSuggestPolicyLearnSummaryWithoutRoom(t *testing.T) {
+	oldDeps := currentDeps
+	currentDeps = Deps{LearnSummary: &fakeLearnSummaryReader{dropped: 7}}
+	t.Cleanup(func() { currentDeps = oldDeps })
+
+	var out, errBuf bytes.Buffer
+	root := NewRootCommand(fakeDeps(currentDeps.LearnSummary))
+	root.SetOut(&out)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"policy", "suggest", "l1", "-n", "ns"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatalf("Execute() = nil, want an error; output:\n%s", out.String())
+	}
+	for _, want := range []string{"ns/l1 is incomplete", "dropped 7"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "no audit records") {
+		t.Errorf("the error says that there was nothing to record: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("output = %q, want none", out.String())
+	}
+}
+
+// T-136: hosts that the egress proxy refused for their length are skipped, and
+// the note about it is not on the output that holds the policy.
+func TestSuggestPolicySkipsRefusedLongHosts(t *testing.T) {
+	const line = `{"time":"2026-12-27T10:00:00Z","loop":"l1","namespace":"ns","iteration":"1","source":"egress-proxy","action":"connect","target":%q,"verdict":"blocked","detail":"reason=%s, policy=p"}` + "\n"
+	in := fmt.Sprintf(line, "aaaa...[cut]", "host-too-long") +
+		fmt.Sprintf(line, "bbbb...[cut]", "host-too-long") +
+		fmt.Sprintf(line, "github.com:443", "host-not-allowed")
+	var out, errOut bytes.Buffer
+	if err := suggestPolicy(strings.NewReader(in), &out, &errOut, "l1", "ns", "l1-suggested"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "github.com:443") || strings.Contains(out.String(), "[cut]") {
+		t.Errorf("want github.com:443 and no cut host in the policy:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "skipped 2 record(s)") {
+		t.Errorf("stderr does not say how many were skipped: %q", errOut.String())
+	}
+	if strings.Contains(out.String(), "skipped") {
+		t.Errorf("the note is on the policy's output:\n%s", out.String())
 	}
 }

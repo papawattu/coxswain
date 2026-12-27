@@ -319,7 +319,9 @@ made it unrecoverable — DOGFOOD.md §3.1's agent-log item then had no
 capture and only a gap note): `kubectl logs -f <runner-pod>` (or the
 sandbox pod) into `agent-log-<attempt>.txt` during the run, not from a
 post-hoc `kubectl logs` after the namespace is gone. Namespace cleanup
-for a finished run deletes every pod log with it.
+for a finished run deletes every pod log with it. Start before the plan is
+ready: the operator deletes the sandbox pod, and its log, while the Loop
+waits at `AwaitingApproval`. Start again after the approval.
 
 ### 3.2 The run card (`README.txt`)
 

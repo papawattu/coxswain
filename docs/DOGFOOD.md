@@ -149,8 +149,19 @@ Secret without the label holds the Loop with `SecretsUsable=False`, reason
 **Step 4. Render the sample.** Copy `config/samples/dogfood-homelab.yaml` and
 fill every `<...>` placeholder, the goal, the repo and the ref.
 
-- `<GIT-CIDR>` and `<REGISTRY-CIDR>` are the hosts' addresses today. If a host
-  has several, add one `ipBlock` for each.
+- `<GIT-CIDR>`: for GitHub, use the ranges it publishes, not the address you
+  look up. That address changes between lookups, and the fence then blocks the
+  clone. This prints one `ipBlock` per range, for the clone, the push and the
+  PR. Paste the lines in place of the sample's one git `ipBlock`:
+
+  ```console
+  $ curl -s https://api.github.com/meta | jq -r '[.git[], .api[]] | unique[]
+      | select(contains(":") | not) | "        - ipBlock:\n            cidr: " + .'
+  ```
+
+- `<REGISTRY-CIDR>` is the registry's address today. If it has several, add one
+  `ipBlock` for each. Only pods that pull images themselves need this rule: the
+  node pulls the run's own images.
 - On kind-ref, remove the `target: homelab` label.
 - The checks are the goal's own test command and a smoke check, not coxswain's
   lint.

@@ -171,9 +171,11 @@ spec:
           port: <MODEL-PORT> # e.g. 8000
     # 3. The git host — the goal's repo only (the token in
     #    gitCredentialSecret is scoped to that repo; guardrail 3).
-    #    <GIT-CIDR> is the repo host's address at run time (re-resolve
-    #    per run; a CNI with FQDN support may prefer a dnsName rule —
-    #    document the substitution in the capture).
+    #    <GIT-CIDR> is the repo host's address range. github.com's address
+    #    changes between lookups: use one ipBlock per range that GitHub
+    #    publishes (docs/DOGFOOD.md §1.1 step 4). Another host: resolve it
+    #    again for each run (a CNI with FQDN support may prefer a dnsName
+    #    rule — document the substitution in the capture).
     - to:
         - ipBlock:
             cidr: <GIT-CIDR> # e.g. github.com at run time

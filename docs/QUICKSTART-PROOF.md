@@ -110,7 +110,19 @@ These command blocks of sections 1 to 5 did **not** run, so this proof says noth
 | 410 | `verify-go` image settings | for Loops on this repository |
 | 538 | `go install` of the CLI | the alternative to the build, which ran |
 
-Sections 6 to 9 did not run either.
+Sections 6 to 9 did not run either. None of them is needed for the first Loop:
+
+| Section | Reason |
+|---|---|
+| 6, plan approval | an option (`spec.approval.mode: Manual`) that the first Loop does not set |
+| 7, forking a Loop | needs a checkpoint of another Loop, and this cluster makes none (`CheckpointsAvailable=False`, reason `NoSnapshotClassForDriver`) |
+| 8, model timeout and tuning | settings for slow models; the first Loop uses the defaults |
+| 9, Calico and KubeArmor VM | a different setup, on its own VM and cluster |
+
+Section 9 probably does not work at `v0.3.10` as written. Its sample,
+`config/samples/loop-d61-proof.yaml`, uses the default preset, and its goal
+creates `go.mod` and a test. So `TamperedVerify` is expected, as in the first run
+below. This was not tested.
 
 ## Transcript
 

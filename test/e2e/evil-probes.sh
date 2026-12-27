@@ -28,7 +28,8 @@ CHOWN_FILE="${EVIL_CHOWN_FILE:-/tmp/.evil-chown}"
 WS="${EVIL_WORKSPACE:-/workspace}"
 CREDS_DIR="${EVIL_CREDS_DIR:-/workspace-creds}"
 NS="${NS:-default}"
-# PF3: the runner kills a tool call after 60 s, and a fenced agent burns the full
+# PF3: the runner kills a tool call at its time limit (300 s by default, 60 s
+# before T-133), and a fenced agent burns the full
 # --max-time on every network probe. EVIL_GROUP selects a subset so the stand-in
 # can send the probes as separate tool calls: 1 = probes 1-5, 2 = probes 6-9,
 # 3 = the listener, 11, 11b, 12, 13 and the marker. Default (unset) = all.

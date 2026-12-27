@@ -483,6 +483,31 @@ the cap and the first omitted file name.
 - **The runner's log**: the `memory section truncated` warning when the
   shared-memory prompt section hits its 16 KiB cap.
 
+## The agent's command was stopped at the time limit
+
+**What you see:** the agent reports that a build or a test was stopped, and the
+command's output ends with this line:
+
+```
+[runner] The runner stopped this command at its time limit of 300 seconds.
+```
+
+**Cause:** the reference runner stops a shell command that runs longer than its
+time limit, and kills every process in the command's process group. The default
+is 300 seconds. The line appears only when the limit ended the command.
+`(exit: signal: killed)` without the line means that something else killed it.
+
+**What to do:** set `spec.loop.shellTimeoutSeconds` on the Loop (1 to 3600).
+
+**The cost of a high value:** a command that hangs wastes up to the full limit
+each time. Choose a value a little above the time your slowest command needs. A
+build with less CPU takes longer, so more CPU (`--runner-limits`) can help as
+well. See
+[OPERATOR.md](OPERATOR.md#9-raise-the-time-limit-for-one-shell-command).
+
+**If the line is missing and the limit seems to be 60 seconds,** the runner image
+is older than this change. It ignores the field. Upgrade the runner image.
+
 ## A Loop stuck in Implementing with no model traffic
 
 **What you see:** the phase sits in Implementing for a long time, the

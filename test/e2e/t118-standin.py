@@ -243,7 +243,7 @@ func TestCRUD(t *testing.T) {
 """
 
 # The implementing episode, in order (one tool call per entry; the runner
-# kills a tool call after 60 s, so each is a single quick command). Absolute
+# kills a tool call at its time limit, so each is a single quick command). Absolute
 # paths: the commands must not depend on the tool call's cwd.
 CMDS = [
     "cd /workspace && go mod init todo-app",

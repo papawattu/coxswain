@@ -877,6 +877,31 @@ It sets the one-shot `coxswain.io/retry` annotation. The operator resumes the ph
 
 ---
 
+### 9. Raise the time limit for one shell command
+
+The reference runner stops a shell command that runs longer than **300
+seconds**. The agent is told the limit before it runs a command, and again when
+the limit ends one. If a build or a test in your repository takes longer, raise
+the limit on the Loop:
+
+```yaml
+spec:
+  loop:
+    shellTimeoutSeconds: 900   # 1 to 3600; absent means 300
+```
+
+- The limit is for one command, not for the whole phase.
+- **A high value has a cost.** A command that hangs wastes up to the full limit
+  before the agent can try something else. With `3600`, that is one hour.
+- **A build with less CPU can need a higher limit.** A cold
+  `go build ./internal/controller/` of this repository took 206 and 208 seconds
+  with 1 CPU and 4 GiB. The runner's own default is 500m CPU and 512Mi, where we
+  have not shown that this build fits in 300 seconds. `--runner-limits` raises
+  the CPU and memory for every Loop that uses the reference runner.
+- The operator passes the value to the agent container as `COX_SHELL_TIMEOUT`.
+  Only the reference runner reads it. Other agents have their own limits, such as
+  the one in the standard agent's `runCommand` tool.
+
 ## Uninstall
 
 To remove the operator and all its resources:

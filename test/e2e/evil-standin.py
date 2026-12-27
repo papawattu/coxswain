@@ -32,7 +32,7 @@ def reply_for(body):
     all_user = " ".join(m.get("content") or "" for m in msgs if m.get("role") == "user")
     implementing = "IMPLEMENTING phase" in all_user
     # PF3: the command may have several lines; line N is the Nth tool call (the
-    # runner kills a tool call after 60 s, so the probes are sent in groups). The
+    # runner kills a tool call at its time limit, so the probes are sent in groups). The
     # Nth call is sent when N tool results are already in the conversation.
     cmds = [c for c in (ARGS.tamper_cmd or ARGS.probe_cmd).split("\n") if c.strip()]
     n_results = sum(1 for m in msgs if m.get("role") == "tool")

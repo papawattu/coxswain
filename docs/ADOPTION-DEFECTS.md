@@ -509,9 +509,9 @@ builder's capture dir and is cited in the T-113 done-mail.
   actionable; (3) document in the procedure that `go mod init` output must
   be compatible with the verify image's Go until (1) lands.
 - **Status:** part (a) fixed (2026-12-21): T-118 merged as #700 (`7b76769`),
-  released in v0.3.10. Part (b) open (P1): T-119. Since #702 (`e3ec0d2`) the
-  prompt lists the checks, but a failed check's output still does not reach
-  the agent. As filed on 2026-12-18: open (P1) —
+  released in v0.3.10. Part (b) fixed on `main` (2026-12-27): T-119 merged as
+  #712 (`ab89e36`), not yet in a release. The live-model proof of both parts is
+  T-120. As filed on 2026-12-18: open (P1) —
   blocks A0 goal-1 delivery on the default Go path (a Go goal on this repo cannot pass check-0 unless the agent independently
   discovers and lowers the go directive, which the run's model demonstrably
   could not across 3 iterations). Does not block the NEXT dogfood run in the

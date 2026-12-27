@@ -1,5 +1,21 @@
 # Upgrade notes
 
+## A failed check's output reaches the agent (T-119, after v0.3.10)
+
+When a verify check fails and the Loop goes back to Implementing, the next
+prompt now includes the check's command, its exit code and the end of its
+output. When you upgrade the operator past v0.3.10, do both of these:
+
+- **Apply the new Loop CRD.** The operator keeps the failure in a new field,
+  `status.verify.lastCheckFailure`. With the old CRD, the API server drops the
+  field, so the agent does not get the output.
+- **Move `--memory-writer-image` to the new operator image.** `install.yaml` and
+  the Helm chart already set it to the operator image. If you set the flag
+  yourself, change it in the same upgrade. An older image does not know the new
+  `--verify-feedback` option, so the sandbox's init container fails. The operator
+  passes that option only after a failed check, so the upgrade can look healthy
+  at first.
+
 ## Verify Jobs may run for 30 minutes by default (T-90, v0.3.10)
 
 A verify Job's deadline is now **1800 seconds** (was 900). A cold Go build and

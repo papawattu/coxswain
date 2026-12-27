@@ -22,6 +22,7 @@ package verifygo
 
 import (
 	"bytes"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,16 +69,22 @@ func TestDockerfileBuildsLinterWithTheMakefileTarget(t *testing.T) {
 	}
 }
 
-// The image's base is the operator's default verify image (cmd/main.go
-// pinnedVerifyImage, the F65 digest pin), so a dogfood Loop's go build / go
-// test checks run on the same toolchain bytes with or without spec.verify.image.
-func TestDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
+// pinnedVerifyImage returns the operator's default verify image from cmd/main.go.
+func pinnedVerifyImage(t *testing.T) string {
+	t.Helper()
 	mainGo := readRepoFile(t, "cmd/main.go")
 	m := regexp.MustCompile(`pinnedVerifyImage\s*=\s*"([^"]+)"\s*\+\s*"([0-9a-f]{64})"`).FindStringSubmatch(mainGo)
 	if m == nil {
 		t.Fatalf("cmd/main.go: pinnedVerifyImage not found in the expected \"<repo>@sha256:\" + \"<digest>\" form")
 	}
-	pinned := m[1] + m[2]
+	return m[1] + m[2]
+}
+
+// The image's base is the operator's default verify image (cmd/main.go
+// pinnedVerifyImage, the F65 digest pin), so a dogfood Loop's go build / go
+// test checks run on the same toolchain bytes with or without spec.verify.image.
+func TestDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
+	pinned := pinnedVerifyImage(t)
 	df := readRepoFile(t, verifyDockerfile)
 	arg := regexp.MustCompile(`(?m)^ARG GO_IMAGE=(\S+)$`).FindStringSubmatch(df)
 	if arg == nil {
@@ -107,12 +114,7 @@ func TestDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
 // the pair is a release operation: change this digest and the
 // pinnedVerifyImage constant together.
 func TestRunnerDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
-	mainGo := readRepoFile(t, "cmd/main.go")
-	m := regexp.MustCompile(`pinnedVerifyImage\s*=\s*"([^"]+)"\s*\+\s*"([0-9a-f]{64})"`).FindStringSubmatch(mainGo)
-	if m == nil {
-		t.Fatalf("cmd/main.go: pinnedVerifyImage not found in the expected \"<repo>@sha256:\" + \"<digest>\" form")
-	}
-	pinned := m[1] + m[2]
+	pinned := pinnedVerifyImage(t)
 	runner := readRepoFile(t, "cmd/runner/Dockerfile")
 	froms := regexp.MustCompile(`(?m)^FROM\s+(.+)$`).FindAllStringSubmatch(runner, -1)
 	if len(froms) == 0 {
@@ -140,6 +142,55 @@ func TestRunnerDockerfileBaseIsThePinnedVerifyImage(t *testing.T) {
 			t.Errorf("runner Dockerfile base %q, want the pinned verify image %q "+
 				"(ADR-0015(a) lockstep: runner and verify must carry the same Go)", img, pinned)
 		}
+	}
+}
+
+// goImageVersions is the Go version in each golang image digest that the verify
+// image or agents/Dockerfile may pin. A digest does not say which Go it holds,
+// and its tag (1.26-trixie) moves, so the version is recorded here. Read it with:
+//
+//	docker buildx imagetools inspect golang@sha256:<digest> --format '{{json .Image}}' | grep -o 'GOLANG_VERSION=[0-9.]*'
+var goImageVersions = map[string]string{
+	"32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3": "go1.26.12",
+	"cff05dd6b81c901f2e8249eb6f91c69a60451d0f12c26bfef08e476a85b32d4d": "go1.26.11", // 1.26-trixie
+}
+
+// goVersionOf returns the recorded Go version of a digest-pinned golang image.
+func goVersionOf(t *testing.T, where, image string) string {
+	t.Helper()
+	_, digest, ok := strings.Cut(image, "@sha256:")
+	if !ok {
+		t.Fatalf("%s: Go image %q is not digest-pinned", where, image)
+	}
+	v := goImageVersions[digest]
+	if !version.IsValid(v) {
+		t.Fatalf("%s: no Go version recorded for %q; read it from the image and add it to goImageVersions", where, image)
+	}
+	return v
+}
+
+// The agent images' Go must not be newer than the pinned verify image's
+// (T-132). A newer one writes a go.mod that every verify check refuses, which is
+// the T-113-D7 stall. They use another golang variant (trixie), so the digests
+// differ and the Go versions are compared.
+func TestAgentsDockerfileGoIsNotNewerThanTheVerifyImage(t *testing.T) {
+	const agents = "agents/Dockerfile"
+	df := readRepoFile(t, agents)
+	args := regexp.MustCompile(`(?m)^ARG GO_IMAGE=(\S+)$`).FindAllStringSubmatch(df, -1)
+	if len(args) != 1 {
+		t.Fatalf("%s: found %d `ARG GO_IMAGE=<image>` lines, want 1", agents, len(args))
+	}
+	// Any other golang reference would be a Go this test does not compare.
+	for _, l := range regexp.MustCompile(`(?m)^(?:FROM|COPY|ARG)\b.*golang[:@].*$`).FindAllString(df, -1) {
+		if l != args[0][0] {
+			t.Errorf("%s: %q names a golang image directly; use ${GO_IMAGE}", agents, l)
+		}
+	}
+	agentGo := goVersionOf(t, agents, args[0][1])
+	verifyGo := goVersionOf(t, "cmd/main.go pinnedVerifyImage", pinnedVerifyImage(t))
+	if version.Compare(agentGo, verifyGo) > 0 {
+		t.Errorf("%s pins %s, newer than the verify image's %s: verify would refuse the go.mod it writes (T-113-D7)",
+			agents, agentGo, verifyGo)
 	}
 }
 

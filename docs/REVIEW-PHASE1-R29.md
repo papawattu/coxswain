@@ -142,7 +142,7 @@ hand patches.
   **Acceptance:** a CLI spec covers both the refusal and the delete. The
   OPERATOR.md section names the PVC, its lifetime and the delete command.
 
-- [ ] **I102: the P5b kind evidence ran on hand-made PVs**
+- [x] **I102: the P5b kind evidence ran on hand-made PVs** (`c5007de` (#391))
 
   **Where:** `kind-coxswain-snap`, StorageClass `local-shared`. It is a
   `kubernetes.io/no-provisioner` class that the P5b builder created by hand at

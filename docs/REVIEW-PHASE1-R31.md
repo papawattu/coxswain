@@ -33,7 +33,7 @@ work merged since R30 was drafted. Code line numbers are against main at
 
 ## P2
 
-- [ ] **I107: the ADRs describe behaviour the code doesn't have**
+- [x] **I107: the ADRs describe behaviour the code doesn't have** (`26d13de` (#218), `dc70d04` (#219), `77acf32` (#221), `296eb5d` (#223), `eb6ce98` (#222), `08307a8` (#306), `5af3467` (#316), `46a470a` (#318), `17be3ba` (#322), `b3e2e00` (#324), `fc04736` (#366), `14c2b15` (#386), `26ece98` (#405), `2c6a054` (#406), `019feec` (#489))
 
   **Where:** ADR-0004 to ADR-0008, including ADR-0007's amendment A1. ADR-0009
   has no broken rows. The cited lines are ADR lines.

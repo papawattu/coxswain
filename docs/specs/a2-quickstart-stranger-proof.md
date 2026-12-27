@@ -7,6 +7,18 @@ image prerequisite below. The pushed-image prerequisite is met. QUICKSTART
 still names `v0.3.0` in three commands or notes (lines 36, 41 and 496 at
 `406515d`); they must name the tag the proof covers. A defect in the release
 itself is reported and fixed in a release, never worked around in the proof.
+**Amendment (2026-12-27, host):** the proof runs on the `coxswain-lab` VM, not
+on the devbox, which is short of memory.
+- The transcript names the host, its kernel and the tools it already had. A tool
+  that the guide needs but does not list is a finding: add it to the guide's
+  prerequisites.
+- Two settings are made before the first command, and the transcript shows them:
+  an own `KUBECONFIG` file, because kind-ref runs on the same VM, and
+  `KIND_CLUSTER`, because the Makefile's default cluster name is different. They
+  do not count as changed commands. Every command still appears as in the guide.
+- "Re-run from the top" means a new, empty cluster. No cluster is deleted without
+  the human's word. A re-run can use a new name (`kind-proof-2`, and so on) if
+  devops confirms that the VM has room.
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md`, slice A2 and its "Done when"
 A2 item (unchecked): "a fresh cluster built solely from
 `docs/QUICKSTART.md` reaches a completed Loop; transcript in
@@ -71,7 +83,7 @@ entry (A3, D159) and the adoption case rest on an unproven install path.
 - Live-homelab-cluster procedure (A0.1).
 - New QUICKSTART features (model tuning depth, extra samples) — the doc
   is proven as-is; gaps found are fixed minimally.
-- arm64 (D137: "built, not run" carries; the proof is amd64 on the devbox).
+- arm64 (D137: "built, not run" carries; the proof is amd64 only).
 
 ## Acceptance criteria
 

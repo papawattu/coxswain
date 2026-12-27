@@ -8,7 +8,9 @@ still names `v0.3.0` in three commands or notes (lines 36, 41 and 496 at
 `406515d`); they must name the tag the proof covers. A defect in the release
 itself is reported and fixed in a release, never worked around in the proof.
 **Amendment (2026-12-27, host):** the proof runs on the `coxswain-lab` VM, not
-on the devbox, which is short of memory.
+on the devbox. The guide installs KubeArmor, and the devbox runs kernel 6.1,
+where stopping a KubeArmor agent has hung the host (ADR-0007, finding F2). The
+VM runs kernel 7.0 and has more free memory.
 - The transcript names the host, its kernel and the tools it already had. A tool
   that the guide needs but does not list is a finding: add it to the guide's
   prerequisites.

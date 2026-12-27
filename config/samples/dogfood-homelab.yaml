@@ -242,8 +242,9 @@ spec:
     # `none`. You then lose those protected paths and the Go canary, which
     # checks that the tests can fail. Record the choice in the run card.
     preset: go
-    # A0.2 step 4 (T-20): the 1Gi default verify scratch evicts a
-    # `go build ./...` of a real repo — 4Gi is the probe-proven size.
+    # A0.2 step 4 (T-20): 4Gi is the size the probe proved for a
+    # `go build ./...` of a real repo. The default is 8Gi (T-91); each
+    # check requests this much node disk, so the sample asks for less.
     tmpSizeLimit: 4Gi
   agent:
     # The model (placeholders: the run's endpoint + key Secret).

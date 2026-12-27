@@ -100,7 +100,8 @@ counts a line twice, that case wins: stop and send it to me.
     re-attach accepts lines that are not in the index; (d) the "limit was reached"
     state does not end on a clearing line; (e) the gap waits for the first later
     line; (f) the index is emptied without the cut-off; (g) the careful re-attach
-    ends without the cut-off. The PR gives the diff, the command and the output.
+    ends without the cut-off; (h) the first tail attach sets the cut-off, not the
+    latest one. The PR gives the diff, the command and the output.
 11. **A real run stays below the limit.** One Loop on kind builds and tests Go code
     with KubeArmor on. The evidence gives the largest index size seen. The limit
     is not reached and no gap is reported.

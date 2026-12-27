@@ -540,10 +540,22 @@ go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.10    # your <rele
 
 The `cox` CLI (also installed as the `kubectl cox` plugin — `cmd/cox` and
 `cmd/kubectl-cox` share one command tree, `internal/cli`) reads Loop results.
-Add `-n <namespace>` when the Loop is not in your kubeconfig context's
-namespace. The subcommands (from `internal/cli`):
+Read the first Loop's result, its history, its plan and the log of the Job that
+opened the PR:
 
 ```sh
+kubectl cox -n <namespace> describe loop-sample
+kubectl cox -n <namespace> history loop-sample
+kubectl cox -n <namespace> plan loop-sample
+kubectl cox -n <namespace> logs loop-sample --component deliver
+```
+
+All the subcommands (from `internal/cli`) are listed below. This is a reference,
+not a block to paste. Add `-n <namespace>` when the Loop is not in your
+kubeconfig context's namespace. The `agent` log is available only while the
+Loop runs, because the operator deletes the sandbox pod at the end:
+
+```text
 kubectl cox describe <loop>     # phase, iteration, conditions, budget, delivery
 kubectl cox history <loop>      # the audit trail (phase + verify-failure history ring)
 kubectl cox logs <loop> --component agent|proxy|verify|deliver  # stream a component's logs (default: agent)

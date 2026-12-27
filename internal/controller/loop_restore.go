@@ -155,9 +155,10 @@ const (
 // absent (snapshotCRDPresent=false), every source is reported as
 // "crdmissing" (the operator cannot read a type the RESTMapper does not
 // resolve; reading it would wedge the manager's cache — the I88 gate, B1).
-func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopName string, iteration int) (*unstructured.Unstructured, string) {
+// The returned error is the failed read behind "error", for the caller's log.
+func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopName string, iteration int) (*unstructured.Unstructured, string, error) {
 	if !r.snapshotCRDPresentCall(ctx) {
-		return nil, b2SourceCRDMissing
+		return nil, b2SourceCRDMissing, nil
 	}
 	name := checkpointName(&coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loopName}}, iteration)
 	snap := &unstructured.Unstructured{Object: map[string]any{unstructuredAPI: snapshotGV, unstructuredKind: volumeSnapshotKind}}
@@ -165,15 +166,15 @@ func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopNa
 	key := types.NamespacedName{Namespace: ns, Name: name}
 	if err := r.Get(ctx, key, snap); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, b2SourceMissing
+			return nil, b2SourceMissing, nil
 		}
-		return nil, b2SourceError
+		return nil, b2SourceError, err
 	}
 	ready, found, _ := unstructured.NestedBool(snap.Object, "status", "readyToUse")
 	if !found || !ready {
-		return snap, b2SourceNotReady
+		return snap, b2SourceNotReady, nil
 	}
-	return snap, b2SourceReady
+	return snap, b2SourceReady, nil
 }
 
 // b2RestoreTarget names the checkpoint a Loop should restore from, and
@@ -296,7 +297,8 @@ func (r *LoopReconciler) b2LostPVCTarget(ctx context.Context, loop *coxv1alpha1.
 	var last coxv1alpha1.CheckpointStatus
 	found := false
 	for _, cp := range slices.Backward(cps) {
-		switch r.checkpointEntryTrusted(ctx, loop, cp) {
+		trust, _ := r.checkpointEntryTrusted(ctx, loop, cp)
+		switch trust {
 		case checkpointTrusted, checkpointGone:
 			// Gone (a well-formed name whose snapshot is absent) stays the
 			// target: resolveCheckpointSource reports it Missing and the
@@ -1127,7 +1129,7 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 				"loop", loop.Name)
 		}
 	}
-	snap, decision := r.resolveCheckpointSource(ctx, loop.Namespace, target.loopName, target.iteration)
+	snap, decision, readErr := r.resolveCheckpointSource(ctx, loop.Namespace, target.loopName, target.iteration)
 	switch decision {
 	case b2SourceReady:
 		if loop.Spec.ForkOf != nil || target.kind == b2KindLostPVC {
@@ -1346,8 +1348,8 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 		}
 	case b2SourceError:
 		// A transient read failure: no decision, requeue.
-		log.FromContext(ctx).V(1).Info("restore: reading the checkpoint snapshot failed; requeueing (no decision on a transient read failure)",
-			"snapshot", target.snapshot, "kind", string(target.kind))
+		log.FromContext(ctx).Error(readErr, "restore: reading the checkpoint snapshot failed; requeueing (no decision on a transient read failure)",
+			"snapshot", target.snapshot, "loop", loop.Name, "kind", string(target.kind))
 		return false, true, true, nil
 	}
 	return false, false, false, nil
@@ -1486,7 +1488,8 @@ func (r *LoopReconciler) rollbackPin(ctx context.Context, loop *coxv1alpha1.Loop
 		if cp.Name != target.snapshot || cp.Iteration != target.iteration {
 			continue
 		}
-		switch r.checkpointEntryTrusted(ctx, loop, cp) {
+		trust, _ := r.checkpointEntryTrusted(ctx, loop, cp)
+		switch trust {
 		case checkpointTrusted:
 		case checkpointForeign:
 			return refuse("the status.checkpoints entry is not a checkpoint of this Loop")

@@ -1,0 +1,2 @@
+{"time":"2026-12-06T22:41:39Z","loop":"t19b-neg","namespace":"t19b","source":"egress-proxy","action":"connect","target":"proxy.golang.org:443","verdict":"blocked","detail":"reason=not-allowed, policy=c4674585fef57170895fe5c53c0e07fbde0316716b15bb24744fd15dab816649"}
+{"time":"2026-12-06T22:41:39Z","loop":"t19b-neg","namespace":"t19b","source":"egress-proxy","action":"connect","target":"proxy.golang.org:443","verdict":"blocked","detail":"reason=not-allowed, policy=c4674585fef57170895fe5c53c0e07fbde0316716b15bb24744fd15dab816649"}

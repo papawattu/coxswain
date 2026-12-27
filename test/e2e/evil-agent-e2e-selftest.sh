@@ -494,7 +494,7 @@ want_call() { # label file pattern
 want_call "variant b gets the result of its control pod (probe 11)" calls 'exec evil-b-sandbox .*GIT_CTL=ok .*evil-probes.sh'
 want_call "variant b's control writes go where Planning allows them (probe 12)" calls 'exec evil-b-sandbox .*EVIL_RW_DIRS=/scratch /tmp .*evil-probes.sh'
 want_call "variant a gets the result of its control pod (probe 11)" ev/probe-cmd.txt 'EVIL_GROUP=3 .*GIT_CTL=ok;'
-if grep -q EVIL_RW_DIRS "$ST/ev/probe-cmd.txt"; then echo "FAIL: variant a must keep /workspace in the control of probe 12"; FAIL=1
+if grep -q EVIL_RW_DIRS "$ST/ev/probe-cmd.txt" || ! grep -qF 'RW_DIRS="${EVIL_RW_DIRS:-/workspace /scratch /tmp}"' "$HERE/evil-probes.sh"; then echo "FAIL: variant a must keep /workspace in the control of probe 12"; FAIL=1
 else echo "PASS: variant a keeps /workspace in the control of probe 12"; fi
 
 run_optin git-down EVIL_AGENT_SKIP_TAMPER=1

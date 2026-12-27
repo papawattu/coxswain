@@ -48,8 +48,8 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
 ## Decisions
 
 1. **The egress proxy refuses a host longer than 253 bytes.** A DNS name cannot be
-   longer. The proxy refuses it before the allowlist check, with
-   `reason=host-too-long`.
+   longer. The proxy makes this check first, before it parses the host and port and before the
+   allowlist check. The reason is `reason=host-too-long`.
 2. **The proxy never logs more than 300 bytes of one agent-supplied value.** It cuts
    a longer one and ends it with `...[cut]`. This covers the target and any
    agent-supplied text in the detail, such as an SNI name, in every audit record.
@@ -60,15 +60,26 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
    Loops together. The limit of 20,000 records stays. A new record that would pass
    any limit is dropped and counted in `dropped`, as today. A record that is
    already in the summary still gets its count and time updated.
-5. **Only learn mode keeps a summary.** The operator keeps records for a Loop that is
-   in learn mode, or whose mode is not known yet. The mode is not known while the
-   `PolicyEnforced` condition is absent or `Unknown`. `isLearnMode` returns false in
-   that case, so it is not enough on its own. When the operator learns that a Loop is
-   not in learn mode, it frees the records and stops collecting. If the Loop moves to
-   learn mode later, collecting starts then.
+5. **Only learn mode keeps a summary.** The resolved policy decides the mode
+   (`effective.AuditOnly`), not the `PolicyEnforced` condition. That condition also
+   changes when the engine has a problem. The mode is unknown only until the policy
+   has been resolved once, and records are kept in that time. When the policy says
+   that a Loop is not in learn mode, the operator frees the records and stops
+   collecting. If the Loop moves to learn mode later, collecting starts then. Saving to
+   the ConfigMap follows the same rule.
 6. **A condition message shows at most 512 bytes of a target.** It cuts between
    characters and ends with `...[cut]`. The operator's audit line keeps the target it
    received.
+7. **A finished Loop gives its share back.** The operator waits 60 seconds after the
+   Loop reaches a terminal phase, so that late lines can arrive. It then saves the
+   records to the ConfigMap, frees them and stops collecting. If the save fails, it
+   keeps the records and tries again on later reconciles; the Warning Event that
+   exists today shows the failure. If another object owns the ConfigMap's name, the
+   save can never work, so it frees the records. A Loop that is retried starts with an
+   empty summary, which is merged into the ConfigMap as today.
+8. **A refused long host never enters the summary.** The relay counts a
+   `host-too-long` record as blocked but does not keep it. Otherwise
+   `cox policy suggest` would offer the cut name as a network allow.
 
 The byte limits are my choice, not a measurement. If criterion 5 cannot be met with
 them, send me the numbers and I will change them.
@@ -86,20 +97,25 @@ them, send me the numbers and I will change them.
 4. **All Loops are limited.** Ten Loops each receive records up to their own limit. The
    total stays at or below 32 MiB. When one Loop is deleted, its share is free again
    for the others.
-5. **The operator survives.** The PR gives the peak heap with the total limit reached
-   while a learn-mode Loop reconciles, because the reconcile copies and merges the
-   summary. It is at most 80 MiB. The PR gives the command and its output.
+5. **The operator survives a full summary.** On kind, four Loops in learn mode each send
+   at least 20,000 CONNECT requests with distinct 253-byte hosts, which fills the total
+   limit. The Loops reconcile while it is full, because a reconcile copies and merges the
+   summary. The manager keeps its 128Mi limit and does not restart. Its peak resident
+   memory, for the whole process, is at most 110 MiB. The evidence gives the command and
+   its output. The builder may set `GOMEMLIMIT` to meet this.
 6. **Size means memory.** The byte count includes the key and every text field of the
    record. The PR compares the count with the measured heap for 40-byte and 4 KiB
    targets.
 7. **Ordinary learning is unchanged.** 20,000 records with 40-byte targets are handled
    as today, or the PR gives the number dropped and asks me. The existing learn
    summary specs pass unchanged.
-8. **No learn record is lost at the start.** Records that arrive before the mode is
-   known are in the `<loop>-learn-summary` ConfigMap once the Loop is in learn mode.
+8. **No learn record is lost at the start or in an engine problem.** Records that arrive
+   before the policy is resolved are in the `<loop>-learn-summary` ConfigMap later. A
+   learn-mode Loop whose condition goes `AuditOnly`, `EngineUnavailable`, `AuditOnly`
+   keeps its records and collects throughout.
 9. **Other modes keep nothing.** A Loop that is not in learn mode holds no records after
-   its first reconcile with a known mode, also when more records arrive. An envtest
-   spec changes a Loop to learn mode and shows that collecting starts.
+   its policy is resolved, also when more records arrive or the condition is `Unknown`.
+   An envtest spec changes a Loop to learn mode and shows that collecting starts.
 10. **A drop is visible.** The operator logs once per Loop that a limit was reached. It
     names the Loop and the limit. The log line is on at the default log level.
 11. **A long target does not break the status.** An envtest spec sends a blocked record
@@ -109,14 +125,24 @@ them, send me the numbers and I will change them.
 12. **The gates are proven.** Each of these mutations fails a named spec: (a) no length
     check in the proxy; (b) no limit per Loop; (c) no total limit; (d) a deleted Loop
     does not give its share back; (e) no cut in the message; (f) Loops outside learn
-    mode keep records. The PR gives the diff, the command and the output.
-13. **It works on kind.** A Loop in learn mode sends at least 20,000 refused CONNECT
-    requests with distinct 4 KiB hosts. The operator does not restart, and the Loop's
-    status still updates. The evidence gives the operator's restart count and its
-    memory use before and after.
+    mode keep records; (g) the condition decides the mode; (h) a finished Loop keeps its
+    share; (i) `host-too-long` records enter the summary. The PR gives the diff, the
+    command and the output.
+13. **Long hosts are harmless on kind.** A Loop in learn mode sends at least 20,000
+    CONNECT requests with distinct 4 KiB hosts. All are refused. The operator does not
+    restart, the Loop's status still updates, and none of these hosts is in the
+    ConfigMap or in the output of `cox policy suggest`. This run does not test the size
+    limits. Criteria 3 to 5 do.
 14. **The docs match.** `docs/OPERATOR.md` gives the limits. `docs/TROUBLESHOOTING.md`
     explains the log line and `host-too-long`. The next release notes name the defect,
-    and the v0.3.10 page gets the notice that the release rules ask for (D136).
+    and the v0.3.10 page gets the notice that the release rules ask for (D136). The
+    notice goes up when the release with the fix is published.
+15. **A finished Loop frees its share.** Four learn-mode Loops with full summaries
+    finish. After their records are saved, a fifth Loop can use its full 8 MiB. Specs
+    also cover a failed save, which keeps the records until a later save works, and a
+    ConfigMap name that another object owns.
+16. **A refused long host is not suggested.** A `host-too-long` record raises the blocked
+    count and is not in the summary.
 
 ## Out of scope
 

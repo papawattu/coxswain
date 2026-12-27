@@ -526,3 +526,19 @@ func TestSuggestFromRecordsStablePaths(t *testing.T) {
 		t.Errorf("files = %v, want %v", s.Files, want)
 	}
 }
+
+// TestSuggestFromRecordsSkipsRefusedLongHosts: the operator's log holds the
+// records of hosts that the egress proxy refused for their length, with a cut
+// name (T-136). Such a name must not become a network allow.
+func TestSuggestFromRecordsSkipsRefusedLongHosts(t *testing.T) {
+	rec := alerts.Record{
+		Loop: "l1", Namespace: "ns", Source: alerts.SourceEgress, Action: "connect", Verdict: "blocked",
+		Target: "aaaa...[cut]", Detail: "reason=host-too-long, policy=abc",
+	}
+	other := rec
+	other.Target, other.Detail = "other.example:443", "reason=host-not-allowed, policy=abc"
+	s := SuggestFromRecords([]alerts.Record{rec, other}, "l1", "ns")
+	if len(s.Network) != 1 || s.Network[0] != "other.example:443" {
+		t.Errorf("network = %v, want only other.example:443", s.Network)
+	}
+}

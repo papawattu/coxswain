@@ -19,8 +19,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -146,20 +144,10 @@ type Holder struct {
 	mu           sync.RWMutex
 	loops        map[types.UID]Snapshot
 	unattributed int64
-	// learn is the bounded per-Loop summary of distinct learns-relevant records
-	// (D119 = (b), R51 I236): one entry per distinct record key, so `cox policy
-	// suggest` can read the whole learn run without depending on log retention.
-	learn map[types.UID]*learnSummary
-}
-
-// learnSummaryMax bounds the distinct records one Loop's learn summary keeps.
-const learnSummaryMax = 20000
-
-// learnSummary is one Loop's bounded set of distinct learns-relevant records,
-// keyed by the record key. dropped counts the records refused at the bound.
-type learnSummary struct {
-	recs    map[string]Record
-	dropped int64
+	// learn is the limited per-Loop summary of distinct learns-relevant records
+	// (see learn.go), and learnBytes the counted memory of all of them.
+	learn      map[types.UID]*learnSummary
+	learnBytes int
 }
 
 // NewHolder returns an empty holder.
@@ -267,80 +255,6 @@ func (h *Holder) noteUnattributed() {
 	h.unattributed++
 }
 
-// LearnKey is the summary key for one record: the identity `suggest` needs to
-// deduplicate (source, action, the first detail field — KubeArmor's
-// "operation=..." — and target). The Record's Time and Count are the summary's
-// own bookkeeping, not part of the key.
-func LearnKey(rec Record) string {
-	return rec.Source + "\x00" + rec.Action + "\x00" + firstDetailField(rec.Detail) + "\x00" + rec.Target
-}
-
-// firstDetailField is the record's first ", "-separated detail field ("" for
-// an empty detail).
-func firstDetailField(detail string) string {
-	field, _, _ := strings.Cut(detail, ",")
-	return field
-}
-
-// addLearn records one learns-relevant record in the Loop's summary. An
-// existing key bumps its Count and keeps the later Time; a new key is stored
-// with Count 1 until the bound is reached, after which it is counted as
-// dropped (D119 = (b): the summary is bounded, and the bound is honoured
-// rather than overflowed).
-func (h *Holder) addLearn(uid types.UID, rec Record) {
-	if h == nil || uid == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	s, ok := h.learn[uid]
-	if !ok {
-		s = &learnSummary{recs: map[string]Record{}}
-		h.learn[uid] = s
-	}
-	key := LearnKey(rec)
-	if prev, ok := s.recs[key]; ok {
-		rec.Count = prev.Count + 1
-		// Keep the later of the two times (the envelope's RFC3339Nano strings
-		// compare lexicographically, which is chronological for the same layout).
-		if rec.Time < prev.Time {
-			rec.Time = prev.Time
-		}
-		s.recs[key] = rec
-		return
-	}
-	if len(s.recs) >= learnSummaryMax {
-		s.dropped++
-		return
-	}
-	rec.Count = 1
-	s.recs[key] = rec
-}
-
-// LearnSummary returns the Loop's learns-relevant records, sorted by key, as a
-// COPY (the caller may keep it; the relay keeps mutating the original), the
-// number of records dropped at the bound, and ok — false when the Loop has no
-// summary at all (nothing learns-relevant was observed for it).
-func (h *Holder) LearnSummary(uid types.UID) (recs []Record, dropped int64, ok bool) {
-	if h == nil || uid == "" {
-		return nil, 0, false
-	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	s, ok := h.learn[uid]
-	if !ok || len(s.recs) == 0 {
-		return nil, 0, false
-	}
-	recs = make([]Record, 0, len(s.recs))
-	for _, r := range s.recs {
-		recs = append(recs, r)
-	}
-	slices.SortFunc(recs, func(a, b Record) int {
-		return strings.Compare(LearnKey(a), LearnKey(b))
-	})
-	return recs, s.dropped, true
-}
-
 // Forget deletes BOTH the Loop's learn summary (D119) and its Snapshot
 // (F62) (R52 I249: neither was ever pruned before; a deleted Loop's in-memory
 // state lived on until the operator restarted). It is a no-op when the UID
@@ -351,7 +265,10 @@ func (h *Holder) Forget(uid types.UID) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.learn, uid)
+	if s, ok := h.learn[uid]; ok {
+		h.freeLearn(s)
+		delete(h.learn, uid)
+	}
 	delete(h.loops, uid)
 }
 
@@ -814,11 +731,14 @@ func (r *Relay) accept(ctx context.Context, peer Peer, al Alert) {
 	}
 	r.Holder.observe(uid, al)
 	// D119 = (b) (R51 I236): the learns-relevant records (the sandbox pod's
-	// Process/File and the egress connects) are kept in the bounded per-Loop
+	// Process/File and the egress connects) are kept in the limited per-Loop
 	// learn summary, so `cox policy suggest` does not depend on log retention.
 	rec := r.buildRecord(al, loopName, loopNS, al.Detail)
 	if LearnRelevant(rec) {
-		r.Holder.addLearn(uid, rec)
+		if limit := r.Holder.addLearn(uid, rec); limit != "" {
+			r.log().Info("Learn summary reached a limit; new records of this Loop are dropped",
+				"namespace", loopNS, "loop", loopName, "limit", limit)
+		}
 	}
 	r.emit(al, loopName, loopNS, al.Detail)
 }

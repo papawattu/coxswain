@@ -7345,10 +7345,17 @@ const conditionReasonUnknown = "Unknown"
 // metav1.Condition (config/crd/bases/coxswain.wattu.com_loops.yaml: the
 // conditions item's reason has maxLength 1024, minLength 1 and this pattern;
 // the Helm chart's CRD copy carries the same). It is a copy of a generated
-// schema and cannot be made single-source cheaply — controller-gen owns the
-// CRD — so the F89b envtest is its drift detector: it drives a real status
-// write against the CRD envtest installs, and its assertions on the stored
-// reason fail if a future CRD loosens or tightens this shape.
+// schema and cannot be made single-source cheaply: controller-gen owns the
+// CRD.
+//
+// What the specs catch when the two drift apart (R38 I142, mutation runs in
+// the PR of T-145):
+//   - A looser CRD: no spec in this package fails. The operator substitutes
+//     an unstorable reason before it writes, so the API server never sees one.
+//   - A tighter CRD: the F89b envtest fails only when the CRD rejects a reason
+//     that its Reconcile specs store (PodFailed, for example). It passes when
+//     the CRD only stops accepting '_', ',' and ':'.
+//   - A looser pattern here: the F89b specs and the F91b table fail.
 var conditionReasonRe = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 
 const conditionReasonMaxLen = 1024
@@ -7359,9 +7366,9 @@ const conditionReasonMaxLen = 1024
 // multi-byte reason (500 CJK characters, say) is rejected by the PATTERN, never
 // by the length, so the "the condition schema cannot store" message is true for
 // it too. Keep len(): utf8.RuneCountInString would change nothing for any
-// storable input, and no spec could fail when it is reverted. The F89b envtest
-// is the drift detector for the pattern; if the pattern ever admits non-ASCII,
-// the unit becomes meaningful and this note is the marker.
+// storable input, and no spec could fail when it is reverted. The F91b
+// table's multi-byte row fails if the pattern here admits non-ASCII; the unit
+// then becomes meaningful and this note is the marker.
 
 // storableConditionReason reports whether the CRD will accept reason on a status
 // write. An unstorable reason is not cosmetic: the API server rejects the WHOLE

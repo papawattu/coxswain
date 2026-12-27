@@ -11,8 +11,8 @@ package controller
 // dedupe never engages and the bounded retry never exhausts (F89's chain).
 //
 // These specs run against the envtest API server with config/crd/bases
-// installed, so the pattern is enforced for real: that is what makes them a
-// drift detector for the copied schema (conditionReasonRe). The first two
+// installed, so the pattern is enforced for real. They catch only some drift
+// between the CRD and the copied schema: see conditionReasonRe. The first two
 // drive Reconcile (the tail status write is where the rejection happened); the
 // third pins setCondition's contract; the fourth the NetworkEnforced
 // comparator, which compares a STORED reason with a caller's raw one.

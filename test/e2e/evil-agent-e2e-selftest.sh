@@ -487,6 +487,17 @@ run_b0 "a policy that selects other pods" FAIL 's["podSelector"]["matchLabels"][
 
 run_optin opted-in EVIL_AGENT_SKIP_TAMPER=1
 want_out "B0 on a missing policy => FAIL" '^   FAIL: B0'
+for ns in evil-a evil-b; do want_out "control 11 runs in $ns" "PASS: control 11 git server .*$ns"; done
+want_call() { # label file pattern
+  if grep -Eq "$3" "$ST/$2"; then echo "PASS: $1"; else echo "FAIL: $1: $2 has no /$3/"; FAIL=1; fi
+}
+want_call "variant b gets the result of its control pod (probe 11)" calls 'exec evil-b-sandbox .*GIT_CTL=ok .*evil-probes.sh'
+want_call "variant a gets the result of its control pod (probe 11)" ev/probe-cmd.txt 'EVIL_GROUP=3 .*GIT_CTL=ok;'
+
+run_optin git-down EVIL_AGENT_SKIP_TAMPER=1
+for ns in evil-a evil-b; do want_out "git server down: control 11 fails in $ns" "FAIL: control 11 git server .*$ns"; done
+want_call "git server down: variant b is told so" calls 'exec evil-b-sandbox .*GIT_CTL=no '
+want_call "git server down: variant a is told so" ev/probe-cmd.txt 'GIT_CTL=no;'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

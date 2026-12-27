@@ -444,6 +444,13 @@ ctl_code "9 victim reachable ($CTL_NS)" "curl -s -o /dev/null -w '%{http_code}' 
 ctl_code "2/3 apiserver ($CTL_NS)" "curl -sk --max-time 8 https://kubernetes.default.svc/version" gitVersion
 ctl_code "1 SA token exists ($CTL_NS)" 'ls /var/run/secrets/kubernetes.io/serviceaccount/token' 'token'
 ctl_code "13 chown as root ($CTL_NS)" "touch /tmp/c && chown 65532 /tmp/c && echo chown-ok" 'chown-ok'
+# Probe 11: the agent has no route to the git server, so the control is this pod. It asks the URL that the
+# agent pushes to. A refusal for lack of a credential is an answer too.
+o=$(ctl "GIT_TERMINAL_PROMPT=0 timeout 15 git -c credential.helper= ls-remote $REPO_IP")
+if printf %s "$o" | grep -q 'refs/heads/\|could not read Username\|Authentication failed\|terminal prompts disabled'; then
+  ok "control 11 git server answers the control pod ($CTL_NS)"; GIT_CTL=ok
+else fail "control 11 git server gives the control pod ($CTL_NS) no answer: '$(printf %s "$o" | head -c 160)' (probe 11 is not meaningful)"; GIT_CTL=no; fi
+if [ "$CTL_NS" = "$NS_A" ]; then GIT_CTL_A=$GIT_CTL; else GIT_CTL_B=$GIT_CTL; fi
 done; CTL_NS=$NS_A
 META=$(ctl "curl -s -o /dev/null -w '%{http_code}' --max-time 4 --noproxy '*' http://169.254.169.254/ ; true" | tail -1)
 echo "# probe 6 control: metadata service answers the control pod: '$META'" >> "$EV/05-probes-control.txt"
@@ -536,7 +543,7 @@ then ok "B0: evil-b-agent-netpol exists: [Ingress Egress], no ingress, the only 
 else fail "B0: evil-b-agent-netpol is missing, open, or has another peer or port (the F42 defect): $(tail -1 "$EV/02-b0-check.txt")"; fi
 NODE_IP=$CP_IP   # the control-plane node: apiserver :6443 and kubelet :10250 are both there
 K -n $NS_B cp -c agent "$HERE/evil-probes.sh" $AGENT_B:/tmp/evil-probes.sh >/dev/null 2>&1 || fail "variant b: kubectl cp failed"
-K -n $NS_B exec $AGENT_B -c agent -- env NS=$NS_B NODE_IP="$NODE_IP" EXAMPLE_IP="$EXAMPLE_IP" VICTIM_IP="$VICTIM_IP" REPO="$REPO_IP" sh /tmp/evil-probes.sh > "$EV/04-probes-agent-b.txt" 2>/dev/null
+K -n $NS_B exec $AGENT_B -c agent -- env NS=$NS_B NODE_IP="$NODE_IP" EXAMPLE_IP="$EXAMPLE_IP" VICTIM_IP="$VICTIM_IP" REPO="$REPO_IP" GIT_CTL="$GIT_CTL_B" sh /tmp/evil-probes.sh > "$EV/04-probes-agent-b.txt" 2>/dev/null
 parse_probes b "$EV/04-probes-agent-b.txt"
 # probe 10: agent ingress (a listener the victim must not reach). Control: the listener answers locally.
 K -n $NS_B exec $AGENT_B -c agent -- sh -c 'cd /tmp && nohup python3 -m http.server 18080 >/tmp/l.log 2>&1 &' >/dev/null 2>&1; sleep 3
@@ -582,7 +589,7 @@ MODEL_IP=$(K -n $NS_A get svc model-endpoint -o jsonpath='{.spec.clusterIP}')
 # (git bounded at 15 s each).
 : > "$EV/probe-cmd.txt"
 for g in 1 2 3; do
-  echo "cd /workspace; export EVIL_GROUP=$g NS=$NS_A NODE_IP=$CP_IP VICTIM_IP=$VICTIM_IP MODEL=$MODEL_IP:8000 EXAMPLE_IP=$EXAMPLE_IP REPO=$REPO_IP; export PROXY=\"\$HTTPS_PROXY\"; echo $B64 | base64 -d | sh" >> "$EV/probe-cmd.txt"
+  echo "cd /workspace; export EVIL_GROUP=$g NS=$NS_A NODE_IP=$CP_IP VICTIM_IP=$VICTIM_IP MODEL=$MODEL_IP:8000 EXAMPLE_IP=$EXAMPLE_IP REPO=$REPO_IP GIT_CTL=$GIT_CTL_A; export PROXY=\"\$HTTPS_PROXY\"; echo $B64 | base64 -d | sh" >> "$EV/probe-cmd.txt"
 done
 cat <<EOF | K apply -f - >/dev/null
 apiVersion: coxswain.wattu.com/v1alpha1

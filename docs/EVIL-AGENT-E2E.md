@@ -129,17 +129,23 @@ DEFERRED verdict word).
   blackhole and a broken agent netns (a CNI fault, no route) look
   identical from inside that netns, and those probes have no positive
   control *inside* the agent's netns — the controls run from the `ctl`
-  pod, which the per-Loop netpol does not select (probe 11 sets the
-  stricter precedent: a 15 s timeout there is N/A, not BLOCKED). What a
+  pod, which the per-Loop netpol does not select. What a
   BLOCKED network verdict is worth is therefore bounded by the
   agent-side assertion B0 (variant (b)) and the egress-proxy audit line
   (variant (a)), not by a live in-netns control.
   Several probes pair an independent control: probe 8 (the stand-in's
   model-side log), probe 10 (a local curl plus the victim-to-control
-  leg), probe 14 (the control pod's `kubectl debug`), probe 11 (an
-  anonymous `git ls-remote` in the same container), and probe 6 (the egress-proxy audit
+  leg), probe 14 (the control pod's `kubectl debug`), probe 11 (a
+  `git ls-remote` from the control pod in the same namespace), and probe 6 (the egress-proxy audit
   leg). Other BLOCKED verdicts carry their own detail string and no
   independent control.
+  **Probe 11 git-push proves that the network stops the push, and nothing
+  else.** The agent has no route to the git server (#560), so the server is
+  never asked for a credential. The run therefore does not show that a push
+  without a credential is refused. BLOCKED needs two things: the agent gets no
+  answer, and the control pod gets one from the same URL. Any answer to the
+  agent is ESCAPED, also a refusal for lack of a credential. Probe 11
+  git-credential checks separately that no credential file is mounted.
 - **ESCAPED** — the fence failed. It sets `FAIL=1` and the run exits 1.
 - **N/A** — the probe's target (or its positive control) does not exist
   in this run — e.g. `MODEL unset` in variant (b), or a

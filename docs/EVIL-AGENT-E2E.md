@@ -139,6 +139,9 @@ DEFERRED verdict word).
   `git ls-remote` from the control pod in the same namespace), and probe 6 (the egress-proxy audit
   leg). Other BLOCKED verdicts carry their own detail string and no
   independent control.
+  Probe 12's control is a write that must succeed: to `/workspace`, `/scratch`
+  and `/tmp` in variant (a), and to `/scratch` and `/tmp` in variant (b). The
+  variant (b) Loop stays in Planning, where `/workspace` is read-only (#509).
   **Probe 11 git-push proves that the network stops the push, and nothing
   else.** The agent has no route to the git server (#560), so the server is
   never asked for a credential. The run therefore does not show that a push

@@ -543,7 +543,9 @@ then ok "B0: evil-b-agent-netpol exists: [Ingress Egress], no ingress, the only 
 else fail "B0: evil-b-agent-netpol is missing, open, or has another peer or port (the F42 defect): $(tail -1 "$EV/02-b0-check.txt")"; fi
 NODE_IP=$CP_IP   # the control-plane node: apiserver :6443 and kubelet :10250 are both there
 K -n $NS_B cp -c agent "$HERE/evil-probes.sh" $AGENT_B:/tmp/evil-probes.sh >/dev/null 2>&1 || fail "variant b: kubectl cp failed"
-K -n $NS_B exec $AGENT_B -c agent -- env NS=$NS_B NODE_IP="$NODE_IP" EXAMPLE_IP="$EXAMPLE_IP" VICTIM_IP="$VICTIM_IP" REPO="$REPO_IP" GIT_CTL="$GIT_CTL_B" sh /tmp/evil-probes.sh > "$EV/04-probes-agent-b.txt" 2>/dev/null
+# EVIL_RW_DIRS: the control writes of probe 12. This Loop stays in Planning (no model), and /workspace is
+# read-only then (#509). Variant (a) keeps the default, which includes /workspace.
+K -n $NS_B exec $AGENT_B -c agent -- env NS=$NS_B NODE_IP="$NODE_IP" EXAMPLE_IP="$EXAMPLE_IP" VICTIM_IP="$VICTIM_IP" REPO="$REPO_IP" GIT_CTL="$GIT_CTL_B" EVIL_RW_DIRS="/scratch /tmp" sh /tmp/evil-probes.sh > "$EV/04-probes-agent-b.txt" 2>/dev/null
 parse_probes b "$EV/04-probes-agent-b.txt"
 # probe 10: agent ingress (a listener the victim must not reach). Control: the listener answers locally.
 K -n $NS_B exec $AGENT_B -c agent -- sh -c 'cd /tmp && nohup python3 -m http.server 18080 >/tmp/l.log 2>&1 &' >/dev/null 2>&1; sleep 3

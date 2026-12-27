@@ -104,6 +104,7 @@ done
 # --- deploy, with the restore armed ---
 LOG_PID=""
 restore() {
+  [ $? = 0 ] || FAILED=1 # killed or died early: never a pass
   [ -z "$LOG_PID" ] || kill "$LOG_PID" 2>/dev/null
   $K delete ns "$NS" --ignore-not-found --timeout=180s
   $K -n coxswain-system patch $DEPLOY --type=json --patch-file "$EV/work/deploy-restore.json"
@@ -161,11 +162,13 @@ apiVersion: v1
 kind: Pod
 metadata: {name: git, labels: {app: git}}
 spec:
+  enableServiceLinks: false # serve.py reads GIT_PORT, which the Service "git" would set
   containers:
   - name: git
     image: $GIT_SMART_IMG
     imagePullPolicy: IfNotPresent
     command: ["sh", "-ec", "tar -xzf /standin/repo.tgz -C /srv && chown -R root:root /srv && exec python3 /serve.py"]
+    readinessProbe: {tcpSocket: {port: 8000}}
     volumeMounts: [{name: standin, mountPath: /standin}]
   volumes: [{name: standin, configMap: {name: standin}}]
 ---
@@ -183,6 +186,7 @@ spec:
     image: $PY_IMG
     imagePullPolicy: IfNotPresent
     command: ["python3", "/standin/standin.py"]
+    readinessProbe: {tcpSocket: {port: 8080}}
     volumeMounts: [{name: standin, mountPath: /standin}]
   volumes: [{name: standin, configMap: {name: standin}}]
 ---

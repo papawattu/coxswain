@@ -331,11 +331,20 @@ spec:
   delivery:
     mode: PullRequest
   verify:
+    preset: none                      # this Loop creates go.mod and a test (see below)
     acceptanceChecks:
       - "go test ./..."
   loop:
     maxIterations: 3
 ```
+
+**Why `preset: none`.** The default preset, `go`, protects `go.mod`, `go.sum`,
+`testdata` and every `*_test.go` file. A Loop that adds or changes one of them
+ends as `Failed` with the reason `TamperedVerify`. This first Loop must create
+`go.mod` and a test, so it turns the preset off. That also turns off the canary,
+the control test that shows a failing Go test is reported. The agent then writes
+the only test that judges its work. For a repo that already has tests, leave
+`preset` out, so that the agent cannot change them.
 
 ```sh
 kubectl apply -f my-loop.yaml
@@ -343,8 +352,9 @@ kubectl -n <namespace> wait loop/loop-sample --for=jsonpath='{.status.phase}'=Su
 kubectl -n <namespace> get loop loop-sample
 ```
 
-If the wait times out, `kubectl -n <namespace> get loop loop-sample -o yaml`
-shows the phase and the conditions that explain it.
+The wait ends only when the Loop succeeds, or after 60 minutes. A Loop that
+fails does not end it. To see the phase and the conditions that explain it, run
+`kubectl -n <namespace> get loop loop-sample -o yaml` in a second terminal.
 
 `agent.endpointSecretRef` and `agent.modelEndpoint` must be set together and
 are immutable, so a new endpoint means a new Loop.

@@ -1,5 +1,18 @@
 # Upgrade notes
 
+## A shell command may run for 300 seconds by default (T-133)
+
+The reference runner used to stop every shell command after 60 seconds. The
+default is now **300 seconds**, and `spec.loop.shellTimeoutSeconds` (1 to 3600)
+changes it for one Loop. When the limit ends a command, the agent is told so.
+
+- **What you may notice:** a command that hangs now wastes up to 5 minutes, not
+  1. For the old behaviour, set `shellTimeoutSeconds: 60` on the Loop.
+- **Install the new CRDs before you use the field.** Without them, the API server
+  does not know the field.
+- **Upgrade the runner image too.** An older runner image ignores the field and
+  keeps its fixed limit of 60 seconds.
+
 ## Every pod Coxswain creates declares CPU and memory (T-129)
 
 Some containers that the operator and the `cox` CLI create used to declare no

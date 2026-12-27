@@ -182,6 +182,10 @@ const (
 	// coxModelTimeout is the env var carrying spec.loop.modelTimeoutSeconds
 	// (F46) as a Go duration; the runner reads it into PhaseConfig.ModelTimeout.
 	coxModelTimeout = "COX_MODEL_TIMEOUT"
+	// coxShellTimeout is the env var carrying spec.loop.shellTimeoutSeconds
+	// (T-133) as a Go duration; the runner reads it into
+	// PhaseConfig.ShellTimeout (absent: the runner's default of 300s stands).
+	coxShellTimeout = "COX_SHELL_TIMEOUT"
 	// coxMaxSteps is the env var carrying spec.loop.maxSteps (T-28) as a bare
 	// integer; the runner reads it into the per-phase-run model-round cap
 	// (absent leaves the runner's compiled-in default of 25).
@@ -2628,6 +2632,41 @@ func applyAgentLimitOverrides(limits, overrides corev1.ResourceList) {
 	}
 }
 
+// runnerTuningEnv is the reference runner's per-Loop settings from spec.loop, as
+// COX_* env vars. An absent field sets nothing, so the runner's default stands.
+func runnerTuningEnv(cfg coxv1alpha1.LoopSettings) []corev1.EnvVar {
+	var env []corev1.EnvVar
+	// F46: the per-request model timeout (spec.loop.modelTimeoutSeconds).
+	// Operator-set like the rest of COX_*; absent leaves the runner's
+	// compiled-in default.
+	if t := cfg.ModelTimeoutSeconds; t != nil && *t > 0 {
+		env = append(env, corev1.EnvVar{Name: coxModelTimeout, Value: fmt.Sprintf("%ds", *t)})
+	}
+	// T-133: the time limit for one shell command
+	// (spec.loop.shellTimeoutSeconds); absent leaves the runner's default.
+	if t := cfg.ShellTimeoutSeconds; t != nil && *t > 0 {
+		env = append(env, corev1.EnvVar{Name: coxShellTimeout, Value: fmt.Sprintf("%ds", *t)})
+	}
+	// T-28: the model-round cap (spec.loop.maxSteps). Operator-set like
+	// the rest of COX_*; absent leaves the runner's compiled-in default
+	// (25). A run that burns the budget without a final answer exits
+	// blocked, which the operator's bounded PhaseBlocked hold counts and
+	// surfaces — raise the budget instead of editing the runner image.
+	if s := cfg.MaxSteps; s != nil && *s > 0 {
+		env = append(env, corev1.EnvVar{Name: coxMaxSteps, Value: strconv.Itoa(int(*s))})
+	}
+	// T-29: the PLAN.md cap (spec.loop.planMaxBytes). Operator-set like
+	// the rest of COX_*; absent leaves the runner's compiled-in 16384-byte
+	// default. A value outside 1024-65536 fails the runner at startup
+	// (the CRD rejects the same range at the spec level). Planning runs
+	// need the model, so this rides the hasModel block like the other
+	// runner tuning knobs.
+	if p := cfg.PlanMaxBytes; p != nil && *p > 0 {
+		env = append(env, corev1.EnvVar{Name: coxPlanMaxBytes, Value: fmt.Sprintf("%d", *p)})
+	}
+	return env
+}
+
 func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop, hasModel bool) ([]corev1.Container, []corev1.Container, []corev1.Volume) {
 	nonRootUID := int64(65532)
 	nonRootGID := int64(65532)
@@ -2730,29 +2769,7 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		if loop.Spec.Agent.Model != "" {
 			agentEnv = append(agentEnv, corev1.EnvVar{Name: "COX_MODEL", Value: loop.Spec.Agent.Model})
 		}
-		// F46: the per-request model timeout (spec.loop.modelTimeoutSeconds).
-		// Operator-set like the rest of COX_*; absent leaves the runner's
-		// compiled-in default.
-		if t := loop.Spec.Loop.ModelTimeoutSeconds; t != nil && *t > 0 {
-			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxModelTimeout, Value: fmt.Sprintf("%ds", *t)})
-		}
-		// T-28: the model-round cap (spec.loop.maxSteps). Operator-set like
-		// the rest of COX_*; absent leaves the runner's compiled-in default
-		// (25). A run that burns the budget without a final answer exits
-		// blocked, which the operator's bounded PhaseBlocked hold counts and
-		// surfaces — raise the budget instead of editing the runner image.
-		if s := loop.Spec.Loop.MaxSteps; s != nil && *s > 0 {
-			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxMaxSteps, Value: strconv.Itoa(int(*s))})
-		}
-		// T-29: the PLAN.md cap (spec.loop.planMaxBytes). Operator-set like
-		// the rest of COX_*; absent leaves the runner's compiled-in 16384-byte
-		// default. A value outside 1024-65536 fails the runner at startup
-		// (the CRD rejects the same range at the spec level). Planning runs
-		// need the model, so this rides the hasModel block like the other
-		// runner tuning knobs.
-		if p := loop.Spec.Loop.PlanMaxBytes; p != nil && *p > 0 {
-			agentEnv = append(agentEnv, corev1.EnvVar{Name: coxPlanMaxBytes, Value: fmt.Sprintf("%d", *p)})
-		}
+		agentEnv = append(agentEnv, runnerTuningEnv(loop.Spec.Loop)...)
 	}
 	// I42d: when the egress proxy is expected (network allows present, or the
 	// policy cannot be read — the fail-closed needsEgressProxy gate), the agent

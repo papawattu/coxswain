@@ -784,6 +784,17 @@ type LoopSettings struct {
 	// +optional
 	ModelTimeoutSeconds *int32 `json:"modelTimeoutSeconds,omitempty"`
 
+	// shellTimeoutSeconds is the time limit for ONE shell command that the
+	// agent runs (T-133). Absent uses the runner default (300s). At the limit
+	// the runner stops the command and tells the agent why. Raise it for a
+	// repository that takes longer to build or test; a command that hangs then
+	// wastes up to this long. Only the reference runner reads it; the operator
+	// passes it to the agent container as COX_SHELL_TIMEOUT.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3600
+	// +optional
+	ShellTimeoutSeconds *int32 `json:"shellTimeoutSeconds,omitempty"`
+
 	// maxSteps caps the model rounds (one model call + one shell command each)
 	// per phase run of the agent runner (T-28). Absent uses the runner default
 	// (25). A run that reaches the cap without a final answer exits blocked

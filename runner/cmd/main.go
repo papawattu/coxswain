@@ -32,6 +32,10 @@
 //     duration ("90s") or a bare number of seconds. Absent, invalid or <= 0
 //     keeps the runner default (120s). Set by the operator from
 //     spec.loop.modelTimeoutSeconds.
+//   - COX_SHELL_TIMEOUT: optional time limit for one shell command (T-133), a
+//     Go duration ("600s") or a bare number of seconds. Absent, invalid or
+//     <= 0 keeps the runner default (300s). Set by the operator from
+//     spec.loop.shellTimeoutSeconds.
 //   - COX_MAX_STEPS: optional cap on model rounds per phase run (T-28), a
 //     positive integer. Absent, invalid or <= 0 keeps the runner default
 //     (25). Set by the operator from spec.loop.maxSteps. A run that reaches
@@ -89,10 +93,16 @@ import (
 	"github.com/papawattu/coxswain/runner"
 )
 
-// parseModelTimeout reads COX_MODEL_TIMEOUT (F46): a Go duration or a bare
+// parseModelTimeout reads COX_MODEL_TIMEOUT (F46).
+func parseModelTimeout(v string) time.Duration { return parseTimeout("COX_MODEL_TIMEOUT", v) }
+
+// parseShellTimeout reads COX_SHELL_TIMEOUT (T-133).
+func parseShellTimeout(v string) time.Duration { return parseTimeout("COX_SHELL_TIMEOUT", v) }
+
+// parseTimeout reads the value v of the variable name: a Go duration or a bare
 // number of seconds. Zero (use the runner default) for absent, invalid or
 // non-positive input; an invalid value is logged, not fatal.
-func parseModelTimeout(v string) time.Duration {
+func parseTimeout(name, v string) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0
@@ -101,7 +111,7 @@ func parseModelTimeout(v string) time.Duration {
 	if err != nil {
 		n, nerr := strconv.Atoi(v)
 		if nerr != nil {
-			log.Printf("runner: ignoring invalid COX_MODEL_TIMEOUT %q: %v", v, err)
+			log.Printf("runner: ignoring invalid %s %q: %v", name, v, err)
 			return 0
 		}
 		d = time.Duration(n) * time.Second
@@ -219,6 +229,7 @@ func main() {
 		model = "local-model"
 	}
 	modelTimeout := parseModelTimeout(os.Getenv("COX_MODEL_TIMEOUT"))
+	shellTimeout := parseShellTimeout(os.Getenv("COX_SHELL_TIMEOUT"))
 	// T-28: the operator's per-Loop step budget (spec.loop.maxSteps, carried
 	// as COX_MAX_STEPS) raises the runner's compiled-in default (25) only
 	// when the -max-steps flag is left at 0; an explicit flag still wins (it
@@ -233,8 +244,8 @@ func main() {
 		// it (the CRD rejects the same range at the spec level).
 		log.Fatalf("runner: %v", err)
 	}
-	log.Printf("runner: goal=%q model=%s workspace=%s modelTimeout=%s maxSteps=%d engine=%s",
-		goal, model, workspace, modelTimeout, *maxSteps, engineName)
+	log.Printf("runner: goal=%q model=%s workspace=%s modelTimeout=%s shellTimeout=%s maxSteps=%d engine=%s",
+		goal, model, workspace, modelTimeout, shellTimeout, *maxSteps, engineName)
 
 	// The one-shot phase driver: wait for the desired phase, do the phase's
 	// work, write the claim, and exit (0 = the phase completed the operator's
@@ -266,6 +277,7 @@ func main() {
 		MaxSteps:     *maxSteps,
 		ExtraBody:    extra,
 		ModelTimeout: modelTimeout,
+		ShellTimeout: shellTimeout,
 		// T-29: 0 (COX_PLAN_MAX_BYTES absent) keeps the runner's 16 KiB
 		// default (Config.PlanMaxBytes zero-value contract, A2).
 		PlanMaxBytes: planMaxBytes,

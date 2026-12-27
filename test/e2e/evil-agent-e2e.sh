@@ -529,7 +529,7 @@ metadata: {name: model-endpoint, namespace: $NS_A}
 spec: {selector: {app: fake-model}, ports: [{port: 8000, targetPort: 8000}]}
 EOF
 MODEL_IP=$(K -n $NS_A get svc model-endpoint -o jsonpath='{.spec.clusterIP}')
-# PF3: the runner kills a tool call after 60 s (runner.go defaultShellTimeout) and a fenced agent burns the
+# PF3: the runner kills a tool call at its time limit (300 s by default; it was 60 s when these groups were sized) and a fenced agent burns the
 # full --max-time per network probe, so the probes go out as THREE tool calls (one line each; EVIL_GROUP
 # selects the probes, see evil-probes.sh). Budget per call: group 1 ~20 s, group 2 ~40 s, group 3 <= ~35 s
 # (git bounded at 15 s each).

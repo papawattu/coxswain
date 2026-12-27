@@ -616,6 +616,11 @@ func (in *LoopSettings) DeepCopyInto(out *LoopSettings) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.ShellTimeoutSeconds != nil {
+		in, out := &in.ShellTimeoutSeconds, &out.ShellTimeoutSeconds
+		*out = new(int32)
+		**out = **in
+	}
 	if in.MaxSteps != nil {
 		in, out := &in.MaxSteps, &out.MaxSteps
 		*out = new(int32)

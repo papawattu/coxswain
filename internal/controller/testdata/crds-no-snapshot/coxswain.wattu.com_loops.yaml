@@ -626,8 +626,9 @@ spec:
                     description: |-
                       onVerifyFail is the operator's action when a verify's acceptance check
                       FAILS (PLAN-BETA B4; PLAN.md Phase 6 remainder). Implement (the
-                      default) iterates back to Implementing (the agent re-works the failing
-                      check — the alpha behaviour, unchanged). Plan sends the Loop back to
+                      default) iterates back to Implementing with the failed check's command,
+                      exit code and output tail in the next implementing prompt
+                      (status.verify.lastCheckFailure). Plan sends the Loop back to
                       Planning with the failure summary fed into the next planning prompt
                       (reusing B3's plan-feedback channel, .coxswain/plan-feedback, written
                       by the phase-init from the durable status field
@@ -1977,6 +1978,16 @@ spec:
                       recorded, and the pod-to-Job binding is the UID (tamperJobUID). Writing it
                       would allocate status.verify on every Verifying reconcile before any
                       evidence exists (F83d).
+                    type: string
+                  lastCheckFailure:
+                    description: |-
+                      lastCheckFailure is what the next Implementing run is told about the most
+                      recent failed verify when spec.verify.onVerifyFail is Implement (T-119):
+                      the check's command, its exit code and the end of its output (at most 2048
+                      bytes of it). The phase-init container writes it to
+                      .coxswain/verify-feedback. A new failure replaces it. A passing verify, a
+                      re-plan (onVerifyFail Plan) and a rollback clear it. The output is what the
+                      agent's code made the check print, so it is untrusted text.
                     type: string
                   lastCheckResults:
                     description: |-

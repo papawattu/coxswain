@@ -53,8 +53,8 @@ type OnVerifyFailAction string
 
 const (
 	// OnVerifyFailImplement is the default: a failed verify iterates back to
-	// Implementing (the S4/alpha behaviour, unchanged). The failing check's
-	// name and exit code ride into status.progress for the next iteration.
+	// Implementing. The failed check's command, exit code and output tail go
+	// into the next implementing prompt (status.verify.lastCheckFailure, T-119).
 	OnVerifyFailImplement OnVerifyFailAction = "Implement"
 	// OnVerifyFailPlan re-plans: a failed verify goes back to Planning with
 	// the failure summary fed into the next planning prompt (reusing B3's
@@ -300,8 +300,9 @@ type VerifyConfig struct {
 
 	// onVerifyFail is the operator's action when a verify's acceptance check
 	// FAILS (PLAN-BETA B4; PLAN.md Phase 6 remainder). Implement (the
-	// default) iterates back to Implementing (the agent re-works the failing
-	// check — the alpha behaviour, unchanged). Plan sends the Loop back to
+	// default) iterates back to Implementing with the failed check's command,
+	// exit code and output tail in the next implementing prompt
+	// (status.verify.lastCheckFailure). Plan sends the Loop back to
 	// Planning with the failure summary fed into the next planning prompt
 	// (reusing B3's plan-feedback channel, .coxswain/plan-feedback, written
 	// by the phase-init from the durable status field
@@ -614,6 +615,16 @@ type VerifyStatus struct {
 	// runner never writes status.
 	// +optional
 	LastFailureSummary string `json:"lastFailureSummary,omitempty"`
+
+	// lastCheckFailure is what the next Implementing run is told about the most
+	// recent failed verify when spec.verify.onVerifyFail is Implement (T-119):
+	// the check's command, its exit code and the end of its output (at most 2048
+	// bytes of it). The phase-init container writes it to
+	// .coxswain/verify-feedback. A new failure replaces it. A passing verify, a
+	// re-plan (onVerifyFail Plan) and a rollback clear it. The output is what the
+	// agent's code made the check print, so it is untrusted text.
+	// +optional
+	LastCheckFailure string `json:"lastCheckFailure,omitempty"`
 
 	// checkOutputs is the operator's record of what each acceptance check
 	// printed on the PASSING verify of verifiedCommit (T-73), one entry per

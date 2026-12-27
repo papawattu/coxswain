@@ -12,7 +12,8 @@
 //     <dest>/.coxswain/ (the desired-phase / iteration / plan-attempt markers)
 //     and the B3 plan-approval files (plan-hash / plan-feedback: written when
 //     non-empty, REMOVED when empty — a stale file from a prior plan run must
-//     not leak into the next plan), and empties + recreates the F13 GOTMPDIR
+//     not leak into the next plan), the T-119 verify-feedback file (same
+//     contract, for an Implementing run), and empties + recreates the F13 GOTMPDIR
 //     (<dest>/.coxswain/gotmp) at every phase start. It replaces the
 //     phaseInitScript sh script one-for-one.
 //   - memory-copy-in: additively copies the memory PVC's files into
@@ -51,17 +52,21 @@ type PhaseInitValues struct {
 	// PlanFeedback is the rejection reason (PlanRejected.message). "" removes
 	// the plan-feedback file.
 	PlanFeedback string
+	// VerifyFeedback is the failed check the next Implementing run is told
+	// about (T-119). "" removes the verify-feedback file.
+	VerifyFeedback string
 }
 
 const (
-	coxswainDirName  = ".coxswain"
-	gotmpDirName     = "gotmp"
-	desiredPhaseFile = "desired-phase"
-	iterationFile    = "iteration"
-	planAttemptFile  = "plan-attempt"
-	planHashFile     = "plan-hash"
-	planFeedbackFile = "plan-feedback"
-	approvalFileMode = 0o644
+	coxswainDirName    = ".coxswain"
+	gotmpDirName       = "gotmp"
+	desiredPhaseFile   = "desired-phase"
+	iterationFile      = "iteration"
+	planAttemptFile    = "plan-attempt"
+	planHashFile       = "plan-hash"
+	planFeedbackFile   = "plan-feedback"
+	verifyFeedbackFile = "verify-feedback"
+	approvalFileMode   = 0o644
 )
 
 // coxswainDir returns <dest>/.coxswain (the operator-owned result dir,
@@ -120,6 +125,9 @@ func ApplyPhaseInit(v PhaseInitValues) error {
 		return err
 	}
 	if err := writeOrRemove(co, planFeedbackFile, v.PlanFeedback); err != nil {
+		return err
+	}
+	if err := writeOrRemove(co, verifyFeedbackFile, v.VerifyFeedback); err != nil {
 		return err
 	}
 	return nil

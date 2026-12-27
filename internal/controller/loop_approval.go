@@ -235,9 +235,11 @@ func clearLastRejectionReason(loop *coxv1alpha1.Loop) {
 // hash for Implementing as well, not only for Planning — otherwise the
 // phase-init's `rm -f .coxswain/plan-hash` REMOVES the hash on the Implementing
 // transition and the runner's check is a no-op (the edited plan is implemented
-// silently, no PlanMismatch condition, no PlanHashMismatch Event). The FEEDBACK
-// file stays Planning-only (the planning prompt reads it; an Implementing run
-// must not carry a stale rejection/replan feedback into the conversation).
+// silently, no PlanMismatch condition, no PlanHashMismatch Event). The
+// PLAN-FEEDBACK file stays Planning-only (the planning prompt reads it; an
+// Implementing run must not carry a stale rejection/replan feedback into the
+// conversation). A failed check reaches an Implementing run through its own
+// file, .coxswain/verify-feedback (verifyFeedback, T-119).
 //
 // The phase is Planning (the only phase the runner reads the feedback file in)
 // for the feedback, and Planning OR Implementing for the approved hash (the
@@ -269,13 +271,23 @@ func (r *LoopReconciler) planApprovalFiles(loop *coxv1alpha1.Loop) (string, stri
 	case coxv1alpha1.LoopPhaseImplementing:
 		// I93 (R29, kind finding): the approved hash is written for the
 		// Implementing start (the runner's planHashMismatchAtStart read channel).
-		// The feedback file stays empty (the planning prompt's read channel —
-		// an Implementing run must not carry a stale rejection/replan feedback
-		// into the conversation).
+		// The plan-feedback file stays empty (the planning prompt's read
+		// channel); a failed check goes through verifyFeedback instead.
 		return approvedPlanHash(loop), ""
 	default:
 		return "", ""
 	}
+}
+
+// verifyFeedback returns the failed check the phase-init container writes to
+// .coxswain/verify-feedback for THIS phase run (T-119), or "" to remove the
+// file. Only an Implementing run gets it: the planner's feedback is
+// planApprovalFiles' concern, where a rejection reason must not lose to it.
+func verifyFeedback(loop *coxv1alpha1.Loop) string {
+	if loop.Status.DesiredPhase != coxv1alpha1.LoopPhaseImplementing || loop.Status.Verify == nil {
+		return ""
+	}
+	return loop.Status.Verify.LastCheckFailure
 }
 
 // applyApprovalGate runs the B3 approval decision on the Loop (level-based,

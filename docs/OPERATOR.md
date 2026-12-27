@@ -861,7 +861,11 @@ per Loop name after a successful delivery) and records each closure in a
 differently-NAMED Loop (a per-round naming scheme, as the 2026-12-12
 dogfood used) is a different Loop name: the close does not fire across
 names, and its old PR lingers — the redeliver path is what keeps a task's
-PRs from accumulating.
+PRs from accumulating. The deliver Job knows an earlier instance by its
+branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
+(T-137). So Loop `x` never closes the PR of Loop `x-2`. v0.3.10 does close
+it: with that release, do not run two Loops on one repo when one name is the
+other name plus `-` and more text.
 
 ### 8. Retry a Loop that failed with SandboxFailed
 

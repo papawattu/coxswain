@@ -26,8 +26,8 @@ Three rulings, in priority order:
 2. **A new instance closes the superseded PR.** When a NEW Loop instance
    (new UID, new delivery branch) of the same-named Loop delivers, the
    deliver Job closes the previous open PR(s) of that Loop (same repo,
-   head ref matching the delivery-branch prefix for that Loop name, other
-   than the current branch) and records the closure (Event on the Loop and
+   head ref exactly `<prefix><loop-name>-<8 hex>` for that Loop name, other
+   than the current branch; T-137 made this match exact) and records the closure (Event on the Loop and
    a line in the new PR body). The invariant after a successful delivery:
    **at most one open PR per Loop name**.
 3. **Flow preference: redeliver the existing instance.** The dogfood/aw
@@ -66,8 +66,8 @@ the merge target fragment, and the repo accumulates parallel PRs per task.
    the lookup succeeds.
 2. **Superseded-PR close** (ruling 2): before creating (and when reusing) a
    PR, the script lists the repo's open PRs, selects the ones whose head
-   ref matches the delivery-branch prefix for THIS Loop name and is not the
-   current branch, closes them (state=closed), and records each closure in
+   ref is exactly `<prefix><loop-name>-<8 hex>` for THIS Loop name (T-137)
+   and is not the current branch, closes them (state=closed), and records each closure in
    a Loop Event and in the PR body ("supersedes #N, closed"). A failure of
    the list or close step is a deliver error with bounded retries
    (ADR-0014), not a skip-and-create.

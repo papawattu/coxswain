@@ -37,9 +37,9 @@
 //     target ref equals baseBranch or main/master), create the pull request
 //     via the provider API (provider inferred from the repo host:
 //     github.com -> GitHub, everything else -> Gitea-compatible; idempotent
-//     — an open PR for the branch is reused, and any OTHER open PR whose
-//     head ref carries this Loop name's delivery-branch prefix is closed
-//     first (T-104: after a successful delivery, at most ONE open PR per
+//     — an open PR for the branch is reused, and any OTHER open PR on
+//     the delivery branch of an earlier Loop of this name (exactly
+//     <prefix><loop>-<8 hex>, T-137) is closed first (T-104: after a successful delivery, at most ONE open PR per
 //     Loop name; a lookup or close failure is fail-closed — a deliver error,
 //     never a duplicate PR)), and write
 //     {branch, commit, prNumber, prURL, superseded} to
@@ -457,9 +457,10 @@ func deliverNetpolName(loopName string) string { return derivedName(loopName, "-
 // made the Loop — and a `cox redeliver` of it — unable to deliver until the
 // remote branch was deleted by hand. Branches never collide and nothing is
 // overwritten. The first 8 chars (per I81; the review's `<uid[:8]>`) are
-// enough to distinguish two same-name Loops (k8s UIDs are 15-char lowercase
-// alphanumerics; 8 chars = 48 bits, collision-negligible in practice) and
-// keep the branch name short.
+// enough to distinguish two same-name Loops (a Kubernetes UID is a UUID, so
+// they are 8 lowercase hex characters, 32 bits) and keep the branch name
+// short. The superseded check in the push script matches exactly this shape
+// (T-137): change the two together.
 //
 // An empty uid (only the in-process unit tests build Loops without one; the
 // reconciler always has a uid set by the API) degrades to <prefix><loop-name>
@@ -1509,9 +1510,9 @@ func deliverCurlAuthFlag(creds bool) string {
 // (NEVER --force; refusing a push whose target ref equals baseBranch or a
 // default branch — main/master, or the repo's default branch) and creates
 // the pull request via the provider API (idempotent: an open PR for the
-// branch is reused; any OTHER open PR whose head ref carries this Loop
-// name's delivery-branch prefix is closed first — T-104's one-open-PR-per
-// Loop-name invariant). Asserts the scratch clone's HEAD == the pinned
+// branch is reused; any OTHER open PR on the delivery branch of an earlier
+// Loop of this name, exactly <prefix><loop>-<8 hex>, is closed first —
+// T-104's one-open-PR-per-Loop-name invariant, T-137's exact match). Asserts the scratch clone's HEAD == the pinned
 // verifiedCommit and pushes the pinned SHA explicitly (never "HEAD" — a
 // regression that leaves HEAD elsewhere is refused, not silently
 // delivered). Writes
@@ -1612,8 +1613,8 @@ EXISTING=$(dpr_run pulls_lookup) || { echo "deliver push: the open-PR lookup fai
 OPEN_PRS=$(dpr_run pulls_list) || { echo "deliver push: the open-PR list (superseded check) failed (curl error); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }`
 	}
 	// T-104 (ruling 2): close a superseded PR — an open PR for an EARLIER
-	// instance of this Loop name (identified by the head ref carrying this
-	// Loop name's delivery-branch prefix) — with a state=closed PATCH.
+	// instance of this Loop name (its head ref is exactly
+	// <prefix><loop-name>-<8 hex>, T-137) — with a state=closed PATCH.
 	// Fail-closed: a failed close aborts the push before create/reuse (a
 	// superseded PR left open would break the invariant).
 	closeUnit := `  if ! curl -sfS` + curlAuth + ` -X PATCH -H "Content-Type: application/json" -d '{"state":"closed"}' "${API_BASE}/repos/${OWNER}/${REPO_NAME}/pulls/${N}" >/dev/null; then
@@ -1641,11 +1642,11 @@ SRC=` + deliverScratchPath + `
 REPO=` + shellQuote(repo) + `
 BRANCH=` + shellQuote(branch) + `
 # T-104: the Loop's own name + the delivery-branch prefix (the default
-# "coxswain/", or spec.delivery.branchPrefix). The superseded check closes
-# the open PRs whose head ref carries this Loop name's delivery-branch
-# prefix (BRANCH_PREFIX + LOOP_NAME): the delivery branch is
-# <prefix><loop-name>-<uid8> (I81), so any OTHER open PR whose head ref
-# starts with that prefix belongs to an earlier instance of this Loop name.
+# "coxswain/", or spec.delivery.branchPrefix). The delivery branch is
+# <prefix><loop-name>-<uid8> (I81), and uid8 is 8 lowercase hex characters.
+# The superseded check closes the OTHER open PRs whose head ref has exactly
+# that shape: they belong to an earlier instance of this Loop name. A longer
+# name is another Loop (T-137: x must not close the PR of x-2).
 LOOP_NAME=` + shellQuote(loop.Name) + `
 BRANCH_PREFIX=` + shellQuote(deliverBranchPrefix(loop)) + `
 BASE=` + shellQuote(base) + `
@@ -1715,8 +1716,8 @@ fi
 # --- create the PR (idempotent: reuse an open PR for the branch) and close
 # the superseded PRs for this Loop name (T-104, ruling 2). The invariant
 # after a successful delivery is at most ONE open PR per Loop name: every
-# open PR whose head ref carries this Loop name's delivery-branch prefix
-# but is NOT this branch belongs to an earlier instance of the same Loop
+# open PR whose head ref is exactly <prefix><loop-name>-<8 hex> but is NOT
+# this branch belongs to an earlier instance of the same Loop
 # name (a Loop deleted and re-created with the same name) — it is closed
 # (state=closed) and recorded: the termination line superseded=<n,...>
 # (the operator records one Loop Event per closed PR) and, on the create
@@ -1762,13 +1763,16 @@ print(u if isinstance(u,str) and "/pull" in u else "")' "${BRANCH}") || { echo "
 # --- T-104 (ruling 2): close the superseded PRs BEFORE the create/reuse.
 # The candidates are the open PRs (ONE page — one API call, no pagination:
 # the dogfood repo's open-PR count fits a page; see the T-104 spec's
-# rate-limit note) whose head ref starts with this Loop name's
-# delivery-branch prefix and is NOT this branch (this branch's PR, if any,
-# is reused — never closed).
+# rate-limit note) whose head ref is exactly this Loop name's
+# delivery-branch shape, SUPP_PREFIX + "-" + 8 lowercase hex, and is NOT this
+# branch (this branch's PR, if any, is reused — never closed). T-137: when in
+# doubt the PR stays open. The bare SUPP_PREFIX is not a match: it can be the
+# branch of another Loop (Loop x with uid 5bcd63e7… has the branch
+# x-5bcd63e7, the bare name of a Loop x-5bcd63e7).
 SUPP_PREFIX=${BRANCH_PREFIX}${LOOP_NAME}
 SUPP_CLOSED=
-SUPP_CANDIDATES=$(printf '%s' "${OPEN_PRS}" | tr -d '\n' | python3 -c 'import json,sys
-prefix=sys.argv[1]
+SUPP_CANDIDATES=$(printf '%s' "${OPEN_PRS}" | tr -d '\n' | python3 -c 'import json,re,sys
+earlier=re.compile(re.escape(sys.argv[1]) + "-[0-9a-f]{8}")
 current=sys.argv[2]
 a=json.load(sys.stdin)
 if isinstance(a,dict):
@@ -1780,7 +1784,7 @@ for p in a:
     if not isinstance(p,dict):
         continue
     ref=(p.get("head") or {}).get("ref") or ""
-    if ref and ref != current and (ref == prefix or ref.startswith(prefix + "-")):
+    if ref != current and earlier.fullmatch(ref):
         out.append(str(p["number"]))
 print(" ".join(out))' "${SUPP_PREFIX}" "${BRANCH}") || { echo "deliver push: the open-PR list (superseded check) returned no valid PR list (non-JSON body); refusing (fail-closed: the one-open-PR-per-Loop-name invariant must hold — T-104)"; exit 1; }
 for N in ${SUPP_CANDIDATES}; do

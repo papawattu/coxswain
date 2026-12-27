@@ -1,6 +1,12 @@
 # Spec: A2 — stranger-proof QUICKSTART (fresh cluster, every command pasted)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** ready to build (PO, 2026-12-17; amended 2026-12-27)
+**Amendment (2026-12-27):** v0.3.10 is released, so the proof uses **v0.3.10**,
+not a canary image. This replaces Scope 2, criterion 6's canary wording and the
+image prerequisite below. The pushed-image prerequisite is met. QUICKSTART
+still names `v0.3.0` in three commands or notes (lines 36, 41 and 496 at
+`406515d`); they must name the tag the proof covers. A defect in the release
+itself is reported and fixed in a release, never worked around in the proof.
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md`, slice A2 and its "Done when"
 A2 item (unchecked): "a fresh cluster built solely from
 `docs/QUICKSTART.md` reaches a completed Loop; transcript in

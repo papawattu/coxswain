@@ -49,6 +49,11 @@ $K get ns "$NS" >/dev/null 2>&1 && die "namespace $NS already exists"
 # --- save what is replaced ---
 $K -n coxswain-system get $DEPLOY -o json >"$EV/deploy-before.json" || die "no operator deployment"
 $K get crd $CRD -o json >"$EV/crd-before.json" || die "no Loop CRD"
+cap "$EV/operator-before.log"
+$K -n coxswain-system logs $DEPLOY >>"$EV/operator-before.log" || die "saving the current operator log"
+phases() { $K get loops -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.status.phase} {.status.iteration}{"\n"}{end}'; }
+phases >"$EV/loops-before.txt" || die "listing the Loops"
+[ -s "$EV/loops-before.txt" ] || echo "NOTE: no other Loops on the cluster"
 python3 - "$EV" "$REPO/config/crd/bases/coxswain.wattu.com_loops.yaml" "$OPERATOR_IMG" "$RUNNER_IMG" <<'PY' || die "building the patches"
 import json, sys, yaml
 ev, crd, operator, runner = sys.argv[1:]
@@ -75,7 +80,24 @@ if [ "${T119_SKIP_BUILD:-0}" != 1 ]; then
 fi
 docker build -q -t "$GIT_SMART_IMG" "$REPO/test/e2e/git-smart" || die "git-smart build"
 docker image inspect "$PY_IMG" >/dev/null 2>&1 || docker pull -q "$PY_IMG" || die "pull $PY_IMG"
-for img in "$OPERATOR_IMG" "$RUNNER_IMG" "$GIT_SMART_IMG" "$PY_IMG"; do
+# An image that a node already had is not ours to remove.
+NODES=$(~/go/bin/kind get nodes --name "$CLUSTER")
+[ -n "$NODES" ] || die "no nodes in the kind cluster $CLUSTER"
+IMAGES=("$OPERATOR_IMG" "$RUNNER_IMG" "$GIT_SMART_IMG" "$PY_IMG")
+: >"$EV/work/loaded.txt"
+has_image() { docker exec "$1" crictl inspecti -q "$2" >/dev/null 2>&1; }
+unload() {
+  local node img left=0
+  while read -r node img; do
+    docker exec "$node" crictl rmi "$img" </dev/null >/dev/null 2>&1
+    if has_image "$node" "$img" </dev/null; then echo "still on $node: $img"; left=1; else echo "removed from $node: $img"; fi
+  done <"$EV/work/loaded.txt" >"$EV/images-removed.txt"
+  return $left
+}
+trap 'unload; exit 1' EXIT
+trap 'exit 1' INT TERM
+for img in "${IMAGES[@]}"; do
+  for node in $NODES; do has_image "$node" "$img" || echo "$node $img" >>"$EV/work/loaded.txt"; done
   ~/go/bin/kind load docker-image "$img" --name "$CLUSTER" || die "kind load $img"
 done
 
@@ -100,11 +122,16 @@ print("restored:", container("deploy-after")["image"])
 PY
   then record PASS restore "operator container and CRD spec equal the saved ones"
   else record FAIL restore "RESTORE BY HAND from $EV/work/*-restore.json"; fi
+  phases >"$EV/loops-after.txt"
+  if diff "$EV/loops-before.txt" "$EV/loops-after.txt"; then
+    record PASS other-loops "$(wc -l <"$EV/loops-before.txt") other Loops, phases and iterations unchanged"
+  else record FAIL other-loops "a phase or iteration changed (loops-before.txt, loops-after.txt)"; fi
+  if unload; then record PASS images "$(wc -l <"$EV/images-removed.txt") loaded images removed from the nodes"
+  else record FAIL images "$(grep -c '^still' "$EV/images-removed.txt") loaded images are still on a node"; fi
   echo "evidence: $EV"
   exit "$FAILED"
 }
 trap restore EXIT
-trap 'exit 1' INT TERM
 $K patch crd $CRD --type=json --patch-file "$EV/work/crd-new.json" || die "patch the CRD"
 $K -n coxswain-system patch $DEPLOY --type=json --patch-file "$EV/work/deploy-new.json" || die "patch the operator"
 $K -n coxswain-system rollout status $DEPLOY --timeout=300s || die "operator rollout"

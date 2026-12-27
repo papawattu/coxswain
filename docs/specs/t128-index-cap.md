@@ -47,6 +47,12 @@ the measurement above.
    line until the first one that is strictly later than the latest accepted time.
    Lines after that one are new. The relay reports the gap that exists today
    (`AuditStreamGap`), so the count becomes a lower bound.
+   - **When the gap is reported.** The relay reports it when it skips the first
+     line. It does not wait for a later line, because the skipped line may be new
+     and the re-read may end there. If nothing is skipped, today's rule applies.
+   - **When this state ends.** It ends when the latest accepted time moves
+     strictly forward, on any attach. Decision 1 then empties the index, and the
+     index is complete again. A re-attach after that is an ordinary one.
 
 Decision 1 comes from reading `follow()`. If the builder finds a case where it
 counts a line twice, that case wins: stop and send it to me.
@@ -77,13 +83,19 @@ counts a line twice, that case wins: stop and send it to me.
    case: anchor, older line, then a line identical to the anchor.
 10. **The gates are proven.** Each of these mutations fails a named spec: (a) no
     limit; (b) the index is emptied on an equal time too; (c) after the limit, the
-    re-attach accepts lines that are not in the index. The PR gives the diff, the
-    command and the output.
+    re-attach accepts lines that are not in the index; (d) the "limit was reached"
+    state does not end when the time moves forward; (e) the gap waits for the first
+    later line. The PR gives the diff, the command and the output.
 11. **A real run stays below the limit.** One Loop on kind builds and tests Go code
     with KubeArmor on. The evidence gives the largest index size seen. The limit
     is not reached and no gap is reported.
 12. **The docs match.** `docs/TROUBLESHOOTING.md` explains the log line and what a
     lower bound means. Comments that call the index lifetime-long are corrected.
+13. **The state ends.** The limit is reached, then a line with a strictly later time
+    is accepted, and then the stream re-attaches with the anchor in the re-read. No
+    gap is reported, and the count is exact.
+14. **The gap does not wait.** The limit is reached and the stream re-attaches. The
+    re-read ends before any later line. The Loop's stream state is already `Gap`.
 
 ## Out of scope
 

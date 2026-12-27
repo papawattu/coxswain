@@ -71,8 +71,10 @@ const (
 	toolNameShell = "shell"
 
 	// I5: shell command timeout (I10: injectable via runConfig.ShellTimeout;
-	// this is the default).
-	defaultShellTimeout = 60 * time.Second
+	// this is the default). T-133: raised from 60s, which killed a cold
+	// `go build` of a large package (T-131-D1). COX_SHELL_TIMEOUT
+	// (spec.loop.shellTimeoutSeconds) overrides it.
+	defaultShellTimeout = 300 * time.Second
 
 	// I11: default per-model-request timeout (was a hard 60s, too short for a
 	// local 27B-class model or a long-context request). Overridable via
@@ -127,9 +129,9 @@ type runConfig struct {
 	// MaxSteps caps the number of model rounds (tool-call loops). I5: was a
 	// hard const of 5; now configurable. Zero uses defaultMaxSteps.
 	MaxSteps int
-	// ShellTimeout bounds a single shell tool call (I10: was a hard const 60s).
-	// Zero uses defaultShellTimeout. The whole process group is killed on
-	// timeout, so a command that backgrounds a child can't hang the runner.
+	// ShellTimeout bounds a single shell tool call. Zero uses
+	// defaultShellTimeout. The whole process group is killed on timeout, so a
+	// command that backgrounds a child can't hang the runner.
 	ShellTimeout time.Duration
 	// ModelTimeout bounds a single model HTTP request (I11: was a hard const
 	// 60s, too short for a local 27B-class model / long-context request). Zero
@@ -318,14 +320,16 @@ type fnCall struct {
 }
 
 // shellToolSchema is the OpenAI function-calling schema for the runner's shell
-// tool (I7: typed, built from the wire structs).
-func shellToolSchema() []toolDef {
+// tool (I7: typed, built from the wire structs). The description gives the time
+// limit, so the agent knows it before it runs a command (T-133).
+func shellToolSchema(timeout time.Duration) []toolDef {
 	return []toolDef{
 		{
 			Type: jsonToolFunction,
 			Function: fnDef{
-				Name:        toolNameShell,
-				Description: "Run a shell command in the workspace and return its combined output.",
+				Name: toolNameShell,
+				Description: "Run a shell command in the workspace and return its combined output. " +
+					"A command that runs longer than " + limitSeconds(timeout) + " seconds is stopped.",
 				Parameters: paramSchema{
 					Type: "object",
 					Properties: map[string]propSchema{
@@ -478,12 +482,12 @@ func modelRetryLadderFor(retries int, backoff time.Duration) modelRetryLadder {
 // tools (I1) so a real model can emit a shell tool call.
 func callModel(
 	ctx context.Context, client *http.Client, baseURL, apiKey, model string, messages []chatMessage,
-	extraBody map[string]any,
+	shellTimeout time.Duration, extraBody map[string]any,
 ) (assistantMessage, error) {
 	body := chatRequest{
 		Model:    model,
 		Messages: messages,
-		Tools:    shellToolSchema(),
+		Tools:    shellToolSchema(shellTimeout),
 	}
 	reqBody, err := json.Marshal(body)
 	if err != nil {
@@ -566,6 +570,10 @@ func callModel(
 // ctx is the phase's stop context — a stop (SIGTERM) during a shell command
 // ends the command promptly instead of waiting for it to finish.
 //
+// When the time limit ended the command, the output ends with a line that says
+// so (T-133). Nothing else adds that line: not the command's own failure, not a
+// signal from elsewhere, not a stopping phase.
+//
 // The commandRun is the command with its exit code; it is nil when the
 // arguments named no command (nothing ran).
 func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Duration) (string, *commandRun, error) {
@@ -576,7 +584,7 @@ func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Dur
 		return "", nil, fmt.Errorf("bad tool args: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errShellTimeLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", args.Command)
 	cmd.Dir = workspace
@@ -588,10 +596,12 @@ func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Dur
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Kill the entire process group when the context is done (timeout) —
 	// CommandContext's default only signals the direct child.
+	limitReached := false // written by Cancel, which Run waits for
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
+		limitReached = errors.Is(context.Cause(ctx), errShellTimeLimit)
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	// I10: stop waiting on pipes held by straggler processes once the main
@@ -613,9 +623,26 @@ func execShell(ctx context.Context, workspace, argsJSON string, timeout time.Dur
 		ran.ExitCode = cmd.ProcessState.ExitCode() // -1 when a signal ended it
 	}
 	if err != nil {
-		return truncateToolOutput(string(out) + " (exit: " + err.Error() + ")"), ran, nil
+		text := string(out) + " (exit: " + err.Error() + ")"
+		// A command can exit by itself just as the limit passes, so the limit
+		// is named only when a signal ended the command. The line is last, and
+		// truncateToolOutput keeps the tail.
+		if limitReached && ran.ExitCode == -1 {
+			text += "\n[runner] The runner stopped this command at its time limit of " +
+				limitSeconds(timeout) + " seconds."
+		}
+		return truncateToolOutput(text), ran, nil
 	}
 	return truncateToolOutput(string(out)), ran, nil
+}
+
+// errShellTimeLimit is the cancel cause when the shell time limit ends a
+// command; a stopping phase cancels with another cause.
+var errShellTimeLimit = errors.New("shell time limit reached")
+
+// limitSeconds formats a time limit in seconds, without trailing zeros.
+func limitSeconds(d time.Duration) string {
+	return strconv.FormatFloat(d.Seconds(), 'f', -1, 64)
 }
 
 // truncateToolOutput caps s to maxToolOutputBytes, keeping the head and the
@@ -696,7 +723,7 @@ func driveModel(
 		var modelErr error
 		for attempt := range ladder.retries + 1 { // 0..ladder.retries (inclusive)
 			reqCtx, cancel := context.WithTimeout(ctx, modelTimeout)
-			m, err := callModel(reqCtx, client, baseURL, apiKey, model, messages, extraBody)
+			m, err := callModel(reqCtx, client, baseURL, apiKey, model, messages, shellTimeout, extraBody)
 			cancel()
 			if err == nil {
 				msg = m

@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +90,82 @@ func TestEntrypointHonoursModelTimeout(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("no second model request within 10s: COX_MODEL_TIMEOUT=1s was not applied (default is 120s)")
+}
+
+func TestParseShellTimeout(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"":      0,
+		"300s":  300 * time.Second,
+		"45":    45 * time.Second,
+		"0":     0,
+		"-5s":   0,
+		"bogus": 0,
+	} {
+		if got := parseShellTimeout(in); got != want {
+			t.Errorf("parseShellTimeout(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// TestEntrypointHonoursShellTimeout (T-133): the built runner binary, given
+// COX_SHELL_TIMEOUT=1s and a model that asks for a 30-second command, sends
+// the time-limit line in its next request. With the env ignored the command
+// runs its full 30 seconds and the line never appears.
+func TestEntrypointHonoursShellTimeout(t *testing.T) {
+	bodies := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+		}
+		bodies <- string(body)
+		w.Header().Set("Content-Type", "application/json")
+		reply := `{"choices":[{"message":{"role":"assistant","content":"plan"}}]}`
+		if !strings.Contains(string(body), `"role":"tool"`) {
+			reply = `{"choices":[{"message":{"role":"assistant","content":"",
+				"tool_calls":[{"id":"c1","type":"function",
+				"function":{"name":"shell","arguments":"{\"command\":\"sleep 30\"}"}}]}}]}`
+		}
+		if _, err := fmt.Fprint(w, reply); err != nil {
+			t.Errorf("write model response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	bin := filepath.Join(t.TempDir(), "runner")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coxswain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".coxswain", "desired-phase"), []byte("Planning"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-termination-log", filepath.Join(ws, "claim"))
+	cmd.Env = append(os.Environ(), "COX_GOAL=g", "COX_MODEL_BASE_URL="+srv.URL,
+		"COX_WORKSPACE="+ws, "COX_SHELL_TIMEOUT=1s")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }()
+
+	const want = "The runner stopped this command at its time limit of 1 seconds."
+	deadline := time.After(15 * time.Second)
+	for {
+		select {
+		case body := <-bodies:
+			if strings.Contains(body, `"role":"tool"`) {
+				if !strings.Contains(body, want) {
+					t.Fatalf("the request after the command has no %q:\n%s", want, body)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no request with a tool result within 15s: COX_SHELL_TIMEOUT=1s was not applied (default is 300s)")
+		}
+	}
 }
 
 // TestParseCOXMaxSteps (T-28): a positive number of model rounds; 0 (use

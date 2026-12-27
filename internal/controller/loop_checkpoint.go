@@ -933,6 +933,7 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		return false, fmt.Errorf("list checkpoint VolumeSnapshots for GC: %w", err)
 	}
 	logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint list was read", "loop", loop.Name, "namespace", loop.Namespace, "snapshots", len(list.Items))
+	replaced := false
 	for i := range list.Items {
 		item := list.Items[i].DeepCopy()
 		// B2 FORK-RETENTION: a fork-seeded snapshot carries the label
@@ -950,8 +951,10 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		}
 		delErr := r.deleteCheckedSnapshot(ctx, item, item.GetUID())
 		if apierrors.IsConflict(delErr) {
-			// The snapshot was replaced after the list was read (I123). The
-			// re-list below decides whether the new one is this Loop's.
+			// The snapshot was replaced after the list was read (I123): keep the
+			// finalizer, so that the next pass lists the snapshots again and
+			// sees whether the new one is this Loop's.
+			replaced = true
 			logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint VolumeSnapshot was replaced after the list was read; the new one is not deleted",
 				"snapshot", item.GetName(), "loop", loop.Name)
 			continue
@@ -1005,7 +1008,7 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		}
 	}
 	logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint re-list was read", "loop", loop.Name, "namespace", loop.Namespace, "snapshots", len(list.Items), "non-fork-retained", remaining)
-	return remaining == 0, nil
+	return remaining == 0 && !replaced, nil
 }
 
 // applyLoopFinalizer adds the checkpoint finalizer to the Loop (B1). It

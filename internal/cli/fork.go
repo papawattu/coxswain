@@ -78,7 +78,9 @@ ReadyToUse (the source's VolumeSnapshot must be ReadyToUse) — the operator
 defers the fork's restore when the snapshot is not ReadyToUse (the
 Restore condition is False, reason RestoreSourceNotReady, the requeue
 retries) and rejects it when the snapshot is absent (the Restore condition
-is False, reason RestoreSourceMissing, the fork is terminal) — or when the
+is False, reason RestoreSourceMissing, the fork is terminal), when the
+snapshot does not carry the source Loop's label (reason
+RestoreSourceUntrusted, same outcome), or when the
 cluster has no VolumeSnapshot CRD at all (reason VolumeSnapshotCRDMissing:
 no checkpoint can exist there, same terminal outcome).
 

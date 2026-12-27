@@ -48,6 +48,7 @@ func TestB2RestoreHoldSuspendedReasons(t *testing.T) {
 		{"StoppingSandbox", metav1.ConditionFalse, coxv1alpha1.RestoreReasonStoppingSandbox, true},
 		{"DeletingPVC", metav1.ConditionFalse, coxv1alpha1.RestoreReasonDeletingPVC, true},
 		{"RestoreSourceMissing", metav1.ConditionFalse, coxv1alpha1.RestoreReasonSourceMissing, false},
+		{"RestoreSourceUntrusted", metav1.ConditionFalse, coxv1alpha1.RestoreReasonSourceUntrusted, false},
 		{"RestoreSourceNotReady", metav1.ConditionFalse, coxv1alpha1.RestoreReasonSourceNotReady, false},
 		{"Restored", metav1.ConditionTrue, coxv1alpha1.RestoreReasonRestored, false},
 		{"no condition", "", "", false},

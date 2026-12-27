@@ -2167,8 +2167,10 @@ const (
 	// named checkpoint and the Loop resumed (A2 path). False + a named
 	// reason = the restore was rejected or has not succeeded yet:
 	// RestoreSourceMissing (the named checkpoint's VolumeSnapshot does not
-	// exist), RestoreSourceNotReady (the snapshot is not ReadyToUse — the
-	// restore is DEFERRED, retried each reconcile, and is NOT a terminal
+	// exist), RestoreSourceUntrusted (a fork's source snapshot does not carry
+	// the source Loop's label), RestoreSourceNotReady (the snapshot is not
+	// ReadyToUse — the restore is DEFERRED, retried each reconcile, and is NOT
+	// a terminal
 	// rejection), RestoreRejected (the spec is malformed or the restore
 	// failed). Absent = no restore was requested and the PVC was never lost.
 	// A PVC lost with no usable checkpoint carries on with the A2 PVC-resume
@@ -2280,6 +2282,11 @@ const (
 	// not exist (the checkpoint was GC'd, or the name/iter is unknown).
 	// Terminal: the operator does not retry (the object is gone).
 	RestoreReasonSourceMissing = "RestoreSourceMissing"
+	// RestoreReasonSourceUntrusted: a VolumeSnapshot with the name of the
+	// fork's source checkpoint exists, but it does not carry the source Loop's
+	// label, so Coxswain did not take it (I123). The fork is refused, like
+	// RestoreSourceMissing, and the snapshot is not changed.
+	RestoreReasonSourceUntrusted = "RestoreSourceUntrusted"
 	// RestoreReasonCRDMissing: the named checkpoint cannot be resolved
 	// because the VolumeSnapshot CRD (snapshot.storage.k8s.io) is not
 	// installed on this cluster — so no checkpoint exists to be missing.

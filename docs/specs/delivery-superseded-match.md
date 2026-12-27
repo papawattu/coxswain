@@ -28,9 +28,12 @@ still want, and the log gives a wrong reason. They can reopen it by hand.
    branch prefix, the Loop's name, `-` and the first 8 characters of the uid. A PR
    is superseded only if its branch has the same prefix and name, then `-`, then
    exactly 8 lowercase hex characters, and nothing after them.
-2. **The bare name still counts.** A branch that is exactly the prefix and the
-   Loop's name, with no uid, is still superseded, as now. No other Loop that the
-   API created can have that branch, because the API always sets a uid.
+2. **The bare name no longer counts.** Today a branch that is exactly the prefix
+   and the Loop's name, with no uid, is superseded too. That can hit another
+   Loop: Loop `x` with a uid that starts with `5bcd63e7` has the branch
+   `x-5bcd63e7`, which is the bare name of a Loop called `x-5bcd63e7`. The API
+   always sets a uid, so no Loop on a cluster makes a bare branch now. An open PR
+   on an old bare branch stays open, and someone closes it by hand.
 3. **The Loop's own current branch is never closed,** as now.
 4. **When in doubt, leave the PR open.** An extra open PR costs less than a closed
    one that someone needs.
@@ -52,22 +55,26 @@ still want, and the log gives a wrong reason. They can reopen it by hand.
 1. Loop `x` delivers while an open PR has the branch `x-2-<8 hex>`. That PR stays
    open, and no log line, Event or PR text calls it superseded.
 2. An open PR from an earlier Loop `x` (branch `x-<8 other hex>`) is still closed
-   and still reported. So is one with the bare branch `x`.
+   and still reported. One with the bare branch `x` stays open.
 3. Loop `x` delivers while a Loop named `x-5bcd63e7` has an open PR (branch
-   `x-5bcd63e7-<8 hex>`). That PR stays open.
+   `x-5bcd63e7-<8 hex>`). That PR stays open. The other way round: Loop
+   `x-5bcd63e7` delivers while Loop `x` has an open PR with the branch
+   `x-5bcd63e7`. That PR stays open too.
 4. Criteria 1 to 3 also hold with a custom `spec.delivery.branchPrefix`. A
    character in the prefix or the name that is special in a pattern, such as
    `.`, matches only itself.
 5. The specs run the real generated script. With the old `startswith` check put
-   back, the specs for criteria 1 and 3 fail. The PR gives the exact diff, the
-   command and its output.
+   back, the specs for criterion 1 and the first case of criterion 3 fail. With
+   only the bare-name match put back, the spec for the second case of criterion 3
+   fails. The PR gives each exact diff, the command and its output.
 6. A kind run with a build of the fix: `x-2` delivers, then `x` delivers to the
    same repo, and both PRs are open afterwards. Then `x` is deleted, created again
    and delivers: its first PR is closed and the PR of `x-2` is still open. The
    evidence is in `.samples/` with a `# sha:` header.
 7. The old wording ("starts with", "carrying this Loop name's delivery-branch
    prefix") is corrected in `internal/` and `docs/`. The PR pastes the grep with a
-   positive control (D88).
+   positive control (D88). The comment on `deliverBranchName` that calls uids
+   "15-char lowercase alphanumerics" (line 460) is corrected as well.
 
 ## Release
 

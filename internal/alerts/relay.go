@@ -17,6 +17,7 @@ package alerts
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"slices"
@@ -631,6 +632,10 @@ func (r *Relay) pruneFollowers(current map[string]struct{}) {
 // (the anchor) proves the boundary was covered — it is a resync, not a gap,
 // and the gap is not latched. Every re-attach logs one V(1) outcome line
 // (resynced / gap), including a clean EOF.
+// T-128: a re-read never emits a line again that an earlier attach accepted.
+// The resync ends the boundary filter, but the lines after the anchor can be
+// out-of-order lines that were accepted before the stream ended; the emitted
+// index skips them.
 func (r *Relay) follow(ctx context.Context, peer Peer) {
 	log := r.log().WithValues("pod", peer.Namespace+"/"+peer.Pod, "container", peer.Container)
 	retry := r.Retry
@@ -649,6 +654,16 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 	// and the re-attach is a resync, not a gap. It is updated wherever
 	// since/sinceAtMax advance.
 	var anchor string
+	// emitted is the T-128 index: the hash of every raw line this follower
+	// accepted, with the attach that accepted it first. A line from an EARLIER
+	// attach is a re-read, so it is skipped. An identical line within ONE attach
+	// is not a re-read: the proxies stamp their records to the second, so two
+	// requests in one second can give identical lines, and both count. The one
+	// tie is a new line identical to a line of an earlier attach: it is skipped,
+	// which can only undercount. The index lives as long as the follower,
+	// because a disconnect, and so the re-read window, has no upper bound.
+	emitted := map[[sha256.Size]byte]int{}
+	attach := 0
 	attached := false
 	for {
 		if ctx.Err() != nil {
@@ -671,6 +686,7 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 			continue
 		}
 		attached = true
+		attach++
 		r.attachedNow(ctx, peer)
 		// gapPending: this is a RE-attach (since != nil) and the first line
 		// that is not a replay decides whether the window is provable. The rule
@@ -764,6 +780,16 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 					gapPending = false
 					log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
 				}
+			}
+			lineHash := sha256.Sum256(scanner.Bytes())
+			first, seen := emitted[lineHash]
+			if seen && first < attach {
+				// T-128: an earlier attach accepted this line, so it is
+				// already emitted and counted.
+				continue
+			}
+			if !seen {
+				emitted[lineHash] = attach
 			}
 			if since == nil || al.Time.After(*since) {
 				// MAX update: KubeArmor lines are out of order (D118), so a

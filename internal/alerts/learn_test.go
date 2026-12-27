@@ -344,3 +344,37 @@ func TestRelayLearnSummaryMatchesTheEmittedLine(t *testing.T) {
 		t.Errorf("the summary record's iteration = %q, want the joined status value 3 (the same join emit uses)", sum.Iteration)
 	}
 }
+
+// TestRelayLearnSummaryCountsAResyncedLineOnce is T-128 AC5: the learn summary
+// counts occurrences, and `cox policy suggest` reads them. A line that a resync
+// reads again is the same occurrence, so its Count must stay at one.
+//
+// Mutation: remove the emitted-index check in follow → the out-of-order line's
+// Count grows on every re-attach and this fails.
+func TestRelayLearnSummaryCountsAResyncedLineOnce(t *testing.T) {
+	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	src := &scriptedSource{attaches: []attachment{{lines: []string{
+		kubeArmorFileLine(base.Add(2*time.Second), "/data/anchor"),
+		kubeArmorFileLine(base.Add(time.Second), "/data/late"),
+	}}}}
+	relay := f62NewRelay(src)
+	relay.Attributor = &fakeAttributor{
+		pods: map[string][2]string{
+			f62Sandbox + "/l1-sandbox":     {f62LoopNS, f62LoopName},
+			f62Sandbox + "/" + f62SandboxP: {f62LoopNS, f62LoopName},
+		},
+		uids: map[string]types.UID{f62LoopNS + "/" + f62LoopName: f62UID},
+	}
+	holder := startTestRelay(t, relay)
+
+	waitReattachCycles(t, src, 3)
+	recs, _, ok := holder.LearnSummary(f62UID)
+	if !ok || len(recs) != 2 {
+		t.Fatalf("summary = %d entries (ok=%v), want the two files", len(recs), ok)
+	}
+	for _, rec := range recs {
+		if rec.Count > 1 {
+			t.Errorf("%s: Count = %d after the resyncs, want one occurrence", rec.Target, rec.Count)
+		}
+	}
+}

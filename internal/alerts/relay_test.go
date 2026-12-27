@@ -629,8 +629,8 @@ func TestRelayReplayedLineIsNotCountedTwice(t *testing.T) {
 	}
 }
 
-// TestRelayBoundaryDedupIgnoresEarlierLines is I242: the max-update else
-// branch adds a line to sinceAtMax ONLY at the max instant. A line strictly
+// TestRelayBoundaryDedupIgnoresEarlierLines is I242: only a line at the max
+// instant can become the anchor. A line strictly
 // earlier than the max (out of order, D118) is not a replay candidate, and a
 // NEW line at the boundary instant is a new alert, not a replay.
 //
@@ -656,8 +656,7 @@ func TestRelayBoundaryDedupIgnoresEarlierLines(t *testing.T) {
 	if !ok {
 		t.Fatalf("no snapshot for the Loop")
 	}
-	// I242: the earlier Allow line is not in sinceAtMax (it is below the max),
-	// so it cannot be wrongly deduped on a re-read; only the t2 lines are.
+	// I242: the earlier Allow line does not move the re-attach point back.
 	if since := src.sinceAt(1); since == nil || !since.Equal(t2) {
 		t.Errorf("re-attach since = %v, want the max instant %v", since, t2)
 	}
@@ -1311,8 +1310,8 @@ func TestRelayKeepsOutOfOrderLines(t *testing.T) {
 // pre-boundary out-of-order line IS still skipped as a possible replay — is
 // pinned by TestRelayReattachGapSkipsPreBoundaryOutOfOrder.
 //
-// Mutation: skip a boundary-time line that is not in the re-read set (drop the
-// boundarySeen dedup) → the replay of C is emitted twice; or filter every
+// Mutation: accept a boundary-time line that is in the index (drop the "seen"
+// case in replayState.admit, and the index check after it) → the replay of C is emitted twice; or filter every
 // line strictly after since (the pre-D118 defect) → A' is dropped again and
 // this fails; or drop the anchor check → the resync never happens and the
 // gap latches (the ADR-0016 specs catch that).
@@ -1520,7 +1519,7 @@ func waitReattachCycles(t *testing.T, src *scriptedSource) {
 // and 6 come after the anchor. They were emitted before, so they must not be
 // emitted again.
 //
-// Mutation: remove the emitted-index check in follow → lines 5 and 6 are
+// Mutation: remove the index check at the end of replayState.admit → lines 5 and 6 are
 // emitted again on every cycle and this fails.
 func TestRelayStaticResyncEmitsEachLineOnce(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "kubearmor-out-of-order.jsonl"))
@@ -1567,7 +1566,7 @@ func TestRelayStaticResyncEmitsEachLineOnce(t *testing.T) {
 // line that is earlier than the anchor's time. The new line is accepted, and
 // across repeated resyncs every line is counted and emitted exactly once.
 //
-// Mutation: remove the emitted-index check → the old lines are counted again;
+// Mutation: remove the index check at the end of replayState.admit → the old lines are counted again;
 // or skip every line earlier than the boundary after the resync → the new line
 // is lost. Both fail this spec.
 func TestRelayResyncCountsNewOutOfOrderLineOnce(t *testing.T) {
@@ -1619,8 +1618,8 @@ func TestRelayCountsIdenticalLinesOfOneAttach(t *testing.T) {
 	if len(lines) != 2 || lines[0] != lines[1] {
 		t.Fatalf("the fixture must hold two identical lines, got %d", len(lines))
 	}
-	// A later line keeps the pair off the boundary instant, so the index (not
-	// boundarySeen) is what decides on the re-read.
+	// A later line keeps the pair off the boundary instant, so the index check
+	// after the filter is what decides on the re-read.
 	later := strings.Replace(lines[0], "2026-12-06T22:41:39Z", "2026-12-06T22:41:40Z", 1)
 	// The anchor comes first in the file and the pair after it.
 	src := &scriptedSource{attaches: []attachment{{lines: []string{later, lines[0], lines[1]}}}}

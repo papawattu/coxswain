@@ -1601,10 +1601,26 @@ Four states, four different meanings:
   smaller one); with a count above 0 it reports `True` with an "at least N"
   lower bound (ADR-0016). A re-attach whose re-read does contain the last
   accepted alert is a resync, not a gap, and recovers without an operator
-  restart.
+  restart. The other cause is the limit of remembered lines, described below.
 - `AuditStreamUndecodable` — a run of lines it could not decode (the engine's
   alert format changed, or the stream is not the one it expected).
 - `AuditStreamNoAlerts` — the engine's log is readable but no KubeArmor alert line has arrived from that node yet (D111). Usually KubeArmor is running with `logPath=none`; see "No KubeArmor line ever arrives" below.
+
+**The operator logs `Alert relay reached its limit of remembered lines`.** The
+relay remembers the lines it accepted, so that a re-attach does not count them
+again. It remembers at most 5,000 lines per followed container and forgets them
+when a later line arrives. The log line names the followed pod and appears once
+for each followed container. It means that more than 5,000 lines arrived without
+a later time, for example because the node's clock jumped, or in the first
+seconds after the relay attached.
+
+- While the stream stays attached, nothing is lost and the count is exact.
+- If the stream re-attaches before a later line arrives, the relay cannot tell a
+  new line from one it already counted. It skips those lines and reports
+  `AuditStreamGap`. The count is then a **lower bound**: at least that many
+  actions were blocked, and there may be more. It is never too high.
+- A gap does not clear for that Loop. For a KubeArmor agent pod it applies to
+  every Loop with a sandbox on that node.
 
 **No KubeArmor line ever arrives.** The relay follows the KubeArmor agent
 pods' stdout, and the agent writes alerts there only with `logPath=stdout` —

@@ -102,6 +102,18 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+# SKIP_DOCKER=1 leaves the steps that need a Docker daemon out of `make test` and
+# `make lint`. CI sets it on the self-hosted runners, which have no Docker, and
+# runs `make docker-checks` on a GitHub-hosted runner instead.
+SKIP_DOCKER ?=
+docker_step = $(if $(SKIP_DOCKER),@echo "SKIP_DOCKER: skipping $(1) (run: make docker-checks)",$(MAKE) $(1))
+
+.PHONY: docker-checks
+docker-checks: ## The Docker-only steps of `make test` and `make lint`.
+	$(MAKE) agent-image-package-test
+	$(MAKE) standard-agent-runtime-test
+	$(MAKE) standard-agent-runtime-lint
+
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# F20: the shipped-manifest guard (F19) runs first so a dropped --memory-writer-image fails fast.
@@ -122,7 +134,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# T-95: the built standard-agent image ships the production package (the coding fixture,
 	@# SA2b/I289), not the hello test fixture (T-9): the Dockerfile packs it, the built image's
 	@# __meta.packageId is its name, the entrypoint selftests, and hello is absent (docker-only).
-	$(MAKE) agent-image-package-test
+	$(call docker_step,agent-image-package-test)
 	@# F72 review F6: the evil-agent e2e's verdict gate and preflight self-test (bash + coreutils only,
 	@# no cluster, ~2 s). The gate exists to make the e2e's exit code mean something, so it must be
 	@# seen to pass in PR CI, not only on a human-invoked e2e target.
@@ -137,7 +149,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit (T-99: env-overridable via TEST_PKG_TIMEOUT, default 20m unchanged).
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
-	$(MAKE) standard-agent-runtime-test
+	$(call docker_step,standard-agent-runtime-test)
 
 # I3: the runner is a separate Go module (runner/go.mod); the root `go list ./...`
 # skips it. Test it explicitly so `make test` covers both modules.
@@ -221,7 +233,7 @@ lint: golangci-lint ## Run golangci-lint linter
 	@tracked_gnosis=$$(git ls-files '.gnosis/' 2>/dev/null); if [ -n "$$tracked_gnosis" ]; then echo "Error: .gnosis/ files are tracked (I68: knowledge dirs are never committed):"; echo "$$tracked_gnosis"; exit 1; fi
 	"$(GOLANGCI_LINT)" run
 	cd runner && "$(GOLANGCI_LINT)" run
-	$(MAKE) standard-agent-runtime-lint
+	$(call docker_step,standard-agent-runtime-lint)
 	@# I51: shellcheck the hack scripts (shellcheck is preinstalled on
 	@# ubuntu-latest; fail clearly if it is missing elsewhere).
 	@command -v shellcheck >/dev/null 2>&1 || { echo "Error: shellcheck is not installed (apt install shellcheck)"; exit 1; }

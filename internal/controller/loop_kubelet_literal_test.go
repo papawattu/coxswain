@@ -112,7 +112,7 @@ func TestJudgeReadsGoalAndChecksAsWritten(t *testing.T) {
 }
 
 func TestPlanFeedbackIsAsWritten(t *testing.T) {
-	cmd := phaseInitCommand(coxv1alpha1.LoopPhasePlanning, 0, 1, "", dollarText)
+	cmd := phaseInitCommand(coxv1alpha1.LoopPhasePlanning, 0, 1, "", dollarText, "")
 	got := kubeletRewrite(cmd[len(cmd)-1], map[string]string{"HOME": "/scratch"})
 	if want := "--plan-feedback=" + dollarText; got != want {
 		t.Fatalf("got %q, want %q", got, want)

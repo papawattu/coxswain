@@ -1520,6 +1520,8 @@ func resetAfterRollback(loop *coxv1alpha1.Loop, iteration int, verifiedCommit st
 	if loop.Status.Verify != nil {
 		loop.Status.Verify.InfraAttempts = 0
 		loop.Status.Verify.InfraJobUID = ""
+		// T-119: the failed check describes the discarded work.
+		loop.Status.Verify.LastCheckFailure = ""
 	}
 	loop.Status.Iteration = iteration
 	loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying

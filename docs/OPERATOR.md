@@ -1289,10 +1289,24 @@ The runner reports its phase claim through the agent container's
 **termination message**, which the operator reads with a plain pod `Get`
 (`readPhaseClaimFromTerminationMessage`); there is no `pods/exec` grant and
 the operator never execs into the sandbox (0004-A1 rows 2–3; 0005-A1 row 2).
-Verify failures feed back to the next iteration via the check container's
-termination message (`verifyFailureSummary` on
-`status.verify.lastFailureSummary`); the operator has no `pods/log` grant
-and reads no pod logs (0005-A1 row 8).
+Verify failures feed back to the next run via the check container's
+termination message; the operator has no `pods/log` grant and reads no pod
+logs (0005-A1 row 8). What the agent receives depends on
+`spec.verify.onVerifyFail`:
+
+- **`Implement`** (the default): the next implementing prompt ends with a
+  `PREVIOUS ATTEMPT: VERIFY FAILED` section. It holds the failed check's
+  command as written in the spec, its exit code and the end of its output (at
+  most 2048 bytes), and is marked as data, not instructions. The same text is on
+  `status.verify.lastCheckFailure`, so
+  `kubectl get loop <loop> -o jsonpath='{.status.verify.lastCheckFailure}'`
+  shows what the agent was told. The sandbox reads it from
+  `.coxswain/verify-feedback`. A new failure replaces it; a passing verify, a
+  re-plan or a rollback clears it. Verify infrastructure failures are not the
+  agent's and are not sent.
+- **`Plan`**: the failure goes to the next planning prompt instead
+  (`verifyFailureSummary` on `status.verify.lastFailureSummary`, through
+  `.coxswain/plan-feedback`).
 
 ### Known gaps (stated here so they are not missed)
 

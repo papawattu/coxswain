@@ -238,6 +238,9 @@ const (
 	// signal).
 	coxPlanHashFile     = "plan-hash"
 	coxPlanFeedbackFile = "plan-feedback"
+	// coxVerifyFeedbackFile (T-119) carries the failed check to the next
+	// Implementing run, as plan-feedback does for Planning.
+	coxVerifyFeedbackFile = "verify-feedback"
 	// gotmpDir (F13) is the Go build temp dir the operator creates on the
 	// workspace PVC and points the agent's GOTMPDIR at (see the agentEnv
 	// comment above: the original F13 location /workspace/.gotmp leaked
@@ -2948,7 +2951,7 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		Name:      phaseInitContainerName,
 		Image:     r.memoryWriterImage(),
 		Resources: sandboxInitResources(),
-		Command:   phaseInitCommand(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback),
+		Command:   phaseInitCommand(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback, verifyFeedback(loop)),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: workspaceVolumeName, MountPath: agentWorkspaceMount},
 		},
@@ -7693,10 +7696,10 @@ func kubeletLiteral(s string) string {
 // coxswain-memory-write pattern); its path is the operator-owned KAP exec
 // entry (policy.InitBinaryPath) the enforcer adds to the pod-wide process
 // allowlist when the user's exec list is non-empty.
-func phaseInitCommand(desiredPhase coxv1alpha1.LoopPhase, iteration, planAttempt int, planHash, planFeedback string) []string {
+func phaseInitCommand(desiredPhase coxv1alpha1.LoopPhase, iteration, planAttempt int, planHash, planFeedback, verifyFeedback string) []string {
 	// The --flag=value form: a value that starts with a dash (a user
 	// rejection reason) is still the flag's value, not a flag name.
-	return []string{
+	command := []string{
 		policy.InitBinaryPath, "phase-init",
 		"--dest=" + agentWorkspaceMount,
 		"--phase=" + string(desiredPhase),
@@ -7705,6 +7708,12 @@ func phaseInitCommand(desiredPhase coxv1alpha1.LoopPhase, iteration, planAttempt
 		"--plan-hash=" + planHash,
 		"--plan-feedback=" + kubeletLiteral(planFeedback),
 	}
+	// T-119: only when there is something to say. The binary removes the file
+	// without the flag, and the pod of a Loop with no failed check is unchanged.
+	if verifyFeedback != "" {
+		command = append(command, "--verify-feedback="+kubeletLiteral(verifyFeedback))
+	}
+	return command
 }
 
 // proxyImage returns the model proxy pod image. It is the reconciler's

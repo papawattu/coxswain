@@ -14,7 +14,7 @@
 //
 //	coxswain-init phase-init --dest /workspace \
 //	    --phase <status.desiredPhase> --iteration <n> --plan-attempt <n> \
-//	    [--plan-hash <sha>] [--plan-feedback <text>]
+//	    [--plan-hash <sha>] [--plan-feedback <text>] [--verify-feedback <text>]
 //
 //	coxswain-init memory-copy-in --src /memory --dest /workspace/.coxswain/memory
 //
@@ -68,6 +68,8 @@ func phaseInit(args []string) error {
 	planAttempt := fs.Int("plan-attempt", 0, "status.planAttempt")
 	planHash := fs.String("plan-hash", "", "the plan's SHA-256 (empty value removes the plan-hash file)")
 	planFeedback := fs.String("plan-feedback", "", "the rejection reason (empty value removes the plan-feedback file)")
+	verifyFeedback := fs.String("verify-feedback", "",
+		"the failed check for an Implementing run (empty value removes the verify-feedback file)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -75,12 +77,13 @@ func phaseInit(args []string) error {
 		return fmt.Errorf("--dest is required")
 	}
 	if err := initcmds.ApplyPhaseInit(initcmds.PhaseInitValues{
-		Dest:         *dest,
-		Phase:        *phase,
-		Iteration:    *iteration,
-		PlanAttempt:  *planAttempt,
-		PlanHash:     *planHash,
-		PlanFeedback: *planFeedback,
+		Dest:           *dest,
+		Phase:          *phase,
+		Iteration:      *iteration,
+		PlanAttempt:    *planAttempt,
+		PlanHash:       *planHash,
+		PlanFeedback:   *planFeedback,
+		VerifyFeedback: *verifyFeedback,
 	}); err != nil {
 		return err
 	}

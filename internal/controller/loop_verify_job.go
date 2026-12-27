@@ -52,6 +52,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -3006,6 +3007,53 @@ func verifyFailureSummary(pod *corev1.Pod, failedCheck string, checkExitCode int
 			}
 			break
 		}
+	}
+	return s
+}
+
+// setLastCheckFailure records, or with "" clears, the failure the next
+// Implementing run is told about (T-119).
+func setLastCheckFailure(loop *coxv1alpha1.Loop, text string) {
+	if loop.Status.Verify == nil {
+		if text == "" {
+			return
+		}
+		loop.Status.Verify = &coxv1alpha1.VerifyStatus{}
+	}
+	loop.Status.Verify.LastCheckFailure = text
+}
+
+// checkFailureText is what the next Implementing run is told about a failed
+// verify step (T-119): the check's command, its exit code and the end of its
+// output. The command and not the check-<k> name, because the prompt's own list
+// of checks counts from 1. The artifact step is the operator's, so it has a
+// name and no command.
+func (r *LoopReconciler) checkFailureText(loop *coxv1alpha1.Loop, pod *corev1.Pod, failedCheck string, exitCode int32) string {
+	what := "Operator step: " + failedCheck
+	for i, command := range loop.Spec.Verify.AcceptanceChecks {
+		if failedCheck == fmt.Sprintf("check-%d", i) {
+			what = "Check command:\n" + command
+			break
+		}
+	}
+	text := fmt.Sprintf("%s\nExit code: %d\n", what, exitCode)
+	output, _ := r.readCheckOutputSeam(pod, failedCheck)
+	if output == "" {
+		return text + "Output: none\n"
+	}
+	return text + fmt.Sprintf("Output (the end, at most %d bytes):\n", verifyFailureSummaryTailCap) +
+		lastBytes(output, verifyFailureSummaryTailCap)
+}
+
+// lastBytes returns at most the last n bytes of s, without splitting a UTF-8
+// rune.
+func lastBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[len(s)-n:]
+	for s != "" && !utf8.RuneStart(s[0]) {
+		s = s[1:]
 	}
 	return s
 }

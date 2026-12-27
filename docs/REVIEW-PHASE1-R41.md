@@ -413,7 +413,7 @@ pi3 role could not verify read-only (anything on `kind-coxswain`) say so explici
   **Acceptance:** the sentence says which shape it describes, and a reader can check it against the
   phase advance at `loop_controller.go:677-684` and S1's fresh-Loop spec.
 
-- [ ] **I160: a transition-gated Warning re-fires on every retry when the pass errors before the status write**
+- [x] **I160: a transition-gated Warning re-fires on every retry when the pass errors before the status write** (`7041766` (#609))
 
   **Where — three sites, one mechanism** ("a surface sets the condition in memory and emits on the *observed*
   transition; a pass that writes no status leaves the transition unrecorded, so the next pass observes it

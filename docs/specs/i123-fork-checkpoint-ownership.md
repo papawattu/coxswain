@@ -48,9 +48,10 @@ None of this was seen in a run. It comes from reading the code.
    with its own reason, `RestoreSourceUntrusted`. The snapshot exists, so
    "does not exist" would be untrue.
 4. **One label key per snapshot stays.** Two forks that start from one snapshot
-   at the same time still overwrite each other's label. That window is short and
-   the label is a safety net, so it is an accepted limit. Say so in the code
-   comment.
+   at the same time still overwrite each other's label. The window is usually
+   short, but it lasts as long as a fork's volume create keeps failing. The limit
+   is accepted, because each retry sets the label again. Give that reason in the
+   code comment.
 
 ## Acceptance criteria
 
@@ -58,7 +59,9 @@ None of this was seen in a run. It comes from reading the code.
    or the label of another Loop. The `Restore` condition is `False`, reason
    `RestoreSourceUntrusted`, and its message names the snapshot and the source
    Loop. One Warning Event is emitted, and a second reconcile emits no other.
-   No workspace volume is created.
+   No workspace volume is created. The label is checked before readiness: a
+   snapshot without the right label that is also not ready gives
+   `RestoreSourceUntrusted`, not `RestoreSourceNotReady`.
 2. **The refused snapshot is unchanged.** Its labels and `resourceVersion` are
    the same before and after, also after the fork is deleted.
 3. **A normal fork still works**, including when the source Loop is deleted and
@@ -68,22 +71,33 @@ None of this was seen in a run. It comes from reading the code.
 4. **A fork removes only its own label.** With the label set to another fork's
    name, completing or deleting this fork leaves the label in place.
 5. **Cleanup deletes only the snapshot it checked.** Both deletes (the retention
-   cleanup and the finalizer) send the UID that was read as a precondition. A
-   spec replaces the snapshot between the check and the delete: the new
-   snapshot survives. The retention cleanup keeps the status entry and tries
-   again.
+   cleanup and the finalizer) send the UID that was read as a precondition. For
+   each delete, a spec replaces the snapshot between the check and the delete.
+   The new snapshot has no Loop label.
+   - Retention cleanup: the new snapshot survives this pass and the next one. The
+     pass with the UID conflict keeps the status entry. The next pass drops the
+     entry with `CheckpointEntryUntrusted`.
+   - Finalizer: the conflict keeps the finalizer, and the next pass lists the
+     snapshots again. The new snapshot is not in that list, so it survives and
+     the finalizer can finish.
+
+   A new snapshot that does carry this Loop's label is this Loop's checkpoint.
+   The next pass may delete it.
 6. **A failed ownership read is logged** with the snapshot, the Loop and the
    error, at each place that decides on it. It still leads to no decision (I49).
-7. **Without the VolumeSnapshot CRD, no status entry is dropped** by the
-   retention cleanup. If `main` already behaves this way, add only the spec and
-   say so in the PR.
+7. **Without the VolumeSnapshot CRD, a reconcile drops no status entry.** `main`
+   already behaves this way, because `ensureCheckpoint` returns before the
+   cleanup. Add only a spec that goes through the reconcile. A direct call of
+   `applyCheckpointRetention` without the CRD is not covered.
 8. **Mutations**, each with the exact diff, the focus command and its output:
    (a) remove the label check: criterion 1 fails; (b) remove the value
    comparison: criterion 4 fails; (c) remove the UID precondition: criterion 5
    fails.
 9. **Docs:** `docs/TROUBLESHOOTING.md` has an entry for
    `RestoreSourceUntrusted`: what you see, why, and what to do. The fork section
-   of `docs/QUICKSTART.md` gets one sentence on the rule.
+   of `docs/QUICKSTART.md` gets one sentence on the rule. `docs/UPGRADE.md` says
+   that a fork from a snapshot without the source Loop's label worked before and
+   is now refused.
 10. `make test` and `make lint` pass.
 
 No kind run is needed if the change adds no RBAC rule and touches no pod script.

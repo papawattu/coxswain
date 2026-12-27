@@ -762,6 +762,24 @@ and surfaces nothing; and if the operator's own Events read fails
 (`SandboxEventsUnreadable` Warning Event, repeated once every 5 minutes while
 the read keeps failing) the mount case is not bounded until it works.
 
+### `AgentFailed=True` / `CreateContainerConfigError` — a sandbox container cannot be configured
+
+**What you see:** the Loop has `AgentFailed=True` with reason
+`CreateContainerConfigError` and the kubelet's message, for example
+`secret "x" not found`. Each attempt gives one `SandboxRetry` Event. After three
+attempts the Loop is `Failed` with reason `SandboxFailed`.
+
+**What it means:** the kubelet cannot build the container's configuration. The
+kubelet tries again by itself, so the operator waits 60 seconds. This time starts
+when the operator first sees the error on the pod, not when the pod is created.
+`status.agent.configErrorSince` shows the start, and
+`status.agent.configErrorPodUID` shows the pod. A new pod gets a new 60 seconds,
+and so does an error that went away and came back. An image name that cannot be
+parsed (`InvalidImageName`) counts at once.
+
+**What to do:** fix what the message names, then run `kubectl cox retry <loop>` if
+the Loop is already `Failed`.
+
 ### `SandboxFenceNotReady=True` / `FenceNotReady` — the sandbox's NetworkPolicy never took effect
 
 **What you see:** the Loop has `SandboxFenceNotReady=True` with reason

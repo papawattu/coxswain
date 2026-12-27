@@ -25,6 +25,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -125,7 +126,7 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 		return sb
 	}
 
-	// f48ePlantFailedPod models the two controllers envtest does not run: the
+	// f48ePlantPod and f48ePlantFailedPod model the two controllers envtest does not run: the
 	// sandbox controller (which creates the pod for the Sandbox the operator
 	// just made) and the kubelet (which fails it). The ownerReference UID is
 	// what sandboxFailure's F14 guard requires (metav1.IsControlledBy against
@@ -139,7 +140,7 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 	// Sandbox's name) and envtest runs no garbage collector, while on a real
 	// cluster the Sandbox delete's background propagation removes the pod
 	// (DeleteSandboxForRetry). Deleting it is the faithful model.
-	f48ePlantFailedPod := func(ns, name string) *sandboxv1beta1.Sandbox {
+	f48ePlantPod := func(ns, name string, status corev1.PodStatus) *sandboxv1beta1.Sandbox {
 		sb := f48eSandbox(ns, name)
 		old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: sandboxName(name)}}
 		if err := k8sClient.Delete(ctx, old); err != nil && !apierrors.IsNotFound(err) {
@@ -157,16 +158,20 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent", Image: "example.com/cox-agent:v1"}}},
 		}
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		// Create does not set status in envtest, so it goes through the status
+		// subresource.
+		pod.Status = status
+		Expect(k8sClient.SubResource("status").Update(ctx, pod)).To(Succeed())
+		return sb
+	}
+	f48ePlantFailedPod := func(ns, name string) *sandboxv1beta1.Sandbox {
 		// A storable, non-empty reason (F89/F89b own the empty/unstorable
-		// shapes). Create does not set status in envtest, so it goes through
-		// the status subresource.
-		pod.Status = corev1.PodStatus{
+		// shapes).
+		return f48ePlantPod(ns, name, corev1.PodStatus{
 			Phase: corev1.PodFailed,
 			ContainerStatuses: []corev1.ContainerStatus{{Name: "agent",
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}}},
-		}
-		Expect(k8sClient.SubResource("status").Update(ctx, pod)).To(Succeed())
-		return sb
+		})
 	}
 
 	// f48eRetryAttempts counts the per-attempt retry Events
@@ -288,6 +293,172 @@ var _ = Describe("F48e: the sandbox infra count accumulates across the operator'
 		Expect(second.Status.Agent.InfraAttempts).To(Equal(int32(2)),
 			"the UID guard skips a re-read; it does not reset the count")
 		Expect(second.Status.Agent.InfraEpisode).To(Equal(sandboxRunKey(second)))
+	})
+
+	// T-146 (I120 c): the grace of a CreateContainerConfigError runs from the
+	// first time the operator saw it on this pod, not from the pod's creation.
+
+	// t146Waiting is a Pending pod whose agent container waits for this reason.
+	t146Waiting := func(reason string) corev1.PodStatus {
+		return corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "agent",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: `secret "x" not found`}}}},
+		}
+	}
+	t146SetPodStatus := func(ns, name string, status corev1.PodStatus) {
+		pod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: sandboxName(name)}, pod)).To(Succeed())
+		pod.Status = status
+		Expect(k8sClient.SubResource("status").Update(ctx, pod)).To(Succeed())
+	}
+	t146Attempts := func(loop *cov.Loop) int32 {
+		if loop.Status.Agent == nil {
+			return 0
+		}
+		return loop.Status.Agent.InfraAttempts
+	}
+	// t146Setup returns a Loop with its first Sandbox, and a reconciler whose
+	// clock is moved with *clock. The clock starts 10 minutes ahead, so every
+	// pod is far older than the grace when the operator first looks at it.
+	t146Setup := func(prefix, name string) (string, *LoopReconciler, *time.Time, *record.FakeRecorder) {
+		ns := f48eNS(prefix)
+		rec := record.NewFakeRecorder(64)
+		r := f48eReconciler(rec)
+		f48eCreateLoop(ns, name)
+		f48ePrimeProxy(r, f48eGet(ns, name))
+		f48eReconcile(r, ns, name) // bootstrap: Sandbox #1
+		clock := new(time.Time)
+		*clock = time.Now().Add(10 * time.Minute)
+		r.now = func() metav1.Time { return metav1.NewTime(*clock) }
+		return ns, r, clock, rec
+	}
+
+	It("T-146: a config error that just appeared on an old pod decides nothing, and counts after 60 s, also across an operator restart", func() {
+		const name = "t146-a"
+		ns, r, clock, rec := t146Setup("t146-grace", name)
+
+		By("the pod is old and in progress")
+		sb := f48ePlantPod(ns, name, t146Waiting("PodInitializing"))
+		f48eReconcile(r, ns, name)
+		Expect(t146Attempts(f48eGet(ns, name))).To(BeZero())
+
+		By("the error appears now")
+		t146SetPodStatus(ns, name, t146Waiting(sandboxConfigErrorReason))
+		f48eReconcile(r, ns, name)
+		got := f48eGet(ns, name)
+		Expect(t146Attempts(got)).To(BeZero(), "the error is new: no decision")
+		Expect(conditionTruePresent(got, cov.AgentFailedCondition)).To(BeFalse())
+		Expect(f48eSandbox(ns, name).UID).To(Equal(sb.UID), "the Sandbox is not recreated")
+		Expect(got.Status.Agent).NotTo(BeNil())
+		Expect(got.Status.Agent.ConfigErrorSince).NotTo(BeNil(), "the first time is saved in the status")
+		first := got.Status.Agent.ConfigErrorSince.DeepCopy()
+		Expect(first.Unix()).To(Equal(clock.Unix()))
+
+		By("one second before the grace ends")
+		*clock = first.Add(sandboxConfigErrorGrace - time.Second)
+		f48eReconcile(r, ns, name)
+		got = f48eGet(ns, name)
+		Expect(t146Attempts(got)).To(BeZero())
+		Expect(got.Status.Agent.ConfigErrorSince.Equal(first)).To(BeTrue(), "a later look does not move the first time")
+
+		By("the operator restarts, and the grace ends")
+		*clock = first.Add(sandboxConfigErrorGrace)
+		restarted := f48eReconciler(rec)
+		restarted.now = r.now
+		f48eReconcile(restarted, ns, name)
+		got = f48eGet(ns, name)
+		Expect(t146Attempts(got)).To(Equal(int32(1)), "60 s after the first time the error counts")
+		Expect(got.Status.Agent.InfraSandboxUID).To(Equal(string(sb.UID)))
+		Expect(f48eRetryAttempts(rec)).To(Equal(map[int]int{1: 1}))
+	})
+
+	It("T-146: a new pod and an error that came back each start a new grace", func() {
+		const name = "t146-b"
+		ns, r, clock, _ := t146Setup("t146-new", name)
+		f48ePlantPod(ns, name, t146Waiting(sandboxConfigErrorReason))
+		f48eReconcile(r, ns, name)
+		firstUID := f48eGet(ns, name).Status.Agent.ConfigErrorPodUID
+		Expect(firstUID).NotTo(BeEmpty())
+
+		By("another pod of the same Sandbox has the error, 61 s later")
+		*clock = clock.Add(sandboxConfigErrorGrace + time.Second)
+		f48ePlantPod(ns, name, t146Waiting(sandboxConfigErrorReason))
+		f48eReconcile(r, ns, name)
+		got := f48eGet(ns, name)
+		Expect(t146Attempts(got)).To(BeZero(), "the old pod's time does not count for the new pod")
+		Expect(got.Status.Agent.ConfigErrorPodUID).NotTo(Equal(firstUID))
+		Expect(got.Status.Agent.ConfigErrorSince.Unix()).To(Equal(clock.Unix()))
+
+		By("the error goes away")
+		*clock = clock.Add(30 * time.Second)
+		t146SetPodStatus(ns, name, t146Waiting("PodInitializing"))
+		f48eReconcile(r, ns, name)
+		got = f48eGet(ns, name)
+		Expect(got.Status.Agent.ConfigErrorSince).To(BeNil())
+		Expect(got.Status.Agent.ConfigErrorPodUID).To(BeEmpty())
+
+		By("it comes back on the same pod, more than 60 s after the first time")
+		*clock = clock.Add(sandboxConfigErrorGrace)
+		t146SetPodStatus(ns, name, t146Waiting(sandboxConfigErrorReason))
+		f48eReconcile(r, ns, name)
+		Expect(t146Attempts(f48eGet(ns, name))).To(BeZero(), "an error that came back gets a new grace")
+
+		By("and it counts when it stays")
+		*clock = clock.Add(sandboxConfigErrorGrace)
+		f48eReconcile(r, ns, name)
+		Expect(t146Attempts(f48eGet(ns, name))).To(Equal(int32(1)))
+	})
+
+	It("T-146: an old FailedMount Event does not fail a pod whose config error is new", func() {
+		const name = "t146-m"
+		ns, r, _, _ := t146Setup("t146-mount", name)
+		f48ePlantPod(ns, name, t146Waiting(sandboxConfigErrorReason))
+		pod := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: sandboxName(name)}, pod)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Namespace: ns, Name: "t146-failedmount"},
+			InvolvedObject: corev1.ObjectReference{Kind: eventKindPod, Namespace: ns, Name: pod.Name, UID: pod.UID},
+			Type:           corev1.EventTypeWarning, Reason: "FailedMount", Message: "a mount that worked later",
+			LastTimestamp: metav1.Now(),
+		})).To(Succeed())
+
+		f48eReconcile(r, ns, name)
+		Expect(t146Attempts(f48eGet(ns, name))).To(BeZero(), "the kubelet configures containers only after the mounts")
+
+		By("control: the same Event does fail the pod when there is no config error")
+		t146SetPodStatus(ns, name, t146Waiting("ContainerCreating"))
+		f48eReconcile(r, ns, name)
+		Expect(t146Attempts(f48eGet(ns, name))).To(Equal(int32(1)))
+	})
+
+	It("T-146: three attempts that end in a config error fail the Loop, through real recreates", func() {
+		const name = "t146-c"
+		ns, r, clock, rec := t146Setup("t146-bound", name)
+		var seen []types.UID
+		for attempt := int32(1); attempt <= sandboxInfraRetries+1; attempt++ {
+			sb := f48ePlantPod(ns, name, t146Waiting(sandboxConfigErrorReason))
+			seen = append(seen, sb.UID)
+			f48eReconcile(r, ns, name)
+			got := f48eGet(ns, name)
+			Expect(t146Attempts(got)).To(Equal(attempt-1), "each new pod gets its own grace")
+			Expect(got.Status.Phase).NotTo(Equal(cov.LoopPhaseFailed))
+
+			*clock = clock.Add(sandboxConfigErrorGrace)
+			f48eReconcile(r, ns, name) // counts, and deletes the Sandbox or fails the Loop
+			Expect(t146Attempts(f48eGet(ns, name))).To(Equal(attempt))
+			if attempt <= sandboxInfraRetries {
+				f48eReconcile(r, ns, name) // recreates the Sandbox
+			}
+		}
+		Expect(uniqueSandboxUIDs(seen)).To(HaveLen(int(sandboxInfraRetries + 1)))
+		got := f48eGet(ns, name)
+		Expect(got.Status.Phase).To(Equal(cov.LoopPhaseFailed))
+		failed := findConditionFn(got.Status.Conditions, string(cov.LoopPhaseFailed))
+		Expect(failed).NotTo(BeNil())
+		Expect(failed.Reason).To(Equal(sandboxInfraFailedCondition))
+		Expect(failed.Message).To(ContainSubstring(`secret "x" not found`))
+		Expect(f48eRetryAttempts(rec)).To(Equal(map[int]int{1: 1, 2: 1}))
 	})
 })
 

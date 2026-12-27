@@ -15,7 +15,9 @@ T-131 measured it on the homelab, with 1 CPU and 4 GiB:
 - A cold `go build ./internal/controller/` was killed after about 60 seconds.
 - The same build, moved out of reach of the runner's kill, took 206 and 208
   seconds and passed.
-- Memory was not the cause. It peaked at 1.18 GB, with no out-of-memory kill.
+- Memory was not the cause. The killed build peaked at 1.18 GB, with no
+  out-of-memory kill. The builds that finished peaked at 2.87 GB, so use that
+  figure to size memory for this build.
 
 So an agent working on this repository cannot check its own build. It is not
 told why either. It sees `(exit: signal: killed)`, and in both runs it blamed
@@ -36,7 +38,9 @@ empty".
 
 1. **The default limit becomes 300 seconds.** That fits the measured cold build
    with some room. The cost: a command that hangs now wastes up to 5 minutes, not
-   1. A larger default would make that worse for everyone.
+   1. A larger default would make that worse for everyone. The build was measured
+   at 1 CPU and 4 GiB. The runner's own default is 500m CPU and 512 MiB, and we
+   have not shown that this build fits 300 seconds there.
 2. **The author can change it per Loop** with `spec.loop.shellTimeoutSeconds`,
    from 1 to 3600. It follows `spec.loop.modelTimeoutSeconds`: absent means the
    runner's default.
@@ -75,7 +79,8 @@ empty".
     request with the time-limit line in it. A second Loop, with the field absent,
     completes a command that takes more than 60 seconds.
 11. **The docs match.** `docs/OPERATOR.md` and `docs/TROUBLESHOOTING.md` give the
-    field, the default, and the cost of a high value. `docs/UPGRADE.md` says the
+    field, the default, and the cost of a high value. `docs/OPERATOR.md` also says
+    that a build with less CPU can need a higher limit. `docs/UPGRADE.md` says the
     default changed from 60 to 300 seconds, that the new CRD is needed for the
     field, and that an older runner image ignores it.
 

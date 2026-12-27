@@ -38,4 +38,7 @@ jobs:
       - name: Check linter configuration
         run: make lint-config
       - name: Run linter
+        env:
+          # No Docker on the self-hosted runners; the docker-checks job covers it.
+          SKIP_DOCKER: ${{ runner.environment == 'self-hosted' && '1' || '' }}
         run: make lint

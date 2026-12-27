@@ -62,4 +62,29 @@ jobs:
           fi
 
       - name: Running Tests
+        env:
+          # No Docker on the self-hosted runners; the docker-checks job covers it.
+          SKIP_DOCKER: ${{ runner.environment == 'self-hosted' && '1' || '' }}
         run: make test
+
+  # The steps of `make test` and `make lint` that need Docker. Only needed when
+  # those jobs run on the self-hosted runners, which skip them.
+  docker-checks:
+    if: vars.CI_RUNNER != '' && !github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+    name: docker-checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Docker-only checks
+        run: make docker-checks

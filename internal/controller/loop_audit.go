@@ -17,6 +17,7 @@ package controller
 import (
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -177,6 +178,29 @@ func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *b
 	}
 }
 
+const (
+	// shownTargetMaxBytes is the most a condition message shows of a target,
+	// shownTargetCutMarker included. The agent chooses the target, and the API
+	// server rejects the whole status update when a condition message is longer
+	// than 32768 bytes.
+	shownTargetMaxBytes = 512
+	// shownTargetCutMarker ends a target that was cut.
+	shownTargetCutMarker = "...[cut]"
+)
+
+// shownTarget limits a target to what a condition message may show, cut
+// between characters. The operator's audit line keeps the whole target.
+func shownTarget(target string) string {
+	if len(target) <= shownTargetMaxBytes {
+		return target
+	}
+	end := shownTargetMaxBytes - len(shownTargetCutMarker)
+	for end > 0 && !utf8.RuneStart(target[end]) {
+		end--
+	}
+	return target[:end] + shownTargetCutMarker
+}
+
 // blockedActionsMessage renders the healthy-stream PolicyBlocked message: the
 // number (or, at 0, that nothing was blocked), the latest target (what was
 // bounced, not only how often) and the process-wide unattributed count when the
@@ -187,7 +211,7 @@ func blockedActionsMessage(snap alerts.Snapshot) string {
 		msg = "no action has been blocked for this Loop; the engine's audit stream is healthy"
 	}
 	if snap.LatestTarget != "" && !snap.LatestAt.IsZero() {
-		msg += fmt.Sprintf("; latest target %s at %s", snap.LatestTarget, snap.LatestAt.UTC().Format(time.RFC3339))
+		msg += fmt.Sprintf("; latest target %s at %s", shownTarget(snap.LatestTarget), snap.LatestAt.UTC().Format(time.RFC3339))
 	}
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
@@ -213,7 +237,7 @@ func blockedLowerBoundMessage(snap alerts.Snapshot, reason string) string {
 		msg += "the audit stream is unavailable (the engine or its pod log cannot be read)"
 	}
 	if snap.LatestTarget != "" && !snap.LatestAt.IsZero() {
-		msg += fmt.Sprintf("; latest target %s at %s", snap.LatestTarget, snap.LatestAt.UTC().Format(time.RFC3339))
+		msg += fmt.Sprintf("; latest target %s at %s", shownTarget(snap.LatestTarget), snap.LatestAt.UTC().Format(time.RFC3339))
 	}
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)

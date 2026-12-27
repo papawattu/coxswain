@@ -48,8 +48,12 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
 ## Decisions
 
 1. **The egress proxy refuses a host longer than 253 bytes.** A DNS name cannot be
-   longer. The proxy makes this check first, before it parses the host and port and before the
-   allowlist check. The reason is `reason=host-too-long`.
+   longer. The reason is `reason=host-too-long`. The proxy makes two checks, both
+   before the allowlist check:
+   - Before it splits host and port, it refuses a target longer than 259 bytes. That is
+     253 bytes, a colon and a 5-digit port. This also stops a very long port.
+   - After the split, it refuses a host longer than 253 bytes. If the split fails, the
+     whole text counts as the host.
 2. **The proxy never logs more than 300 bytes of one agent-supplied value.** It cuts
    a longer one and ends it with `...[cut]`. This covers the target and any
    agent-supplied text in the detail, such as an SNI name, in every audit record.
@@ -86,9 +90,11 @@ them, send me the numbers and I will change them.
 
 ## Acceptance criteria
 
-1. **Long hosts are refused.** CONNECT and plain HTTP requests with a 254-byte host
-   get a refusal and one audit record with `reason=host-too-long`. This also holds
-   when an allowlist wildcard matches the host. A 253-byte host is handled as today.
+1. **Long hosts are refused.** CONNECT and plain HTTP requests get a refusal and one
+   audit record with `reason=host-too-long` in each of these cases: a 254-byte host
+   with `:443`, a 254-byte host without a port, and a short host with a 300-byte port.
+   This also holds when the allowlist names the 254-byte host. A 253-byte host with
+   `:443` or `:65535` is handled as today.
 2. **Proxy records are short.** Requests with a 200,000-byte host, through each path
    that writes an audit record with text from the agent, never log more than 300 bytes
    of that text. The relay's `ClassifyLine` accepts each line.
@@ -142,7 +148,8 @@ them, send me the numbers and I will change them.
     also cover a failed save, which keeps the records until a later save works, and a
     ConfigMap name that another object owns.
 16. **A refused long host is not suggested.** A `host-too-long` record raises the blocked
-    count and is not in the summary.
+    count and is not in the summary. The spec covers a long host and a short host with a
+    300-byte port.
 
 ## Out of scope
 

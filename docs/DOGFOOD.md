@@ -96,8 +96,13 @@ $ kubectl --context kind-ref -n kubearmor get pods -l kubearmor-app=kubearmor \
 
 Every node in the first list must be in the second with `true`. If one is
 missing, the operator holds every sandbox with `PolicyEnforced=False`, reason
-`NodeNotEnforcing`. The usual cause is the control-plane node's taint. This
-toleration fixes it:
+`NodeNotEnforcing`. The usual cause is the control-plane node's taint.
+
+**On the homelab, only run the check.** If a node is missing, stop. The
+toleration goes through the `papawattu/homelab` GitOps repo, with the owner's
+approval, when no Loop runs in any namespace of that cluster.
+
+**On kind-ref**, this toleration fixes it:
 
 ```console
 $ kubectl --context kind-ref -n kubearmor get ds    # the DaemonSet's name
@@ -277,15 +282,17 @@ has not opted in runs on kind-ref, full stop.
 1. **Opt in (guardrail 5).** The owner approves the goal; the run
    namespace name `dogfood-<goal>-<TS>` is fixed.
 2. **Provision.** Record the operator SHA from the live deployment first.
-   Then follow §1.1 against the homelab: steps 1 to 4, and the dry run in
-   step 5. Use a short-lived kubectl session for the run and close it
+   Then follow §1.1 against the homelab: the check in step 1 (**not** its
+   patch), steps 2 to 4, and the dry run in step 5. Use a short-lived kubectl session for the run and close it
    afterwards. The Secrets are created in that session and never committed.
 3. **Run.** Apply the rendered file, or push it through the GitOps repo. Watch
    it, and approve the plan, with the commands in §1.
 4. **Capture.** §3, plus the operator SHA and the GitOps commit.
-5. **Roll back (guardrail 6).** Delete the run namespace via GitOps
-   (remove the manifest); verify no orphaned resources remain (the
-   `kubectl get` sweep in §1, against the homelab cluster).
+5. **Roll back (guardrail 6).** Delete the run namespace. If you pushed the
+   file through the GitOps repo, remove the manifest there. If you applied it
+   directly, run `kubectl --context <homelab> delete namespace <run-ns>`. Then
+   verify that no orphaned resources remain (the `kubectl get` sweep in §1,
+   against the homelab cluster).
 6. **File defects.** §3.3.
 
 ## 3. Capture + defect intake

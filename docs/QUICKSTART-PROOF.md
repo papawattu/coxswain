@@ -12,7 +12,7 @@ change after it.
 | Item | Value |
 |---|---|
 | Date | 2026-12-27, 14:35Z to 14:45Z |
-| Guide | `docs/QUICKSTART.md` at `dfae5ffa38e035604d825719fe6fc6d27fee17c1` (line numbers below are from this version) |
+| Guide | `docs/QUICKSTART.md` at `dfae5ffa38e035604d825719fe6fc6d27fee17c1`, a commit of pull request #725 (line numbers below are from this version) |
 | Release | `v0.3.10`, commit `f07a614f05d64733d1cfb667dc6da1197f824715` on `main` |
 | Controller image | `ghcr.io/papawattu/coxswain-controller:v0.3.10@sha256:a6489bac5a31bbd1ca7efdd88be96ff7c6c3a633d54369326b4ac63c8510a7ad` |
 | Runner image | `ghcr.io/papawattu/coxswain-runner:v0.3.10@sha256:b90477b61620488918af506bc69e53bee5e6ca4341ad43edea500ca583716aa7` |
@@ -436,7 +436,7 @@ adds three files: `go.mod`, `fib.go` and `fib_test.go`.
 ## What the first run found
 
 A first run, on the cluster `kind-proof`, found the faults below. Each fix is its
-own commit in the pull request that adds this file. The run above
+own commit in pull request #725, which adds this file. The run above
 started again from the top, on a new cluster, with all of them in the guide.
 
 | Fault in the guide | What happened | Fix |
@@ -456,8 +456,8 @@ Loop loop-sample". That is wrong. Pull request 63 came from a different Loop,
 closes every open pull request whose branch starts with the Loop's name and a
 hyphen (`ref.startswith(prefix + "-")` in
 `internal/controller/loop_deliver_job.go`), so `loop-sample` also matches
-`loop-sample-2`. It did not affect the result of this run. This pull request does
-not fix it.
+`loop-sample-2`. It did not affect the result of this run. Pull request #725 does
+not fix it; task T-137 does.
 
 ## Evidence
 

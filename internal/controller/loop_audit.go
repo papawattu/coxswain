@@ -83,6 +83,9 @@ type AuditReader interface {
 	// step 2 calls it on a deleting Loop so the state does not leak past the
 	// Loop's deletion). No-op when the UID was never recorded.
 	Forget(uid types.UID)
+	// SetLearnMode says whether the relay keeps a learn summary for the Loop
+	// (T-136). The stopped and deleted modes free the records it holds.
+	SetLearnMode(uid types.UID, mode alerts.LearnMode)
 }
 
 // recordBlockedActions writes status.policy.blockedCount and the PolicyBlocked

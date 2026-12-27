@@ -105,6 +105,9 @@ func (f *f62Audit) Forget(uid types.UID) {
 	delete(f.snaps, uid)
 }
 
+// SetLearnMode does nothing: the specs set the records that the fake returns.
+func (f *f62Audit) SetLearnMode(types.UID, alerts.LearnMode) {}
+
 func (f *f62Audit) ForgetUIDs() []types.UID {
 	f.mu.Lock()
 	defer f.mu.Unlock()

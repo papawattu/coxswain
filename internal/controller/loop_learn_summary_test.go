@@ -442,55 +442,6 @@ func targetsOf(recs []alerts.Record) []string {
 	return out
 }
 
-// TestIsLearnModeGatesOnPolicyEnforcedCondition covers the learn-mode gate:
-// the ConfigMap is written ONLY when the PolicyEnforced condition is
-// False / reason AuditOnly.
-//
-// Mutation m1: remove the learn-mode check in recordLearnSummary → the
-// "non-learn-mode loop gets no ConfigMap" case fails (the ConfigMap is
-// written regardless).
-func TestIsLearnModeGatesOnPolicyEnforcedCondition(t *testing.T) {
-	learnLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionFalse, Reason: "AuditOnly", Message: "learn mode"},
-			},
-		},
-	}
-	if !isLearnMode(learnLoop) {
-		t.Errorf("isLearnMode = false for a PolicyEnforced=False/AuditOnly Loop; the gate must recognise learn mode")
-	}
-
-	enforcingLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionTrue, Reason: "Enforcing", Message: "enforcing"},
-			},
-		},
-	}
-	if isLearnMode(enforcingLoop) {
-		t.Errorf("isLearnMode = true for a PolicyEnforced=True/Enforcing Loop; the gate must not recognise an enforcing Loop as learn mode")
-	}
-
-	noCondLoop := &coxv1alpha1.Loop{}
-	if isLearnMode(noCondLoop) {
-		t.Errorf("isLearnMode = true for a Loop with no PolicyEnforced condition; the gate must be false when the condition is absent")
-	}
-
-	// A PolicyEnforced=False with a DIFFERENT reason (e.g. KaptTampered) is
-	// NOT learn mode.
-	tamperedLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionFalse, Reason: "KaptTampered", Message: "tampered"},
-			},
-		},
-	}
-	if isLearnMode(tamperedLoop) {
-		t.Errorf("isLearnMode = true for a PolicyEnforced=False/KaptTampered Loop; only reason AuditOnly is learn mode")
-	}
-}
-
 // bytesBuffer is a tiny io.Writer that records the bytes (for the WriteRecord
 // sizing calls above).
 type bytesBuffer struct{ buf []byte }

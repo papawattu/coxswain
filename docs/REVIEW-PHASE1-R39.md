@@ -105,7 +105,7 @@ A bare `loop_*.go` or `loop_*_test.go` name is under `internal/controller/`.
 
 ## P2
 
-- [ ] **I144: the memory PVC degradation is an Event with a TTL, and the marker makes sure it is never repeated**
+- [x] **I144: the memory PVC degradation is an Event with a TTL, and the marker makes sure it is never repeated** (`36c3684` (#299))
 
   **Where:** `loop_p5a_memory.go:84-91` (`memoryPVCUnboundReason`, "Emitted at
   most once per Loop" at `:87-88`), `:92-99` (the marker is the boolean `"true"`,
@@ -161,7 +161,7 @@ A bare `loop_*.go` or `loop_*_test.go` name is under `internal/controller/`.
 
 ## P3
 
-- [ ] **I145: the RBAC check AGENTS names answers a different question for a subresource**
+- [x] **I145: the RBAC check AGENTS names answers a different question for a subresource** (`7e6115c` (#376))
 
   **Where:** `AGENTS.md:285` — "confirm `kubectl auth can-i <verb> <resource>
   --as=<the operator's ServiceAccount>` returns yes for every rule the new code
@@ -198,7 +198,7 @@ A bare `loop_*.go` or `loop_*_test.go` name is under `internal/controller/`.
   whose rules include a subresource pastes the SSAR (or the `--subresource`
   output) for it, and the reviewer can read the request body in the paste.
 
-- [ ] **I146: #283 fixed the two fixtures that failed; sixteen sites still plant a verify Job the new guard would refuse**
+- [x] **I146: #283 fixed the two fixtures that failed; sixteen sites still plant a verify Job the new guard would refuse** (`534af86` (#298))
 
   **Where:** the fix set the controller reference at two sites
   (`loop_p2e_stall_plan_test.go:289`, `loop_f83_tamper_evidence_envtest_test.go:58`),

@@ -1194,13 +1194,38 @@ By default the command reads the Loop's **learn summary**: the operator keeps
 one per learn-mode Loop in the ConfigMap `<loop>-learn-summary`, in the Loop's
 namespace and owned by the Loop (data `records.jsonl`, one record per distinct
 allow, plus a `dropped` count). It survives operator restarts and log
-rotation — every distinct allow recorded during the run is there, not only
-what happens to be in the current log. When the summary is at its size bound
-and dropped records (`dropped > 0`), the command warns on stderr. `--name`
+rotation, so it is not limited to what is in the current log. When a limit
+was reached and records were dropped (`dropped > 0`), the summary is incomplete
+and the command warns on stderr. `--name`
 defaults to `<loop>-suggested`; the namespace is the CLI's `--namespace` (the
 `-n` flag). It prints a candidate `AgentPolicy`. Review it, apply it as a new
 policy with `auditOnly: true` added (the candidate is written without it) to
 confirm it covers what the agent needs, then drop `auditOnly` to enforce.
+
+**Limits:** the operator collects the summary in memory, and the agent chooses the
+text in it. These limits keep one Loop from filling the operator's memory:
+
+| What | Limit |
+|---|---|
+| Distinct records of one Loop | 20,000 |
+| Memory of one Loop's summary | 8 MiB |
+| Memory of all Loops' summaries together | 32 MiB |
+| `records.jsonl` in the ConfigMap | 900 KiB |
+
+- A new record that would pass a limit is dropped and counted in `dropped`. A
+  record that is already there still gets its count and time updated.
+- 20,000 records with 40-byte targets fit in 8 MiB. With 253-byte targets, about
+  12,600 fit.
+- Only a Loop in learn mode has a summary. The Loop's policies decide this, not
+  the `PolicyEnforced` condition, so an engine problem does not stop the
+  collecting. A Loop that enters learn mode later starts to collect then.
+- A finished Loop gives its memory back: 60 seconds after it succeeds or fails,
+  the operator saves its records to the ConfigMap and frees them.
+- A host that the egress proxy refused as too long (`reason=host-too-long`) is
+  counted as blocked, but it never enters the summary. `suggest -f` skips it too.
+
+The manager runs with `GOMEMLIMIT=70MiB` and a memory limit of 128Mi. Change
+both together.
 
 **Trust:** the summary is accepted only when it carries a controller
 ownerReference to this Loop (kind, name, and uid); that stops stray or

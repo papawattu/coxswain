@@ -76,7 +76,7 @@ Why the latch is wrong, not just conservative:
 3. **A gapped count is a LOWER BOUND, and a lower bound of ≥1 is a
    complete proof of the True claim.** A gap means lines may be MISSING
    (the count can only be an undercount, never an overcount: re-read
-   dedup (D118 `boundarySeen`/`sinceAtMax`) prevents double-counting, and
+   dedup (D118; `replayState` in `relay_replay.go`) prevents double-counting, and
    attribution is per-line, independent of the gap). An observed block
    stays a proven block no matter what happened before or after it.
    Hiding a proven ≥1 behind Unknown is the same fail-dead error as the
@@ -94,11 +94,10 @@ relay-level healthy state recovers without an operator restart.
 
 1. **Anchor.** Per `follow()` goroutine, track the raw bytes of the last
    accepted line at the current max accepted `updatedTime` (the same value
-   that drives the existing `since`/`sinceAtMax` machinery, D118/I242). It
+   that sets `since`, D118/I242). It
    updates wherever `since` advances and in the equal-time (I242) branch.
 2. **Resync.** During a re-attach's boundary-filter phase, when a re-read
-   line equals the anchor (raw-line equality; it is in `boundarySeen` by
-   construction): skip the anchor line itself (a replay of an accepted
+   line equals the anchor (raw-line equality, compared by hash): skip the anchor line itself (a replay of an accepted
    line) and end the filter for this attach — `boundary = nil`,
    `gapPending = false`. The `degraded(HealthGap, ReasonStreamGap)` call is
    suppressed for this attach, and every subsequent line of the attach is

@@ -11,7 +11,8 @@ output. When you upgrade the operator past v0.3.10, do both of these:
   field, so the agent does not get the output.
 - **Move `--memory-writer-image` to the new operator image.** `install.yaml` and
   the Helm chart already set it to the operator image. If you set the flag
-  yourself, change it in the same upgrade. An older image does not know the new
+  yourself, for example in the chart's `manager.args` value, change it in the
+  same upgrade. An older image does not know the new
   `--verify-feedback` option, so the sandbox's init container fails. The operator
   passes that option only after a failed check, so the upgrade can look healthy
   at first.

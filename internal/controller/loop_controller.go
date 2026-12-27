@@ -7355,7 +7355,8 @@ const conditionReasonUnknown = "Unknown"
 //   - A tighter CRD: the F89b envtest fails only when the CRD rejects a reason
 //     that its Reconcile specs store (PodFailed, for example). It passes when
 //     the CRD only stops accepting '_', ',' and ':'.
-//   - A looser pattern here: the F89b specs and the F91b table fail.
+//   - A looser pattern here (^.*$): three of the four F89b specs fail, and
+//     three rows of the F91b table.
 var conditionReasonRe = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 
 const conditionReasonMaxLen = 1024

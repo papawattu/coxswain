@@ -1,10 +1,11 @@
 # Upgrade notes
 
-## Every pod the operator creates declares CPU and memory (T-129)
+## Every pod Coxswain creates declares CPU and memory (T-129)
 
-Some containers the operator creates used to declare no CPU or memory. A
-namespace whose ResourceQuota caps CPU or memory rejected those pods, so a
-Loop there failed at its first clone. They now have these values:
+Some containers that the operator and the `cox` CLI create used to declare no
+CPU or memory. A namespace whose ResourceQuota caps CPU or memory rejected
+those pods, so a Loop there failed at its first clone, and `cox plan` and
+`cox approve` could not read the plan. They now have these values:
 
 | pod | container | requests | limits |
 |---|---|---|---|
@@ -12,12 +13,14 @@ Loop there failed at its first clone. They now have these values:
 | deliver Job | `clone-base`, `import-agent`, `push` | cpu `100m`, memory `128Mi` | cpu `1`, memory `1Gi` |
 | memory-writer Job | `memory-write` | cpu `100m`, memory `128Mi` | cpu `1`, memory `1Gi` |
 | sandbox | `init-phase`, `memory-copy-in` (init containers) | cpu `10m`, memory `32Mi` | cpu `500m`, memory `128Mi` |
+| `cox` plan and memory pods | `peek` | cpu `10m`, memory `32Mi` | cpu `500m`, memory `128Mi` |
 
 The clone and deliver values are the ones the verify Job's own clone of the
 same repository already had. The sandbox init containers stay below the
 agent's values, so the sandbox counts the same against a quota as before.
 
-**What to do:** nothing in a namespace without a CPU or memory quota. If you
+**What to do:** nothing in a namespace without a CPU or memory quota. With one,
+upgrade the `cox` CLI as well as the operator. If you
 removed those keys from a quota to let Loops run, you can put them back. The
 values are fixed: no Loop field changes them.
 

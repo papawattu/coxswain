@@ -103,6 +103,7 @@ spec:
       readOnlyRootFilesystem: true
       capabilities:
         drop: ["ALL"]
+    resources: %s
     command: %s
     volumeMounts:
     - name: mem
@@ -113,7 +114,7 @@ spec:
     persistentVolumeClaim:
       claimName: %s
       readOnly: %t
-`, ns, memkey.Key(pvcName), memoryPodImage, cmdJSON, readOnly, pvcName, readOnly), nil
+`, ns, memkey.Key(pvcName), memoryPodImage, peekPodResources, cmdJSON, readOnly, pvcName, readOnly), nil
 }
 
 // runPod runs one hardened pod against the memory PVC with the given command

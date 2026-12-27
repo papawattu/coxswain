@@ -1,5 +1,26 @@
 # Upgrade notes
 
+## Every pod the operator creates declares CPU and memory (T-129)
+
+Some containers the operator creates used to declare no CPU or memory. A
+namespace whose ResourceQuota caps CPU or memory rejected those pods, so a
+Loop there failed at its first clone. They now have these values:
+
+| pod | container | requests | limits |
+|---|---|---|---|
+| clone Job | `clone` | cpu `100m`, memory `128Mi` | cpu `1`, memory `1Gi` |
+| deliver Job | `clone-base`, `import-agent`, `push` | cpu `100m`, memory `128Mi` | cpu `1`, memory `1Gi` |
+| memory-writer Job | `memory-write` | cpu `100m`, memory `128Mi` | cpu `1`, memory `1Gi` |
+| sandbox | `init-phase`, `memory-copy-in` (init containers) | cpu `10m`, memory `32Mi` | cpu `500m`, memory `128Mi` |
+
+The clone and deliver values are the ones the verify Job's own clone of the
+same repository already had. The sandbox init containers stay below the
+agent's values, so the sandbox counts the same against a quota as before.
+
+**What to do:** nothing in a namespace without a CPU or memory quota. If you
+removed those keys from a quota to let Loops run, you can put them back. The
+values are fixed: no Loop field changes them.
+
 ## Verify scratch default raised from 1Gi to 8Gi (T-91)
 
 `spec.verify.tmpSizeLimit` defaults to **8Gi** (was 1Gi). The 1Gi default

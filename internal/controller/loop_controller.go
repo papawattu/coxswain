@@ -2945,9 +2945,10 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// the operator binaries).
 	planHash, planFeedback := r.planApprovalFiles(loop)
 	initContainers = append(initContainers, corev1.Container{
-		Name:    phaseInitContainerName,
-		Image:   r.memoryWriterImage(),
-		Command: phaseInitCommand(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback),
+		Name:      phaseInitContainerName,
+		Image:     r.memoryWriterImage(),
+		Resources: sandboxInitResources(),
+		Command:   phaseInitCommand(loop.Status.DesiredPhase, loop.Status.Iteration, loop.Status.PlanAttempt, planHash, planFeedback),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: workspaceVolumeName, MountPath: agentWorkspaceMount},
 		},
@@ -7628,9 +7629,10 @@ echo "workspace initialised at $(cat "${DEST}/.coxswain/base-commit")"
 	trueP := true
 	readOnlyRootfs := true
 	return corev1.Container{
-		Name:    workspaceInitContainerName,
-		Image:   gitImage,
-		Command: []string{verifySh, "-c", script},
+		Name:      workspaceInitContainerName,
+		Image:     gitImage,
+		Command:   []string{verifySh, "-c", script},
+		Resources: verifyTrustedResources(),
 		// No HOME env: the per-command -c flags need no HOME, and the init
 		// container has no writable home mount (readOnlyRootfs, /workspace is
 		// the workspace). (A HOME=/workspace + git config --global would

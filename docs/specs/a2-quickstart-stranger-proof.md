@@ -21,6 +21,13 @@ VM runs kernel 7.0 and has more free memory.
 - "Re-run from the top" means a new, empty cluster. No cluster is deleted without
   the human's word. A re-run can use a new name (`kind-proof-2`, and so on) if
   devops confirms that the VM has room.
+**Amendment (2026-12-27, one PR):** all the guide fixes and the proof can go in
+one PR, with one commit per fix class. The clean run uses the guide on that
+branch, before the merge. This replaces "one PR per fix class" and "has the doc
+fix merged" in Scope 1 and criterion 1. If a command block of the kind path changes after the clean
+run, that block and the ones that depend on it run again before the merge. The
+proof covers sections 1 to 5 on the kind path. It lists every block and section
+that did not run, with the reason.
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md`, slice A2 and its "Done when"
 A2 item (unchecked): "a fresh cluster built solely from
 `docs/QUICKSTART.md` reaches a completed Loop; transcript in

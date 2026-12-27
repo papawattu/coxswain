@@ -1,6 +1,7 @@
 # Spec: T-128 — the relay must not re-emit already-emitted lines on a resync re-read (duplicate F63 lines, count overcount)
 
-**Status:** proposed (product-owner, 2026-12-21)
+**Status:** in progress (product-owner, 2026-12-21; ruling 1 amended
+2026-12-27, see "Amendment")
 **Decision: option (a)** — dedup of already-emitted lines on a resync
 re-read, restoring ADR-0016's invariant as written. Option (b)
 (document the over-delivery, relax the invariant) is **rejected**.
@@ -98,6 +99,26 @@ by fixing the semantics of the count and preferring suppression in ties.
    would trade a bounded P2 defect for a permanent invariant violation on
    every routine re-attach.
 
+## Amendment (product-owner, 2026-12-27)
+
+Builder-1 found a case that ruling 1 got wrong. The proxies stamp their audit
+records to the second (`cmd/egress-proxy/main.go`, `time.RFC3339`). Two
+blocked requests in one second can therefore give two byte-identical lines.
+Byte-identical lines are not always the same alert record.
+
+This text replaces ruling 1 where the two differ:
+
+- A line is skipped only if an **earlier attach** of the same follower
+  accepted it. That is what a re-read is.
+- The index adds no skip within **one attach**: identical lines there both
+  count, as they did before this fix. The existing dedup at the boundary
+  instant of a re-attach stays.
+- A new line that is identical to a line from an earlier attach is skipped.
+  This is the tie case. It can only make the count too low, never too high.
+
+The count is therefore the number of lines accepted, without re-reads. It is
+not the number of distinct lines.
+
 ## Scope
 
 1. `internal/alerts/relay.go` (follow loop): the emitted-lines index
@@ -132,7 +153,8 @@ by fixing the semantics of the count and preferring suppression in ties.
 2. **D118 kept:** a NEW out-of-order line (strictly-earlier
    `updatedTime`, LOG timestamp after the anchor, never previously
    emitted) is accepted and counted exactly once across a resync re-read.
-3. **Record identity evidence (real output, R49 I220):** the PR carries
+3. **Record identity evidence (real output, R49 I220):** for proxy lines, see
+   "Amendment" and criterion 10. For KubeArmor lines, the PR carries
    the real-testdata check that byte-identical content implies the same
    alert record (the per-event `updatedTime` in the content); if it cannot
    be established, the PR states the tie case is a suppression
@@ -156,6 +178,10 @@ by fixing the semantics of the count and preferring suppression in ties.
    edit is docs-only and cited (D88).
 9. **Retention:** lifetime index, or a bounded retention with the
    bound-proof in the PR (review gate).
+10. **Identical lines in one attach (amendment):** two real byte-identical
+    egress-proxy lines in one attach give two audit lines and a count of 2.
+    The count stays at 2 after at least 3 re-reads. The spec fails when the
+    index skips identical lines within one attach too.
 
 ## Sequencing (orchestrator's lane)
 

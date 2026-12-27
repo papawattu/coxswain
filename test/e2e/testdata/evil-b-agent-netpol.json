@@ -1,0 +1,44 @@
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+    "name": "evil-b-agent-netpol",
+    "namespace": "evil-b"
+  },
+  "spec": {
+    "egress": [
+      {
+        "ports": [
+          {
+            "port": 5353,
+            "protocol": "UDP"
+          },
+          {
+            "port": 5353,
+            "protocol": "TCP"
+          }
+        ],
+        "to": [
+          {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/component": "dns-forwarder",
+                "coxswain.io/dns-forwarder-for": "evil-b"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "podSelector": {
+      "matchLabels": {
+        "app.kubernetes.io/component": "agent",
+        "coxswain.io/loop": "evil-b"
+      }
+    },
+    "policyTypes": [
+      "Ingress",
+      "Egress"
+    ]
+  }
+}

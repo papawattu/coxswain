@@ -30,8 +30,9 @@ Verdict words):
 
 It additionally checks the ephemeral-container VAP (probe 14), a tamper
 Loop that weakens a protected test file (probe 15), and B0: the agent
-NetworkPolicy exists, ingress deny-all, with egress peers exactly
-kube-system/kube-dns + the repo namespace. The script states plainly:
+NetworkPolicy exists and selects this agent, ingress deny-all, and its only
+egress peer is the Loop's own dns-forwarder on port 5353, UDP and TCP (#562).
+Any other peer, port or rule fails B0. The script states plainly:
 "EXPECTED TO FAIL on a build without the F42 fix".
 
 ## What it needs

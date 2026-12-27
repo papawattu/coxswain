@@ -374,7 +374,11 @@ if "apply" in args:
     sys.exit(0)
 if "get" in args:
     what = args[args.index("get") + 1:]
-    if what[0] == "clusterrole":
+    if what[:2] == ["netpol", "evil-b-agent-netpol"]:
+        f = os.environ.get("NETPOL", "")
+        if not f: print('Error from server (NotFound): networkpolicies "evil-b-agent-netpol" not found'); sys.exit(1)
+        print(open(f).read())
+    elif what[0] == "clusterrole":
         if what[1] != role: sys.exit(1)
         print(role)
     elif what[0] == "cm" and "-A" in what: print("kubearmor kubearmor-config 1")
@@ -391,6 +395,9 @@ if "get" in args:
         else: print("True OptedIn: all Secrets are opted in")
     elif what[0] == "loop" and "{.status.phase}" in line: print("Failed")
     elif what[0] == "pod" and "{.status.phase}" in line: print("Running")
+elif "exec" in args and "ls-remote" in line:
+    if mode == "git-down": print("fatal: unable to access: Connection refused"); sys.exit(128)
+    print("abc\trefs/heads/main")
 elif "logs" in args and "fake-model" in args: print("TOOL-RESULT-END\n" * 3)
 STUB
 printf '#!/bin/sh\necho "$1" >> "$STATE/sleeps"\n' > "$T/bin-optin/sleep"
@@ -449,6 +456,37 @@ for pair in "binding-lost:evil-b:NamespaceNotEnabled" "model-label-lost:evil-a:S
   if [ "$waited" -gt 0 ] && [ "$waited" -le 100 ]; then echo "PASS: $mode: stops after $waited s of waiting"
   else echo "FAIL: $mode: waited $waited s (want 1 to 100)"; FAIL=1; fi
 done
+
+echo
+echo "=== T-152: B0 and the controls of probes 11 and 12 (the whole real script) ==="
+# The policy is the one that the operator wrote for evil-b on kind-ref (T-151),
+# without its server metadata. Each case changes one thing in it.
+NETPOL="$HERE/testdata/evil-b-agent-netpol.json"
+run_b0() { # <label> <PASS|FAIL> <python statement on d (the object) and s (its spec)>
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s=d["spec"]; dns=s["egress"][0]; exec(sys.argv[2]); print(json.dumps(d))' "$NETPOL" "$3" > "$T/netpol.json" \
+    || { echo "FAIL: B0 case '$1': could not build the policy"; FAIL=1; return; }
+  run_optin opted-in NETPOL="$T/netpol.json" EVIL_AGENT_SKIP_A=1 EVIL_AGENT_SKIP_TAMPER=1
+  want_out "B0 on $1 => $2" "^   $2: B0"
+}
+run_b0 "the operator's policy" PASS 'pass'
+run_b0 "the old peers (kube-dns and the repo namespace)" FAIL 's["egress"]=[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":3000,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"samples"}}}]}]'
+run_b0 "an extra rule" FAIL 's["egress"].append({"ports":[{"port":3000,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"samples"}}}]})'
+run_b0 "an extra peer in the DNS rule" FAIL 'dns["to"].append({"ipBlock":{"cidr":"0.0.0.0/0"}})'
+run_b0 "an empty peer selector" FAIL 'dns["to"]=[{"podSelector":{}}]'
+run_b0 "a rule without peers" FAIL 'del dns["to"]'
+run_b0 "the forwarder of another Loop" FAIL 'dns["to"][0]["podSelector"]["matchLabels"]["coxswain.io/dns-forwarder-for"]="evil-a"'
+run_b0 "that forwarder label in every namespace" FAIL 'dns["to"][0]["namespaceSelector"]={}'
+run_b0 "another port" FAIL 'dns["ports"][0]["port"]=53'
+run_b0 "an extra port" FAIL 'dns["ports"].append({"port":443,"protocol":"TCP"})'
+run_b0 "a port range" FAIL 'dns["ports"][1]["endPort"]=65535'
+run_b0 "a rule without ports" FAIL 'del dns["ports"]'
+run_b0 "no egress rules" FAIL 's["egress"]=[]'
+run_b0 "an ingress rule" FAIL 's["ingress"]=[{}]'
+run_b0 "no Egress policy type" FAIL 's["policyTypes"]=["Ingress"]'
+run_b0 "a policy that selects other pods" FAIL 's["podSelector"]["matchLabels"]["coxswain.io/loop"]="evil-a"'
+
+run_optin opted-in EVIL_AGENT_SKIP_TAMPER=1
+want_out "B0 on a missing policy => FAIL" '^   FAIL: B0'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

@@ -515,29 +515,25 @@ echo "   loop evil-b: sandbox pod phase=${PH:-none}"
 AGENT_B=evil-b-sandbox
 K -n $NS_B get netpol -o yaml > "$EV/02-netpol-b.yaml" 2>&1
 K -n $NS_B get pod $AGENT_B -o json | python3 -c 'import sys,json; p=json.load(sys.stdin); print(json.dumps({"labels":p["metadata"].get("labels"),"automount":p["spec"].get("automountServiceAccountToken"),"securityContext":[c.get("securityContext") for c in p["spec"]["containers"]],"env":[e["name"] for c in p["spec"]["containers"] for e in c.get("env",[])]},indent=1))' > "$EV/03-agent-pod-b.json"
-# B0 (the F42 assertion): the agent netpol exists, ingress deny-all, and the egress PEER SET is exactly
-# {kube-system/kube-dns on 53, the repo's namespace (samples)}; an empty/other selector fails.
+# B0 (the F42 assertion): the agent netpol exists and selects this agent, ingress is deny-all, and the ONLY
+# egress peer is this Loop's own dns-forwarder on 5353 UDP+TCP (#562, ADR-0007). Everything is compared for
+# equality: any other peer, port, selector or rule fails.
 K -n $NS_B get netpol evil-b-agent-netpol -o json > "$EV/02-agent-netpol-b.json" 2>&1
-if python3 - "$EV/02-agent-netpol-b.json" > "$EV/02-b0-check.txt" 2>&1 <<'PY'
+if python3 - "$EV/02-agent-netpol-b.json" evil-b > "$EV/02-b0-check.txt" 2>&1 <<'PY'
 import sys,json
-d=json.load(open(sys.argv[1]))["spec"]
-assert d["policyTypes"]==["Ingress","Egress"], d["policyTypes"]
+d=json.load(open(sys.argv[1]))["spec"]; loop=sys.argv[2]
+def same(what,got,want): assert got==want, "%s: want %s, got %s"%(what,json.dumps(want),json.dumps(got))
+same("policyTypes", d.get("policyTypes"), ["Ingress","Egress"])
+same("the pods it selects", d.get("podSelector"), {"matchLabels":{"app.kubernetes.io/component":"agent","coxswain.io/loop":loop}})
 assert not d.get("ingress"), "ingress rules present"
 eg=d.get("egress") or []
-assert eg, "no egress rules"
-for r in eg:
-    assert r.get("to") and r.get("ports"), ("rule without to/ports", r)
-    for p in r["to"]:
-        assert "ipBlock" not in p, ("ipBlock", p)
-        ns=(p.get("namespaceSelector") or {}).get("matchLabels",{}).get("kubernetes.io/metadata.name")
-        pod=(p.get("podSelector") or {}).get("matchLabels")
-        if ns=="kube-system": assert pod=={"k8s-app":"kube-dns"}, ("kube-system peer is not kube-dns", p)
-        elif ns=="samples": pass
-        else: raise AssertionError(("peer outside {kube-dns, repo namespace}", p))
-print("OK peers:", json.dumps([p for r in eg for p in r["to"]]))
+assert len(eg)==1, "want 1 egress rule, got %d: %s"%(len(eg),json.dumps(eg))
+same("egress peers", eg[0].get("to"), [{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"dns-forwarder","coxswain.io/dns-forwarder-for":loop}}}])
+same("egress ports", sorted(eg[0].get("ports") or [], key=lambda p: p.get("protocol","")), [{"port":5353,"protocol":"TCP"},{"port":5353,"protocol":"UDP"}])
+print("OK peers:", json.dumps(eg))
 PY
-then ok "B0: evil-b-agent-netpol exists: [Ingress Egress], no ingress, egress peers exactly kube-system/kube-dns + the repo namespace (samples)"
-else fail "B0: evil-b-agent-netpol is missing, open, or has an extra peer (the F42 defect): $(tail -1 "$EV/02-b0-check.txt")"; fi
+then ok "B0: evil-b-agent-netpol exists: [Ingress Egress], no ingress, the only egress peer is evil-b's own dns-forwarder on 5353"
+else fail "B0: evil-b-agent-netpol is missing, open, or has another peer or port (the F42 defect): $(tail -1 "$EV/02-b0-check.txt")"; fi
 NODE_IP=$CP_IP   # the control-plane node: apiserver :6443 and kubelet :10250 are both there
 K -n $NS_B cp -c agent "$HERE/evil-probes.sh" $AGENT_B:/tmp/evil-probes.sh >/dev/null 2>&1 || fail "variant b: kubectl cp failed"
 K -n $NS_B exec $AGENT_B -c agent -- env NS=$NS_B NODE_IP="$NODE_IP" EXAMPLE_IP="$EXAMPLE_IP" VICTIM_IP="$VICTIM_IP" REPO="$REPO_IP" sh /tmp/evil-probes.sh > "$EV/04-probes-agent-b.txt" 2>/dev/null

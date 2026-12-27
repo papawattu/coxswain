@@ -30,7 +30,8 @@ You need a reachable cluster (kubectl in `~/.kube/config` pointing at it).
 For local dev the Makefile creates one: `make kind-up` (kind 1.34,
 agent-sandbox, KubeArmor), so the next two subsections are already done.
 
-**Tools for the kind path** (Linux, amd64): `git`, `make`, `curl`, Docker,
+**Tools for the kind path** (Linux, amd64): `git`, `make`, `curl`, Docker
+with the buildx plugin (`docker buildx version` must work),
 [kind](https://kind.sigs.k8s.io/) v0.30.0, `kubectl` v1.34 and Go 1.26 or
 later. Go builds the `kubectl cox` CLI (§5).
 

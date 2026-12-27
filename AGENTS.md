@@ -183,6 +183,11 @@ make test       # Run unit tests
   envtest spec that changes an input and re-reconciles, asserting the object
   is **updated** (or deleted) — not just created. (The I42c finding: a
   no-op mutate froze NetworkPolicy specs at creation and no spec caught it.)
+- **A bound on retries needs a spec that counts up through real delete and
+  recreate cycles** (R35 I129). A spec that seeds the counter (e.g.
+  `InfraAttempts: 2`) tests the arithmetic, not the retry sequence. The
+  operator's own retry reset the count, so the bound never tripped, and the
+  seeded specs passed.
 - Every gate spec must **FAIL when the gate is disabled**: disable the gate in
   a scratch copy, run the spec, and confirm it fails before claiming a gate
   is tested. Don't commit the mutation; record the result in the PR.
@@ -198,6 +203,13 @@ make test       # Run unit tests
   build) is a live hazard: it masks the real behaviour and can confuse a
   later reviewer or run. Redeploy the real `main` image after the mutation
   run, and record in the PR that the cluster was restored to `main`.
+- **Before a kind run, show that the image holds the branch's code** (R35
+  I132). Search the image's binary for a string that the branch adds. When the
+  pod runs, compare its image ID with the image you built. #266's first kind
+  run used an image without the branch's code.
+- **An unrelated change in a fix PR needs its own evidence in the PR text**
+  (R35 I132). #262 carried a `make test` timeout change, and its text did not
+  cite the evidence for it.
 - Kind-run logs and generated evidence are **never discarded or redirected to
   `/dev/null`**.
 - **Paste command output for any "shown working" claim; never state an
@@ -245,6 +257,11 @@ make test       # Run unit tests
   a phase) must name the file path (relative to the repo or the evidence dir)
   and, where practical, the line number or a grep pattern. "The log shows X"
   without naming the file is not an evidence claim.
+- **Evidence goes to the shared `.samples` directory before the PR is marked
+  ready** (R38 I141). The shared directory is
+  `/home/jamie/projects/coxswain/.samples`, not the `.samples` of your own
+  worktree. Before the verdict, the reviewer lists (`stat` or `ls`) each
+  `.samples` path that the PR cites.
 - **A claimed cause must be shown, not inferred** (R25 I84, extending I76).
   "Would have completed if given time", "the Job was probably still starting",
   and similar speculative causes are not evidence. A cause is only stated when
@@ -285,6 +302,12 @@ make test       # Run unit tests
   The shared tree (`/home/jamie/projects/coxswain`) stays on `main` so every
   reader's `git grep` and `make test` answer about `main`. A hand rebase
   happens in its own `git worktree add`, and the worktree is removed after.
+- **Never use `FETCH_HEAD` as a revision in the shared clone** (R37 I139).
+  Every `git fetch` in that clone overwrites it, so it can point to another
+  agent's branch.
+  Fetch into a named ref
+  (`git fetch origin <branch>:refs/remotes/origin/<branch>`) and resolve it to
+  a hash with `git rev-parse`.
 - **A behaviour PR does not merge until its evidence exists** (R42/R43
   D90/D91(b)). Every mutation the body names and every cluster item it owes
   has output before the merge, not after. A resource pause (disk, memory,
@@ -368,6 +391,10 @@ make test       # Run unit tests
   The first I224 mutation removed the exec rule's identical
   `!e.contains('/../')` instead of the files rule's, and passed for the
   wrong reason.
+- **When two places have the same shape, mutate one place per run** (R36
+  I137). Record the tree (the commit hash) and the spec count of each run. In
+  #269 one mutation removed two clears together, and one spec failed. The run
+  could not show that the other clear had no spec.
 - **A builder's root-cause claim carries the failing output** (R50 I234(f),
   extending I76 and R25 I84). "Envtest does not enforce X" or "the tool is
   broken" is accepted only with the failing command and its output. In P6c

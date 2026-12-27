@@ -151,11 +151,10 @@ func main() {
 	var cniCheckInterval time.Duration
 	flag.DurationVar(&cniCheckInterval, "cni-check-interval", 10*time.Minute,
 		"How often the leader-elected probe Runnable re-probes the CNI self-test (D38).")
-	var cniProbeTimeout time.Duration
-	flag.DurationVar(&cniProbeTimeout, "cni-probe-timeout", 120*time.Second,
+	cniTimings := defaultCNIProbeTimings()
+	flag.DurationVar(&cniTimings.ProbeTimeout, "cni-probe-timeout", cniTimings.ProbeTimeout,
 		"Per-run timeout for one CNI probe (both passes, D103: two probe pods, hence 120s).")
-	var cniFenceWaitBudget time.Duration
-	flag.DurationVar(&cniFenceWaitBudget, "cni-fence-wait-budget", cni.DefaultFenceWaitBudget,
+	flag.DurationVar(&cniTimings.FenceWaitBudget, "cni-fence-wait-budget", cniTimings.FenceWaitBudget,
 		"How long a new pod's fence-wait init container waits for the pod's own NetworkPolicy to take effect "+
 			"(k3s/kube-router applies a new pod's rules 0.05-1.2s after it starts). It bounds both the CNI probe's "+
 			"policy pass and the Loop sandbox pod (whose fence-wait runs --cni-probe-image). "+
@@ -359,9 +358,8 @@ func main() {
 		setupLog.Error(err, "Invalid operator flag")
 		os.Exit(1)
 	}
-	if cniFenceWaitBudget <= 0 || cniFenceWaitBudget >= cniProbeTimeout {
-		setupLog.Error(fmt.Errorf("--cni-fence-wait-budget (%s) must be positive and below --cni-probe-timeout (%s)",
-			cniFenceWaitBudget, cniProbeTimeout), "Invalid CNI probe timings")
+	if err := cniTimings.validate(); err != nil {
+		setupLog.Error(err, "Invalid CNI probe timings")
 		os.Exit(1)
 	}
 	if err := leTimings.validate(); err != nil {
@@ -536,16 +534,16 @@ func main() {
 		Reader:          mgr.GetAPIReader(),
 		Namespace:       cniProbeNamespace,
 		ProbeImage:      cniProbeImage,
-		ProbeTimeout:    cniProbeTimeout,
+		ProbeTimeout:    cniTimings.ProbeTimeout,
 		ClusterDomain:   clusterDomain,
-		FenceWaitBudget: cniFenceWaitBudget,
+		FenceWaitBudget: cniTimings.FenceWaitBudget,
 	})
 	// D38: the leader-elected probe Runnable (first probe at startup, then
 	// every cniCheckInterval). It re-gates every Loop (via a K8s Event + a
 	// source.Channel GenericEvent) when the result changes. The returned source
 	// is wired into the Loop controller (below) via the CNIRegateSource field
 	// so a result change enqueues every Loop.
-	cniRegateSrc, err := cni.AddProbeRunnable(mgr, cniProber, cniCheckInterval, cniProbeTimeout)
+	cniRegateSrc, err := cni.AddProbeRunnable(mgr, cniProber, cniCheckInterval, cniTimings.ProbeTimeout)
 	if err != nil {
 		setupLog.Error(err, "Failed to register the CNI probe Runnable")
 		os.Exit(1)

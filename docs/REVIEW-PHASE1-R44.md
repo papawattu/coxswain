@@ -94,7 +94,7 @@ decision D91) and covers the merges after R43's window (R43 covered #323-#356):
 
   **Acceptance:** every filed `.diff` in the next window builds (`go build ./...` after `git apply`).
 
-- [ ] **I189: #322's kind observations are still owed, and #332's pre-1.30 proof cannot run on this repo's kind**
+- [x] **I189: #322's kind observations are still owed, and #332's pre-1.30 proof cannot run on this repo's kind** (`92cfd71` (#373))
 
   **Where:** `.samples/post-merge/wave3/README-wave3-state.md:8` (#322 OWED: the OOM/VerifyInfraRetry path at a
   256Mi limit and the gocli sample at the defaults) and `:10` (#332 BLOCKED: kind node image `v1.34.0`). The #322

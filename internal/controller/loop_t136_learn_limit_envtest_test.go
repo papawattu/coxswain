@@ -129,6 +129,8 @@ func t136BigHosts(n int) []string {
 type t136Client struct {
 	client.Client
 	failReads, failWrites bool
+	// failRead fails only the nth read from now on (0 means none).
+	failRead int
 }
 
 var errT136 = errors.New("t136: the API server is not available")
@@ -139,8 +141,11 @@ func (c *t136Client) isSummary(obj client.Object, name string) bool {
 }
 
 func (c *t136Client) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if c.failReads && c.isSummary(obj, key.Name) {
-		return errT136
+	if c.isSummary(obj, key.Name) {
+		c.failRead--
+		if c.failReads || c.failRead == 0 {
+			return errT136
+		}
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
 }
@@ -370,6 +375,28 @@ var _ = Describe("T-136: the learn summary follows the policy and a finished Loo
 		Entry("the write fails", func(on bool) { api.failWrites = on }),
 		Entry("the read fails", func(on bool) { api.failReads = on }),
 	)
+
+	It("does not lose saved records when one read fails", func() {
+		loop := newLoop("blip", true)
+		feed.send(loop, "old")
+		setPhase(loop, coxv1alpha1.LoopPhaseFailed)
+		reconcileLoop(loop)
+		now = now.Add(61 * time.Second)
+		reconcileLoop(loop)
+		setPhase(loop, coxv1alpha1.LoopPhaseImplementing)
+		reconcileLoop(loop)
+		Expect(feed.kept(loop)).To(BeZero(), "only the ConfigMap has the old record")
+
+		feed.send(loop, "new")
+		for n := 1; n <= 3; n++ {
+			api.failRead = n
+			reconcileLoop(loop)
+			Expect(api.failRead).To(BeNumerically("<=", 0), "read %d happened", n)
+			Expect(saved(loop)).To(ContainElement("old"), "after read %d failed", n)
+		}
+		reconcileLoop(loop)
+		Expect(saved(loop)).To(ConsistOf("old", "new"))
+	})
 
 	It("frees a finished Loop's records when another object owns the ConfigMap's name", func() {
 		loop := newLoop("foreign", true)

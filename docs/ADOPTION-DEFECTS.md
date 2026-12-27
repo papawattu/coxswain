@@ -520,3 +520,39 @@ builder's capture dir and is cited in the T-113 done-mail.
   StallDetected Event + `status.stallHistory`: 3 entries, identical
   normalised check-output hash 180f14f7…), and a run can proceed with a
   different stack or a plan-level directive constraint.
+
+## Run 2026-12-27: v0.3.10 probe Loops on the homelab (T-125, T-131)
+
+T-125 ran one probe Loop on the homelab operator at v0.3.10. The Loop
+Succeeded, but the agent's own `go build ./internal/controller/` was killed.
+T-131 reproduced it with the same runner limits (`memory=4Gi,cpu=1`).
+Evidence: `.samples/t131/README.md` (not committed).
+
+### T-131-D1 — the runner's fixed 60 s shell limit kills a cold controller build, and the agent blames memory
+
+- **Symptom:** `go build ./internal/controller/` with empty Go caches ends with
+  `signal: killed`. The agent cannot confirm its own build. In T-125 and in the
+  T-131 reproduction it reported a resource limit as the cause.
+- **Root cause (shown):** the runner stops every shell command after 60 seconds
+  and kills its process group (`runner/runner.go:75` `defaultShellTimeout`, at
+  v0.3.10). No flag, environment variable or Loop field changes the limit.
+  - Reproduction: the build was killed 58 to 61 s after it started. Memory
+    peaked at 1.18 GB of the 4 GiB limit, and the cgroup counted no OOM kill.
+  - Control: the same command, image, limits and node, with `setsid` so that the
+    runner's kill does not reach the build. It ended with exit 0 twice, after
+    206 s and 208 s. Memory peaked at 2.87 GB.
+- **What the agent is told:** neither limit is named.
+  - Time limit: the output so far, then `(exit: signal: killed)`. The text does
+    not mention a time limit or 60 seconds.
+  - Memory limit (a command that allocates 5 GiB): nothing. The kernel kills the
+    whole container, the runner included. The pod status says `OOMKilled`, but
+    the Loop ends `Failed`, reason `SandboxFailed`, "claim is empty".
+- **Side effect:** the T-125 probe wrote lesson `896c1bd6bf31` to the shared
+  memory of this repo. It says that a cgroup cap killed the build. That is wrong.
+- **Slice:** T-133 (the time limit) and T-134 (the memory kill). Spec:
+  `docs/specs/t131-shell-time-limit.md`.
+- **Proposed fix:** (1) when the time limit ends a command, say so and give the
+  limit in the tool output; (2) make the limit configurable, with a default that
+  a cold build of this repo fits in; (3) name `OOMKilled` in the Loop's
+  `Failed` message when the pod status has it.
+- **Status:** open.

@@ -1214,11 +1214,12 @@ func TestRelayFirstEngineLineMakesItHealthy(t *testing.T) {
 // after since) → lines 5 and 6 are dropped and this fails.
 //
 // T-116 (R50): the scripted source re-serves its LAST attachment on every
-// later attach, so with a single attachment the relay's designed re-attach
-// (ADR-0016) resyncs at the anchor and re-emits the two out-of-order tail
-// lines every Retry (5ms here) cycle — the buffer stops holding stably 6
-// lines and the exact-count snapshot races the re-emit (flake: 8 lines for
-// 6, reproduced under GOMAXPROCS=1 + CPU load; see .samples/t116/). The
+// later attach. Before T-128 a single attachment made the relay's designed
+// re-attach (ADR-0016) resync at the anchor and re-emit the two out-of-order
+// tail lines every Retry (5ms here) cycle, so the exact-count snapshot raced
+// the re-emit (flake: 8 lines for 6, reproduced under GOMAXPROCS=1 + CPU
+// load; see .samples/t116/). TestRelayStaticResyncEmitsEachLineOnce now pins
+// that case; this spec stays about the first attach. The
 // empty second attach models "the stream ended and no line arrived since
 // the anchor" (the ADR's clean-EOF case: no anchor in the re-read, one V(1)
 // gap line, nothing re-emitted), so the buffer holds exactly the first
@@ -1480,5 +1481,161 @@ func TestRelayReattachGapThenResyncAtNextAttach(t *testing.T) {
 	// and the condition recovers as a lower bound (ADR-0016 layer 2).
 	if s, _ := holder.Snapshot(f62UID); s.Health != HealthGap {
 		t.Errorf("holder health = %q, want HealthGap still latched (clearGap was rejected — the count is a lower bound, not a fact)", s.Health)
+	}
+}
+
+// startEmitRelay starts the fixture relay with a captured audit trail and
+// returns the holder and a reader of the emitted lines.
+func startEmitRelay(t *testing.T, relay *Relay) (*Holder, func() []string) {
+	t.Helper()
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	relay.Emit = &lockedWriter{w: &buf, mu: &mu}
+	holder := startTestRelay(t, relay)
+	return holder, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := strings.TrimSpace(buf.String())
+		if out == "" {
+			return nil
+		}
+		return strings.Split(out, "\n")
+	}
+}
+
+// reattachCycles is how many full re-reads the T-128 specs wait for.
+const reattachCycles = 3
+
+// waitReattachCycles returns once reattachCycles RE-attaches have been read to
+// their end: the source counts a follow when it is opened, and the relay opens
+// the next one only after it finished the previous stream.
+func waitReattachCycles(t *testing.T, src *scriptedSource) {
+	t.Helper()
+	waitFor(t, "the re-attach cycles", func() bool { return src.followCount() >= reattachCycles+2 })
+}
+
+// TestRelayStaticResyncEmitsEachLineOnce is T-128 AC1: the six real agent lines
+// (lines 5 and 6 are out of order) are served again on every re-attach. Each
+// re-read contains the anchor (line 4), so each one is a resync, and lines 5
+// and 6 come after the anchor. They were emitted before, so they must not be
+// emitted again.
+//
+// Mutation: remove the emitted-index check in follow → lines 5 and 6 are
+// emitted again on every cycle and this fails.
+func TestRelayStaticResyncEmitsEachLineOnce(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "kubearmor-out-of-order.jsonl"))
+	if err != nil {
+		t.Fatalf("reading the real out-of-order agent lines: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	want := make([]string, 0, len(lines))
+	for _, line := range lines {
+		al, ok := ParseLine([]byte(line))
+		if !ok {
+			t.Fatalf("testdata line does not decode as an alert: %s", line)
+		}
+		want = append(want, al.Time.UTC().Format(time.RFC3339Nano))
+	}
+	src := &scriptedSource{attaches: []attachment{{lines: lines}}}
+	relay := f62NewRelay(src)
+	lg, logBuf := v1LogBuffer()
+	relay.Log = lg
+	_, emitted := startEmitRelay(t, relay)
+
+	waitReattachCycles(t, src)
+	got := emitted()
+	// The positive control: the cycles really were resyncs, not gaps.
+	if n := strings.Count(logBuf.String(), "resynced at the last accepted line"); n < reattachCycles {
+		t.Fatalf("resync outcome lines = %d, want at least %d", n, reattachCycles)
+	}
+	times := make([]string, 0, len(got))
+	for _, line := range got {
+		var rec map[string]string
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("line is not a JSON object: %v (%s)", err, line)
+		}
+		times = append(times, rec["time"])
+	}
+	if strings.Join(times, "|") != strings.Join(want, "|") {
+		t.Fatalf("after %d resyncs the audit trail has %d lines (times %v), want each of the %d lines exactly once: %v",
+			reattachCycles, len(times), times, len(want), want)
+	}
+}
+
+// TestRelayResyncCountsNewOutOfOrderLineOnce is T-128 AC2 and AC4 (D118 kept):
+// the re-read holds the anchor, an out-of-order line emitted before, and a NEW
+// line that is earlier than the anchor's time. The new line is accepted, and
+// across repeated resyncs every line is counted and emitted exactly once.
+//
+// Mutation: remove the emitted-index check → the old lines are counted again;
+// or skip every line earlier than the boundary after the resync → the new line
+// is lost. Both fail this spec.
+func TestRelayResyncCountsNewOutOfOrderLineOnce(t *testing.T) {
+	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	block := func(sec int, target string) string {
+		return kubeArmorBlock(base.Add(time.Duration(sec)*time.Second), "Block", f62Sandbox, f62SandboxP, target)
+	}
+	first, anchor, late := block(1, "/first"), block(5, "/anchor"), block(3, "/late")
+	newLate := block(2, "/new-late")
+	src := &scriptedSource{attaches: []attachment{
+		{lines: []string{first, anchor, late}},
+		{lines: []string{anchor, late, newLate}},
+	}}
+	holder, emitted := startEmitRelay(t, f62NewRelay(src))
+
+	waitReattachCycles(t, src)
+	targets := make([]string, 0, 4)
+	for _, line := range emitted() {
+		var rec map[string]string
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("line is not a JSON object: %v (%s)", err, line)
+		}
+		targets = append(targets, rec["target"])
+	}
+	if got, want := strings.Join(targets, " "), "/first /anchor /late /new-late"; got != want {
+		t.Errorf("audit targets = %q, want each line once: %q", got, want)
+	}
+	s, ok := holder.Snapshot(f62UID)
+	if !ok || s.Count != 4 || s.Health != HealthHealthy {
+		t.Errorf("holder = %+v, want an exact count of 4 on a healthy stream", s)
+	}
+}
+
+// TestRelayCountsIdenticalLinesOfOneAttach limits the T-128 index to RE-READ
+// lines. The proxies stamp their records to the second, so two blocked connects
+// in one second give two byte-identical lines (the real lines below). Within
+// one attach the stream delivers each line once: they are two actions, and a
+// healthy count must have both. On a re-read they are the tie the T-128 ruling
+// suppresses, so the count stays at 2.
+//
+// Mutation: skip every line in the index, whichever attach accepted it → the
+// second connect is lost and this fails.
+func TestRelayCountsIdenticalLinesOfOneAttach(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "egress-identical-lines.jsonl"))
+	if err != nil {
+		t.Fatalf("reading the real egress-proxy lines: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != lines[1] {
+		t.Fatalf("the fixture must hold two identical lines, got %d", len(lines))
+	}
+	// A later line keeps the pair off the boundary instant, so the index (not
+	// boundarySeen) is what decides on the re-read.
+	later := strings.Replace(lines[0], "2026-12-06T22:41:39Z", "2026-12-06T22:41:40Z", 1)
+	// The anchor comes first in the file and the pair after it.
+	src := &scriptedSource{attaches: []attachment{{lines: []string{later, lines[0], lines[1]}}}}
+	relay := f62NewRelay(src)
+	relay.Discoverer = &fixedDiscoverer{peers: []Peer{
+		{Namespace: "t19b", Pod: "t19b-neg-egress", Kind: PeerProxy, Source: SourceEgress},
+	}}
+	relay.Attributor = &fakeAttributor{uids: map[string]types.UID{"t19b/t19b-neg": f62UID}}
+	holder, emitted := startEmitRelay(t, relay)
+
+	waitReattachCycles(t, src)
+	if got := emitted(); len(got) != 3 {
+		t.Errorf("got %d audit lines, want 3 (the two connects of one second, and the later one): %v", len(got), got)
+	}
+	if s, ok := holder.Snapshot(f62UID); !ok || s.Count != 3 {
+		t.Errorf("holder = %+v, want a count of 3", s)
 	}
 }

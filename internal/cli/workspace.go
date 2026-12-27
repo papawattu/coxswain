@@ -36,6 +36,11 @@ type peekWorkspaceReader struct {
 	kubectlDelete func(ctx context.Context, args ...string) error
 }
 
+// peekPodResources is the resources of the pods the CLI creates (plan peek and
+// memory), as YAML: one cat or a small copy. Without them a ResourceQuota on
+// CPU or memory rejects the pod (T-129).
+const peekPodResources = "{requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 500m, memory: 128Mi}}"
+
 // Read runs `cat <path>` in a read-only peek pod mounted on the
 // <loop>-workspace PVC and returns the file contents.
 func (p *peekWorkspaceReader) Read(ctx context.Context, loop, path string) (string, error) {
@@ -93,6 +98,7 @@ spec:
       readOnlyRootFilesystem: true
       capabilities:
         drop: ["ALL"]
+    resources: %s
     command: ['/bin/sh', '-c', 'cat %s 2>&1 || { echo plan-read-failed-cat-exit-$? >&2; exit 1; }']
     volumeMounts:
     - name: ws
@@ -103,7 +109,7 @@ spec:
     persistentVolumeClaim:
       claimName: %s-workspace
       readOnly: true
-`, loop, p.ns, loop, placement, image, path, loop)
+`, loop, p.ns, loop, placement, image, peekPodResources, path, loop)
 
 	// Create from stdin (generateName requires create, not apply). The pod is
 	// created fresh with a unique name each time and cleaned up by label delete.

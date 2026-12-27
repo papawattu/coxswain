@@ -1,6 +1,7 @@
 # Spec: Sandbox lint parity — the dogfood checks block runs the project's pinned golangci-lint in verify, so findings surface before delivery, not in post-delivery CI
 
-**Status:** proposed (PO, 2026-12-13)
+**Status:** accepted: T-78, #655, `457c642`, released in v0.3.10.
+Originally proposed (PO, 2026-12-13)
 **Origin:** the orchestrator's 2026-12-13 board question (dd800a4646): the remote
 dogfood Loops cannot run `make lint` in the sandbox (read-only `/go/pkg`, sumdb
 blocked), so lint findings appear only in GitHub CI *after* delivery. That cost a

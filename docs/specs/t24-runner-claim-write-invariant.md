@@ -1,6 +1,7 @@
 # Spec: T-24 follow-up — the reference runner exits 0 only with a durably written, read-back-verified claim
 
-**Status:** proposed (product-owner, 2026-12-09)
+**Status:** accepted: T-44, #621, `d1fdda2`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-09)
 
 **Origin:** the non-blocking note in the T-24 acceptance verdict
 (mail 3a6f863b18, 2026-12-09), accepted by the orchestrator

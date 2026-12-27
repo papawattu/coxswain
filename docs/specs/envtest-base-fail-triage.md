@@ -1,6 +1,7 @@
 # Spec: Triage the two controller envtest specs that failed in T-107's base trees — flake or regression
 
-**Status:** proposed (PO, 2026-12-18)
+**Status:** accepted: T-115, #692, `5f9a3c6`, released in v0.3.10.
+Originally proposed (PO, 2026-12-18)
 **Origin:** T-107 rerun (FINAL-REPORT.md rows 60-61 and 106,
 .samples/eval-t107-rerun/): the in-cluster `go test ./...` on clean base
 trees failed exactly two controller specs, and the report could not tell

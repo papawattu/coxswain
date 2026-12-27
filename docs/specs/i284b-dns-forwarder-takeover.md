@@ -1,6 +1,7 @@
 # Spec: I284B (D146a) part 2 — takeover of PR #562: the per-Loop DNS forwarder
 
-**Status:** proposed (product-owner, 2026-12-09)
+**Status:** accepted: T-47, #562, `1f2fe04`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-09)
 
 **Origin:** R63 I284 (`docs/REVIEW-PHASE1-R63.md:50-68`): the sandbox's
 direct-to-kube-dns route bypasses the egress proxy, so the activity audit

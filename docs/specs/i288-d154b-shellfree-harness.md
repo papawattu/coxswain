@@ -1,6 +1,7 @@
 # Spec: I288/D154 (b) — exempt a harness attested shell-free (`shell=none`) from D46's `/bin/sh` check (#568)
 
-**Status:** proposed (builder, 2026-12-11, for T-55)
+**Status:** accepted: T-55, #568, `b76e09c`, released in v0.3.10.
+Originally proposed (builder, 2026-12-11, for T-55)
 **Origin:** R64 I288 (`docs/REVIEW-PHASE1-R64.md:11`) and D154
 (`docs/REVIEW-PHASE1-R64.md:45`, owner 11-30, mechanism 12-03), probe PR #563
 (`docs/D154-SHELL-FREE-HARNESS.md`, findings re-verified on `main` `6b65dda` by

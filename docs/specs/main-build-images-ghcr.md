@@ -1,6 +1,7 @@
 # Spec: A0/A2 prerequisite — publish the main @ 0c2f172 image matrix to ghcr (not a release)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** accepted: T-109, images at `main-0c2f172`.
+Originally proposed (PO, 2026-12-17)
 **Origin:** `docs/specs/a0-dogfood-real-goal-1-todo-app.md` (T-105) prerequisite
 (a): "the `main`-build operator image pushed + tag", and `docs/specs/a2-quickstart-stranger-proof.md` (T-106):
 "the proof uses a published `main`-build image (a canary tag of a recorded

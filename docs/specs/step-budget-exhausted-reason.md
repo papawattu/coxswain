@@ -1,6 +1,7 @@
 # Spec: a distinct condition reason for step-budget exhaustion (the T-28 P3 residual)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** accepted: T-111, #685, `9acbd77`, released in v0.3.10.
+Originally proposed (PO, 2026-12-17)
 **Origin:** `docs/ADOPTION-DEFECTS.md`, the T-28 entry (updated 2026-12-17
 in PR #679): "Residual (P3, not sliced): step-limit exhaustion is not a
 distinct condition reason; a re-run proving the token burn is gone is owed

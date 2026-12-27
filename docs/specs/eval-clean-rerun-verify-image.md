@@ -1,6 +1,7 @@
 # Spec: Clean eval re-run — full cox case on the retagged verify image (T-88/T-98 follow-up)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** accepted: T-107 (an evidence task, nothing to merge).
+Originally proposed (PO, 2026-12-17)
 **Origin:** the T-88 → T-98 → T-100 → T-102 chain. T-88's eval asked
 whether CI's go-test signal can move in-cluster. T-98 re-ran the T-88
 pair — both profiles: the 16-case steps-120 harness and the 9-case cox

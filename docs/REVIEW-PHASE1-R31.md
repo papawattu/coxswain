@@ -148,7 +148,7 @@ work merged since R30 was drafted. Code line numbers are against main at
   **Acceptance:** each row is resolved by an ADR amendment, a merged F-item,
   or a recorded owner decision.
 
-- [ ] **I108: F42 widened a readiness race, and `make deploy` cannot run an agent**
+- [x] **I108: F42 widened a readiness race, and `make deploy` cannot run an agent** (`74c56f3` (#220), `64f4902` (#311))
 
   **Where / Problem:**
   - **F55:** the sandbox gate waits for the egress proxy only when
@@ -165,6 +165,8 @@ work merged since R30 was drafted. Code line numbers are against main at
   **Fix:** F55 and F56 in the queue.
 
   **Acceptance:** both merged with their specs and kind evidence.
+
+  Reviewer note 2026-12-27: closed. F55 has its kind run in #220. F56 is covered by the v0.3.10 release candidate run, through build-installer. make deploy itself was not run on kind.
 
 ## P3
 

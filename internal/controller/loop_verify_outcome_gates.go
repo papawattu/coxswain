@@ -363,6 +363,7 @@ func (r *LoopReconciler) applyVerifySucceeded(loop *coxv1alpha1.Loop) (bool, boo
 	// B4: clear the failure summary (the last verify passed — the failure
 	// is resolved; the next planning prompt must not carry a stale summary).
 	clearLastFailureSummary(loop)
+	setLastCheckFailure(loop, "")
 	// ADR-0011 (J1c3): when the advisory Judge is enabled, hold at Verifying
 	// (reason Judging) until the Judge Job is terminal. The Judge is advisory
 	// (D122): it never changes Succeeded, only records a verdict and — for a
@@ -553,6 +554,19 @@ var verifyToolchainMismatchRe = regexp.MustCompile(`requires go >= ([0-9]+(?:\.[
 // approves, advances to Implementing — the gate's hold re-enters on the new
 // plan). The operator is the sole writer of status (ADR-0004).
 func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alpha1.Loop, pod *corev1.Pod, failedCheck string, checkExitCode int32) (bool, bool) {
+	onVerifyFail := loop.Spec.Verify.OnVerifyFail
+	if onVerifyFail == "" {
+		onVerifyFail = coxv1alpha1.OnVerifyFailImplement // the CRD default
+	}
+	// T-119: record the failure for the next Implementing run. This is before
+	// the stall gate because a stall Pause resumes at Implementing too. On the
+	// Plan path it is cleared: the new plan already answers this failure, and
+	// an older one must not reach the run after it.
+	failure := ""
+	if onVerifyFail == coxv1alpha1.OnVerifyFailImplement {
+		failure = r.checkFailureText(loop, pod, failedCheck, checkExitCode)
+	}
+	setLastCheckFailure(loop, failure)
 	// P2e stall gate (evaluated BEFORE the budget/maxIterations cap —
 	// stall wins). Read the failing check's raw output (the readCheckOutput
 	// seam / terminationMessage), normalise it, append the StallEntry
@@ -564,15 +578,11 @@ func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alph
 	}
 	// B4 (PLAN-BETA B4; PLAN.md Phase 6 remainder): onVerifyFail selects the
 	// destination on a failed verify. Implement (the default) iterates back
-	// to Implementing (the agent re-works the failing check — the alpha
-	// behaviour). Plan sends the Loop back to PLANNING with the failure
+	// to Implementing (the agent re-works the failing check, which it reads
+	// from .coxswain/verify-feedback). Plan sends the Loop back to PLANNING with the failure
 	// summary fed into the next planning prompt (reusing B3's plan-feedback
 	// channel, .coxswain/plan-feedback, written by the phase-init from the
 	// durable status field status.verify.lastFailureSummary).
-	onVerifyFail := loop.Spec.Verify.OnVerifyFail
-	if onVerifyFail == "" {
-		onVerifyFail = coxv1alpha1.OnVerifyFailImplement // the CRD default
-	}
 	nextIter := max(loop.Status.Iteration+1, 2)
 	cap := loop.Spec.Loop.MaxIterations
 	if cap <= 0 {
@@ -623,8 +633,7 @@ func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alph
 	// leaving "verify passed, delivered" on a Loop that is going back to
 	// Implementing or Planning.
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseVerifying))
-	// OS1: record the failing check into progress (the next run can target
-	// it). The progress block is the operator's structured record; this is
+	// OS1: record the failing check into progress. The progress block is the operator's structured record; this is
 	// the operator's own evidence (the verify Job pod's exit codes), not a
 	// runner claim.
 	if loop.Status.Progress == nil {
@@ -666,8 +675,8 @@ func (r *LoopReconciler) applyVerifyIterate(ctx context.Context, loop *coxv1alph
 	default: // OnVerifyFailImplement (the default)
 		// Back to Implementing, iteration+1 — NOT a new verify Job (the Job
 		// is created only for a fresh pin at the next advance). The failing
-		// check rides into status.progress so the next Implementing run can
-		// target it.
+		// check reaches the next Implementing run through
+		// status.verify.lastCheckFailure, recorded above.
 		loop.Status.Phase = coxv1alpha1.LoopPhaseImplementing
 		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseImplementing
 		// OS5: the iterate is a distinct Event with the correct from-phase

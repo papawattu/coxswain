@@ -484,7 +484,7 @@ var _ = Describe("I93 plan-hash check at Implementing start", func() {
 	// approved hash for Implementing (not only for Planning) — otherwise the
 	// phase-init's `rm -f .coxswain/plan-hash` REMOVES the hash on the
 	// Implementing transition and the runner's check is a no-op (the edited
-	// plan is implemented silently, no PlanMismatch, no Event). The FEEDBACK
+	// plan is implemented silently, no PlanMismatch, no Event). The PLAN-FEEDBACK
 	// file stays Planning-only (the planning prompt's read channel; an
 	// Implementing run must not carry a stale rejection/replan feedback into
 	// the conversation).

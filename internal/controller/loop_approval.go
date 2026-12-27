@@ -222,10 +222,11 @@ func clearLastRejectionReason(loop *coxv1alpha1.Loop) {
 //     never leaks into a later planning prompt. When both are empty, the
 //     file is removed (no stale feedback leaks into the next plan).
 //
-// Both are written ONLY when the phase is Planning (the only phase the
-// runner reads them in) — the other phases write "" (the phase-init binary
-// removes the files, so an Implementing phase does not carry a stale
-// feedback into the conversation).
+// planFeedback is written ONLY when the phase is Planning (the only phase the
+// runner reads it in) — the other phases write "" (the phase-init binary
+// removes the file, so an Implementing phase does not carry a stale rejection
+// into the conversation).
+//
 // I93 (R29, kind finding): the approved hash must reach the workspace at the
 // START of an Implementing run (the runner's planHashMismatchAtStart reads
 // .coxswain/plan-hash and blocks on a mismatch — a post-approval edit to
@@ -235,11 +236,13 @@ func clearLastRejectionReason(loop *coxv1alpha1.Loop) {
 // hash for Implementing as well, not only for Planning — otherwise the
 // phase-init's `rm -f .coxswain/plan-hash` REMOVES the hash on the Implementing
 // transition and the runner's check is a no-op (the edited plan is implemented
-// silently, no PlanMismatch condition, no PlanHashMismatch Event). The FEEDBACK
-// file stays Planning-only (the planning prompt reads it; an Implementing run
-// must not carry a stale rejection/replan feedback into the conversation).
+// silently, no PlanMismatch condition, no PlanHashMismatch Event). The
+// PLAN-FEEDBACK file stays Planning-only (the planning prompt reads it; an
+// Implementing run must not carry a stale rejection/replan feedback into the
+// conversation). A failed check reaches an Implementing run through its own
+// file, .coxswain/verify-feedback (verifyFeedback, T-119).
 //
-// The phase is Planning (the only phase the runner reads the feedback file in)
+// The phase is Planning (the only phase the runner reads plan-feedback in)
 // for the feedback, and Planning OR Implementing for the approved hash (the
 // runner reads the hash in both: after a Planning rewrite to detect a plan
 // change, and at the Implementing start to catch a post-approval edit).
@@ -269,13 +272,23 @@ func (r *LoopReconciler) planApprovalFiles(loop *coxv1alpha1.Loop) (string, stri
 	case coxv1alpha1.LoopPhaseImplementing:
 		// I93 (R29, kind finding): the approved hash is written for the
 		// Implementing start (the runner's planHashMismatchAtStart read channel).
-		// The feedback file stays empty (the planning prompt's read channel —
-		// an Implementing run must not carry a stale rejection/replan feedback
-		// into the conversation).
+		// The plan-feedback file stays empty (the planning prompt's read
+		// channel); a failed check goes through verifyFeedback instead.
 		return approvedPlanHash(loop), ""
 	default:
 		return "", ""
 	}
+}
+
+// verifyFeedback returns the failed check the phase-init container writes to
+// .coxswain/verify-feedback for THIS phase run (T-119), or "" to remove the
+// file. Only an Implementing run gets it: the planner's feedback is
+// planApprovalFiles' concern, where a rejection reason must not lose to it.
+func verifyFeedback(loop *coxv1alpha1.Loop) string {
+	if loop.Status.DesiredPhase != coxv1alpha1.LoopPhaseImplementing || loop.Status.Verify == nil {
+		return ""
+	}
+	return loop.Status.Verify.LastCheckFailure
 }
 
 // applyApprovalGate runs the B3 approval decision on the Loop (level-based,

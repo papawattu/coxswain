@@ -152,7 +152,7 @@ func d154InitBinaryT(t d154TB) string {
 func d154PhaseInitExec(t d154TB, phase coxv1alpha1.LoopPhase, iteration, planAttempt int, planHash, planFeedback string) string {
 	t.Helper()
 	dest := t.TempDir()
-	args := phaseInitCommand(phase, iteration, planAttempt, planHash, planFeedback)
+	args := phaseInitCommand(phase, iteration, planAttempt, planHash, planFeedback, "")
 	args[2] = "--dest=" + dest // only the path constant substituted
 	out, err := exec.Command(d154InitBinaryT(t), args[1:]...).CombinedOutput()
 	if err != nil {
@@ -166,7 +166,7 @@ func d154PhaseInitExec(t d154TB, phase coxv1alpha1.LoopPhase, iteration, planAtt
 // plants state there first; only the --dest path constant is substituted).
 func d154PhaseInitExecOn(t d154TB, phase coxv1alpha1.LoopPhase, iteration, planAttempt int, planHash, planFeedback, dest string) {
 	t.Helper()
-	args := phaseInitCommand(phase, iteration, planAttempt, planHash, planFeedback)
+	args := phaseInitCommand(phase, iteration, planAttempt, planHash, planFeedback, "")
 	args[2] = "--dest=" + dest // only the path constant substituted
 	out, err := exec.Command(d154InitBinaryT(t), args[1:]...).CombinedOutput()
 	if err != nil {

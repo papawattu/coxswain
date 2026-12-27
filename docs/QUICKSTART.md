@@ -46,7 +46,8 @@ is `v0.3.10`):
    network escape hatch"). kind's default CNI does not enforce NetworkPolicy,
    so without it every Loop is held Suspended. Do it after step 3: it patches
    the Deployment that §2 creates.
-5. Create the Secrets, enable the namespace and opt the Secrets in (§3).
+5. Create the namespace and the Secrets, enable the namespace and opt the
+   Secrets in (§3).
 6. Apply the Loop (§4).
 
 ### agent-sandbox
@@ -182,7 +183,15 @@ fine-grained GitHub token scoped to the sandbox repo, and it must never be
 printed, `cat`'d, or placed on a command line (D55). In GitHub, create a
 fine-grained personal access token with Contents and Pull requests both set
 to Read and write on the repo the Loop will use, then save it to `~/.config/coxswain/github-token` (mode 600).
-Two ways to create the Secret:
+
+Create the Loop's namespace first, if it does not exist yet. The rest of this
+guide writes it as `<namespace>`:
+
+```sh
+kubectl create namespace <namespace>
+```
+
+There are two ways to create the Secret:
 
 **Option A — the helper (preferred).** Put the token in
 `~/.config/coxswain/github-token` (mode `600`; the only credential a script
@@ -203,7 +212,7 @@ opt the Secrets in") after it:
 kubectl create secret generic git-cred -n <namespace> \
   --type=kubernetes.io/basic-auth \
   --from-literal=username=x-access-token \
-  --from-file=password=~/.config/coxswain/github-token \
+  --from-file=password="$HOME/.config/coxswain/github-token" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
@@ -281,7 +290,9 @@ kubectl -n <namespace> label secret model-creds coxswain.io/usable=true
 
 Then save this as `my-loop.yaml`. **Fill the four marked values before
 applying** (the lines marked `# FILL`). `workspace.repo` must be a repo your
-`git-cred` token can push to; the sample in `config/samples/coxswain_v1alpha1_loop.yaml`
+`git-cred` token can push to. Use a new repo for this first Loop: it needs a
+`main` branch with at least one commit (a README is enough) and no Go module,
+because the goal below creates one. The sample in `config/samples/coxswain_v1alpha1_loop.yaml`
 points at the maintainers' repo and sets no model, Secret or delivery, so
 it is held `ModelConfigValid=False reason=NoModelEndpoint` and opens no PR.
 
@@ -292,7 +303,13 @@ metadata:
   name: loop-sample
   namespace: <namespace>              # FILL: the namespace of §3
 spec:
-  goal: "make the failing test pass"
+  goal: |
+    Create a Go module named fib with no external dependencies.
+    Add fib.go with a function Fib(n int) int that returns the nth Fibonacci
+    number (Fib(0)=0, Fib(1)=1).
+    Add fib_test.go with a test that checks Fib(0)=0, Fib(1)=1, Fib(6)=8 and
+    Fib(10)=55.
+    Commit only go.mod, fib.go and fib_test.go.
   workspace:
     repo: "https://github.com/<you>/<your-repo>.git"   # FILL: YOUR repo, not a placeholder
     ref: "main"

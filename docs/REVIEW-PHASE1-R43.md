@@ -187,7 +187,7 @@ the merge list (`gh pr list --state merged`), and the current builder brief
   for mutation-carrying bodies), and any merge that waives it carries the owner's override line in
   this round's doc.
 
-- [ ] **I179: 23 mutations and five cluster items are still owed on ten merged PRs**
+- [x] **I179: 23 mutations and five cluster items are still owed on ten merged PRs** (`2917675` (#338))
 
   **Where:** `.samples/post-merge-owed-2.md:27-38` (the by-PR table), the per-item sections
   (`#323` M-P1/M-P2/N6, `#324` M1–M8, `#328`, `#329`, `#330`, `#331`, `#333` M-F69/M-F2, `#338`
@@ -213,7 +213,9 @@ the merge list (`gh pr list --state merged`), and the current builder brief
   or an owner decision to close F79 without the retry; #342's two runs are recorded or explicitly
   deferred by the owner.
 
-- [ ] **I180: AGENTS' own B1 command form answers `yes` whether or not the subresource rule exists**
+  Reviewer note 2026-12-27: closed. Mutations: R44:32-35. Runs of #342: its comments of 2026-11-04. The measurement of #338 was not made, see I116.
+
+- [x] **I180: AGENTS' own B1 command form answers `yes` whether or not the subresource rule exists** (`7e6115c` (#376))
 
   **Where:** `AGENTS.md:285-288` — "confirm `kubectl auth can-i <verb> <resource> --as=<the
   operator's ServiceAccount>` returns yes for every rule the new code reads". Measured in the #324
@@ -240,6 +242,8 @@ the merge list (`gh pr list --state merged`), and the current builder brief
   **Acceptance:** `git grep -n -- '--subresource' AGENTS.md` finds the rule; the next B1 proof in a
   round doc shows the before/after `no`/`yes` pair for the exact rule it adds, with the wrong form
   either absent or marked as wrong.
+
+  Reviewer note 2026-12-27: closed. The operator role has gained no subresource rule since 7e6115c. #377 shows the before and after pair for loops/status, in its PR body.
 
 ## P3
 

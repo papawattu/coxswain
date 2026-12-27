@@ -1,5 +1,23 @@
 # Upgrade notes
 
+## Verify Jobs may run for 30 minutes by default (T-90, v0.3.10)
+
+A verify Job's deadline is now **1800 seconds** (was 900). A cold Go build and
+test did not always fit in 15 minutes.
+
+- **What you may notice:** a verify that can never finish takes longer to fail.
+  The operator runs a verify at most 3 times when the infrastructure fails, so
+  the worst case before `VerifyInfraFailed` is now **90 minutes** (was 45).
+- **To change it:** set the manager flag `--verify-deadline-seconds`. It applies
+  to every Loop. For the old behaviour, use `900`.
+
+## Verify clones retry, and git's error is kept (T-93, v0.3.10)
+
+The verify Job retries a short network failure when it fetches the repository.
+If the fetch still fails, the events and the Loop's final `Failed` condition
+include git's own message, after `git fetch stderr:`. The message is still there
+after the pod is deleted. No action is needed.
+
 ## Verify scratch default raised from 1Gi to 8Gi (T-91)
 
 `spec.verify.tmpSizeLimit` defaults to **8Gi** (was 1Gi). The 1Gi default

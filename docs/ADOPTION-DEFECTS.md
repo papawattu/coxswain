@@ -187,8 +187,8 @@ checks exit 0), and found the defect below.
   `spec.workspace.sizeLimit`; unset keeps 1Gi), immutable like
   `tmpSizeLimit`, used by `workspacePVCSpec` and so by the checkpoint
   restore path.
-- **Status:** fixed by T-68 (`spec.workspace.sizeLimit`; not yet in a
-  release).
+- **Status:** fixed by T-68 (#639, `8d00dc9`; `spec.workspace.sizeLimit`),
+  released in v0.3.10.
 
 ### Each Loop round opens a new PR instead of updating the open one
 
@@ -263,7 +263,7 @@ checks exit 0), and found the defect below.
 - **Proposed fix:** record each check's output on a passing verify and show
   it in the PR body; each check bounds its own termination message to its
   end.
-- **Status:** fixed by T-73 (2026-12-13; not yet in a release).
+- **Status:** fixed by T-73 (#645, `4c53409`, 2026-12-13), released in v0.3.10.
 ## Run 2026-12-13: lint findings only in post-delivery CI (T-72, T-76)
 
 The remote builder's Loops declare their checks in the task body's checks
@@ -305,7 +305,7 @@ BEFORE capture).
   modules-only image (no warm build cache) was measured and rejected: the
   build cache regrows to the same ~1.4G in the same scratch, and the root
   lint took 595s instead of 66s.
-- **Status:** fixed by T-78 (#655, 457c642, 2026-12-14; not yet in a release).
+- **Status:** fixed by T-78 (#655, 457c642, 2026-12-14), released in v0.3.10.
 
 ## Run 2026-12-18: A0.1 first live-homelab dogfood run (T-113, kind-ref, papawattu/todo-app)
 
@@ -331,7 +331,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   `coxswain.io/usable=true` label on each Secret the Loop names) is not in the
   procedure or the sample; the sample ships the Secrets and references them, but
   nothing enables the operator to read them in the run namespace.
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 2 (2026-12-27).
 - **Proposed fix:** add the D102 opt-in to the T-110 procedure and the
   guardrailed sample (or render the RoleBinding/labels from the install), so a
   guarded run following the documented procedure does not hold at Pending.
@@ -352,7 +352,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   `loop_verify_job.go` do declare resources. The sample's quota (guardrail 2)
   counts requests/limits cpu+memory, so every resource-less pod in the run
   namespace is Forbidden.
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 1 (2026-12-27).
 - **Proposed fix:** declare default resources on the operator-managed Job pods
   (clone, deliver), or ship a count-only quota in the sample — owner decision.
 - **Status:** open (P1) — workaround applied in the run (quota merge-patched to
@@ -371,7 +371,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   control plane. As installed, kind-ref can never pass the D30 gate for any
   Loop whose sandbox lands on the control plane (and the labels are identical on
   all nodes, so there is no worker-only pin to fall back to).
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 2 (2026-12-27).
 - **Proposed fix:** add the control-plane toleration to the KubeArmor agent
   DaemonSet in the install (applied by hand in the run, recorded), or pin the
   operator to worker nodes with `--loop-node-selector` where such a label
@@ -393,7 +393,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   guardrailed sample and the T-110 procedure set no `approval.mode`, so a run
   following the documented procedure executes with NO owner approval of the
   plan.
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 2 (2026-12-27).
 - **Proposed fix:** set `spec.approval.mode: Manual` in the guardrailed sample
   (and name the gate in the procedure), so a guarded run holds for owner plan
   approval by default; document that Auto mode deliberately skips the gate.
@@ -419,7 +419,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   created. ANY creation or change of `go.mod`/`go.sum`/`*_test.go` is
   flagged tampered → terminal Failed. The goal-1 text is structurally
   incompatible with the default Go preset.
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 2 (2026-12-27).
 - **Proposed fix:** the procedure/sample should document the preset selection
   (and that `preset: none` keeps the tamper init running with only explicit
   `protectedPaths`), or the sample should set `verify.preset: none` for a
@@ -439,7 +439,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   driver and no VolumeSnapshotClass is registered for it, so the
   BestEffort checkpoint path cannot create snapshots; guardrail 6
   (snapshot+rollback) is partially unenforceable on kind-ref as installed.
-- **Slice:** unsliced (A1 intake).
+- **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 2 (2026-12-27).
 - **Proposed fix:** install/register a VolumeSnapshotClass for the driver in
   the kind-ref setup (or in the procedure's cluster prep), or state the
   checkpoint limitation in the procedure for local-path clusters.
@@ -494,8 +494,9 @@ builder's capture dir and is cited in the T-113 done-mail.
   `.coxswain` for the check scripts at 14:59:26Z per the KubeArmor audit
   stream) and repeated the same state → the stall detector correctly
   terminated it.
-- **Slice:** unsliced (A1 intake). Operator code change (`cmd/main.go`
-  pin + runner prompt) — outside T-113 scope (spec: operator changes are a
+- **Slice:** (a) T-118; (b) T-119,
+  `docs/specs/t119-verify-feedback-on-iterate.md`. At intake: unsliced.
+  Operator code change (`cmd/main.go` pin + runner prompt) — outside T-113 scope (spec: operator changes are a
   separate devops task; AC9 requires the operator SHA unchanged before/after
   the run).
 - **Proposed fix:** (1) align the toolchains — pin the verify check image
@@ -507,8 +508,11 @@ builder's capture dir and is cited in the T-113 done-mail.
   re-plan path's plan-feedback channel) so a toolchain mismatch is
   actionable; (3) document in the procedure that `go mod init` output must
   be compatible with the verify image's Go until (1) lands.
-- **Status:** open (P1) — blocks A0 goal-1 delivery on the default Go path
-  (a Go goal on this repo cannot pass check-0 unless the agent independently
+- **Status:** part (a) fixed (2026-12-21): T-118 merged as #700 (`7b76769`),
+  released in v0.3.10. Part (b) open (P1): T-119. Since #702 (`e3ec0d2`) the
+  prompt lists the checks, but a failed check's output still does not reach
+  the agent. As filed on 2026-12-18: open (P1) —
+  blocks A0 goal-1 delivery on the default Go path (a Go goal on this repo cannot pass check-0 unless the agent independently
   discovers and lowers the go directive, which the run's model demonstrably
   could not across 3 iterations). Does not block the NEXT dogfood run in the
   "Loop stuck / wrong plan / security bypass" sense: the Loop reached a

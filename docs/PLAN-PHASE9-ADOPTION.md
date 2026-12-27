@@ -1,6 +1,17 @@
 # Phase 9: Adoption (D130's second half)
 
-> **Status:** PLANNED — not started. This is the "After Phase 8: adoption"
+> **Status:** IN PROGRESS (updated 2026-12-27). No "Done when" box is ticked yet.
+> - **A0:** the first todo-app run (T-113, kind-ref) ended without a PR. The
+>   re-run is T-120. It waits for T-119 and the guardrail fixes.
+> - **A0.1:** the procedure and sample exist (T-110, #686). Defects D1 to D6 are
+>   specified in `docs/specs/dogfood-guardrail-defects.md`. The run on the live
+>   homelab cluster is still owed.
+> - **A0.2:** the homelab operator runs v0.3.10 since 2026-12-24. Its RBAC proof
+>   (T-125) and the compile probe on that version (T-126) are still owed.
+> - **A2:** ready to start on v0.3.10 (T-106).
+> - **A3:** waits for A2's proof (D159).
+>
+> This is the "After Phase 8: adoption"
 > track from `docs/PLAN-PHASE8.md:119-123`, written as its own plan per the
 > plan's own note: *"This gets its own plan once v0.3.0 ships."*
 >

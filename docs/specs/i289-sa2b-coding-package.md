@@ -1,6 +1,7 @@
 # Spec: I289/SA2b — the standard-agent coding package (#566): rebase, kind proof, record D160, merge
 
-**Status:** proposed (product-owner, 2026-12-08)
+**Status:** accepted: T-36, #566, `a75a269`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-08)
 **Origin:** R64 I289 (`docs/REVIEW-PHASE1-R64.md:33-58`), owner decisions
 D155(a) (11-30) and D160 (12-05, owner — called D156 in the #566 thread
 before the I277 renumbering consumed D156–D159; recorded here for the first

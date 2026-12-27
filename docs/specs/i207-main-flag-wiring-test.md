@@ -1,6 +1,7 @@
 # Spec: I207 (M7b) — main's flag→reconciler-options wiring is a function, covered by a test that executes it
 
-**Status:** proposed (product-owner, 2026-12-07)
+**Status:** accepted: T-31, #615, `cde19a0`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-07)
 **Origin:** R46 I207 (`docs/REVIEW-PHASE1-R46.md:238-248`), the M7b half.
 
 ## Problem

@@ -1,6 +1,9 @@
 # Spec: A0.1 first live-homelab dogfood run — one owner-opted real-repo goal on the live cluster
 
-**Status:** proposed (PO, 2026-12-18)
+**Status:** partly done. T-113 (accepted) ran the procedure on kind-ref on
+2026-12-18 and closed under owner stop; defects in #694 (`c2e9cf6`). The run on
+the live homelab cluster is still owed.
+Originally proposed (PO, 2026-12-18)
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md` slice A0.1 (live-homelab-cluster
 runs, D158: "Yes — live homelab cluster (owner, 2026-11-22). See A0.1.") and
 the phase "Done when" A0 item (unchecked, `docs/PLAN-PHASE9-ADOPTION.md:289-292`):

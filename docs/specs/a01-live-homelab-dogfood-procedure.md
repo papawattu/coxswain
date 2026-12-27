@@ -1,6 +1,7 @@
 # Spec: A0.1 — live-homelab dogfood: the procedure (docs/DOGFOOD.md) + guardrailed sample, no live run
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** accepted: T-110, #686, `23e2f39`, released in v0.3.10.
+Originally proposed (PO, 2026-12-17)
 **Origin:** `docs/PLAN-PHASE9-ADOPTION.md`, slice A0.1 (live-homelab-cluster
 runs, D158) and its file list ("Modify: `docs/DOGFOOD.md` — the live-cluster
 procedure"; "Create: `config/samples/dogfood-homelab.yaml` — the Loop CR +

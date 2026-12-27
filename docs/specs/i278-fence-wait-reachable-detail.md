@@ -1,7 +1,8 @@
 # Spec: I278 — the fence-wait timeout says "still reachable" even when no
 # connect succeeded
 
-**Status:** proposed (product-owner, 2026-12-06, mail 08131754ef); implementation spec by builder-2 (2026-12-06, from orchestrator assignment 673c45dfd4), outcome tokens verified against the script's real output.
+**Status:** accepted: T-6, #582, `d8b779a`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-06, mail 08131754ef); implementation spec by builder-2 (2026-12-06, from orchestrator assignment 673c45dfd4), outcome tokens verified against the script's real output.
 **Origin:** R61 I278 (`docs/REVIEW-PHASE1-R61.md:91-104`); still open, named
 unchanged at R62 I278 (`docs/REVIEW-PHASE1-R62.md:101`).
 **Known-issue line:** `docs/RELEASE-NOTES-v0.3.3.md:84` ("- I278: the probe

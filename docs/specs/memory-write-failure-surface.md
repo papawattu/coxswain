@@ -1,6 +1,7 @@
 # Spec: root-cause the memory-writer permission-denied (755 vs 1777 memory dir)
 
-**Status:** proposed (product-owner, 2026-12-09; amended same day — Part B of the
+**Status:** accepted: T-51, #627, `061b94f`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-09; amended same day — Part B of the
 first draft (spec `c5edcf0f65`) dropped, see below).
 **Origin:** devops' T-48 side finding (orchestrator mails `b5100f30b1`,
 `29180a48c2`; evidence `.samples/t48-dns-1f2fe04/` files 05 and 08).

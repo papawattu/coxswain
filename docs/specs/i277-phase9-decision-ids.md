@@ -1,6 +1,7 @@
 # Spec: I277 — the Phase 9 plan reuses decision IDs D140–D143
 
-**Status:** proposed (product-owner, 2026-12-05)
+**Status:** accepted: T-5, #581, `d434dde`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-05)
 **Origin:** R61 I277 (`docs/REVIEW-PHASE1-R61.md:70-88`).
 **Erratum:** R61's fix says "renumber to D146–D149". That is stale: D146–D155
 are all consumed since (D146 I284 clone Job / OPERATOR.md:788; D147/D148/D149

@@ -367,7 +367,7 @@ func TestRelayLearnSummaryCountsAResyncedLineOnce(t *testing.T) {
 	}
 	holder := startTestRelay(t, relay)
 
-	waitReattachCycles(t, src, 3)
+	waitReattachCycles(t, src)
 	recs, _, ok := holder.LearnSummary(f62UID)
 	if !ok || len(recs) != 2 {
 		t.Fatalf("summary = %d entries (ok=%v), want the two files", len(recs), ok)

@@ -1503,12 +1503,15 @@ func startEmitRelay(t *testing.T, relay *Relay) (*Holder, func() []string) {
 	}
 }
 
-// waitReattachCycles returns once n RE-attaches have been read to their end: the
-// source counts a follow when it is opened, and the relay opens the next one
-// only after it finished the previous stream.
-func waitReattachCycles(t *testing.T, src *scriptedSource, n int) {
+// reattachCycles is how many full re-reads the T-128 specs wait for.
+const reattachCycles = 3
+
+// waitReattachCycles returns once reattachCycles RE-attaches have been read to
+// their end: the source counts a follow when it is opened, and the relay opens
+// the next one only after it finished the previous stream.
+func waitReattachCycles(t *testing.T, src *scriptedSource) {
 	t.Helper()
-	waitFor(t, "the re-attach cycles", func() bool { return src.followCount() >= n+2 })
+	waitFor(t, "the re-attach cycles", func() bool { return src.followCount() >= reattachCycles+2 })
 }
 
 // TestRelayStaticResyncEmitsEachLineOnce is T-128 AC1: the six real agent lines
@@ -1539,12 +1542,11 @@ func TestRelayStaticResyncEmitsEachLineOnce(t *testing.T) {
 	relay.Log = lg
 	_, emitted := startEmitRelay(t, relay)
 
-	const cycles = 3
-	waitReattachCycles(t, src, cycles)
+	waitReattachCycles(t, src)
 	got := emitted()
 	// The positive control: the cycles really were resyncs, not gaps.
-	if n := strings.Count(logBuf.String(), "resynced at the last accepted line"); n < cycles {
-		t.Fatalf("resync outcome lines = %d, want at least %d", n, cycles)
+	if n := strings.Count(logBuf.String(), "resynced at the last accepted line"); n < reattachCycles {
+		t.Fatalf("resync outcome lines = %d, want at least %d", n, reattachCycles)
 	}
 	times := make([]string, 0, len(got))
 	for _, line := range got {
@@ -1556,7 +1558,7 @@ func TestRelayStaticResyncEmitsEachLineOnce(t *testing.T) {
 	}
 	if strings.Join(times, "|") != strings.Join(want, "|") {
 		t.Fatalf("after %d resyncs the audit trail has %d lines (times %v), want each of the %d lines exactly once: %v",
-			cycles, len(times), times, len(want), want)
+			reattachCycles, len(times), times, len(want), want)
 	}
 }
 
@@ -1581,7 +1583,7 @@ func TestRelayResyncCountsNewOutOfOrderLineOnce(t *testing.T) {
 	}}
 	holder, emitted := startEmitRelay(t, f62NewRelay(src))
 
-	waitReattachCycles(t, src, 3)
+	waitReattachCycles(t, src)
 	targets := make([]string, 0, 4)
 	for _, line := range emitted() {
 		var rec map[string]string
@@ -1629,7 +1631,7 @@ func TestRelayCountsIdenticalLinesOfOneAttach(t *testing.T) {
 	relay.Attributor = &fakeAttributor{uids: map[string]types.UID{"t19b/t19b-neg": f62UID}}
 	holder, emitted := startEmitRelay(t, relay)
 
-	waitReattachCycles(t, src, 3)
+	waitReattachCycles(t, src)
 	if got := emitted(); len(got) != 3 {
 		t.Errorf("got %d audit lines, want 3 (the two connects of one second, and the later one): %v", len(got), got)
 	}

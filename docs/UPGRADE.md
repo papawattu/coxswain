@@ -1,5 +1,21 @@
 # Upgrade notes
 
+## A failed check's output goes to the agent's next run (T-119)
+
+When an acceptance check fails, the next Implementing prompt now includes the
+check's command, exit code and output tail. The operator keeps them in a new
+status field, `status.verify.lastCheckFailure`.
+
+**What to do:**
+
+- **Apply the new CRD** with the operator. The old one doesn't have the field.
+- **Move `--memory-writer-image` to the new operator image too.** That image also
+  prepares each sandbox, and the operator now passes it a flag that an older
+  image rejects. The mismatch shows only after a check has failed: the sandbox's
+  `init-phase` container then fails. `install.yaml` and the Helm chart set both
+  images together, unless your chart values put `--memory-writer-image` in
+  `manager.args`.
+
 ## Verify Jobs may run for 30 minutes by default (T-90, v0.3.10)
 
 A verify Job's deadline is now **1800 seconds** (was 900). A cold Go build and

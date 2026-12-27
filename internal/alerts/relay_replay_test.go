@@ -46,6 +46,18 @@ func t135Full(at time.Time) []string {
 	return lines
 }
 
+// waitFollows waits until the source was opened n times. The specs past the limit
+// read thousands of lines per attach, which can take longer than waitFor allows
+// on a busy machine or with -race.
+func waitFollows(t *testing.T, src *scriptedSource, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Minute); src.followCount() < n; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: the source was opened %d times, want %d", src.followCount(), n)
+		}
+	}
+}
+
 // generatedSource streams n generated lines on the first attach and then keeps
 // the stream open.
 type generatedSource struct {
@@ -193,7 +205,7 @@ func TestRelayAfterTheLimitNeverCountsTwice(t *testing.T) {
 	relay.Log = lg
 	holder, emitted := startEmitRelay(t, relay)
 
-	waitFor(t, "re-reads after the later line", func() bool { return src.followCount() >= 8 })
+	waitFollows(t, src, 8)
 	seen := map[string]int{}
 	for _, line := range emitted() {
 		seen[line]++
@@ -237,7 +249,7 @@ func TestRelayLimitStateEndsWhenTimeMoves(t *testing.T) {
 		{lines: []string{later, late}},
 	}}
 	holder, emitted := startEmitRelay(t, f62NewRelay(src))
-	waitReattachCycles(t, src)
+	waitFollows(t, src, reattachCycles+2)
 	want := len(full) + 2
 	s, _ := holder.Snapshot(f62UID)
 	if n := len(emitted()); n != want || s.Count != int64(want) || s.Health != HealthHealthy {
@@ -254,7 +266,7 @@ func TestRelayLimitGapDoesNotWait(t *testing.T) {
 	full := t135Full(t135Base())
 	src := &scriptedSource{attaches: []attachment{{lines: full}}}
 	holder := f62Fixture(t, src)
-	waitReattachCycles(t, src)
+	waitFollows(t, src, reattachCycles+2)
 	s, _ := holder.Snapshot(f62UID)
 	if s.Count != int64(len(full)) || s.Health != HealthGap || s.Reason != ReasonStreamGap {
 		t.Errorf("holder = %+v, want count %d and Gap %s", s, len(full), ReasonStreamGap)
@@ -272,7 +284,7 @@ func TestRelayResyncKeepsLinesBetweenEqualTimes(t *testing.T) {
 	anchor, older := t135Block(base, "/anchor"), t135Block(base.Add(-time.Second), "/older")
 	src := &scriptedSource{attaches: []attachment{{lines: []string{anchor, older, anchor}}}}
 	holder, emitted := startEmitRelay(t, f62NewRelay(src))
-	waitReattachCycles(t, src)
+	waitFollows(t, src, reattachCycles+2)
 	s, _ := holder.Snapshot(f62UID)
 	if n := len(emitted()); n != 3 || s.Count != 3 || s.Health != HealthHealthy {
 		t.Errorf("emitted %d, holder = %+v, want the 3 lines of the first attach once each", n, s)
@@ -330,7 +342,7 @@ func TestRelayLineFromBeforeTheTail(t *testing.T) {
 			relay := f62NewRelay(src)
 			relay.now = func() time.Time { return clock }
 			holder, emitted := startEmitRelay(t, relay)
-			waitReattachCycles(t, src)
+			waitFollows(t, src, reattachCycles+2)
 			t135EachOnce(t, holder, emitted(), tc.want)
 		})
 	}
@@ -360,7 +372,7 @@ func TestRelayLatestTailAttachSetsTheCutoff(t *testing.T) {
 				return second
 			}
 			holder, emitted := startEmitRelay(t, relay)
-			waitFor(t, "the re-attach cycles", func() bool { return src.followCount() >= reattachCycles+3 })
+			waitFollows(t, src, reattachCycles+3)
 			t135EachOnce(t, holder, emitted(), tc.want)
 		})
 	}
@@ -383,7 +395,7 @@ func TestRelayCarefulReattachUsesTheCutoff(t *testing.T) {
 	relay := f62NewRelay(src)
 	relay.now = func() time.Time { return clock }
 	holder, emitted := startEmitRelay(t, relay)
-	waitReattachCycles(t, src)
+	waitFollows(t, src, reattachCycles+2)
 	t135EachOnce(t, holder, emitted(), int64(len(full)))
 	if s, _ := holder.Snapshot(f62UID); s.Health != HealthGap || s.Reason != ReasonStreamGap {
 		t.Errorf("health = %s %s, want Gap %s", s.Health, s.Reason, ReasonStreamGap)

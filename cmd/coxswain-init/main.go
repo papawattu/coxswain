@@ -68,7 +68,8 @@ func phaseInit(args []string) error {
 	planAttempt := fs.Int("plan-attempt", 0, "status.planAttempt")
 	planHash := fs.String("plan-hash", "", "the plan's SHA-256 (empty value removes the plan-hash file)")
 	planFeedback := fs.String("plan-feedback", "", "the rejection reason (empty value removes the plan-feedback file)")
-	verifyFeedback := fs.String("verify-feedback", "", "the failed check for an Implementing run (empty value removes the verify-feedback file)")
+	verifyFeedback := fs.String("verify-feedback", "",
+		"the failed check for an Implementing run (empty value removes the verify-feedback file)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

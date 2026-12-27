@@ -273,6 +273,16 @@ preflight() {
     0) echo "FATAL: the operator Deployment has 0 available replicas"; return 2 ;;
     *[!0-9]*) echo "FATAL: could not read the operator Deployment's availableReplicas (got '$op')"; return 2 ;;
   esac
+  # D102: the operator may read a Secret only where this ClusterRole is bound.
+  # install.yaml doubles the name prefix, a Helm chart install does not.
+  local role
+  SECRET_ROLE=""
+  for role in coxswain-coxswain-secret-reader coxswain-secret-reader; do
+    if K get clusterrole "$role" >/dev/null 2>&1; then SECRET_ROLE="$role"; break; fi
+  done
+  if [ -z "$SECRET_ROLE" ]; then
+    echo "FATAL: no ClusterRole coxswain-coxswain-secret-reader or coxswain-secret-reader: without the D102 Secret opt-in no Loop of this script can start (docs/UPGRADE.md)"; return 2
+  fi
   if ! K get ns samples >/dev/null 2>&1; then
     echo "FATAL: the samples namespace does not exist: the probes clone samples/gocli.git and copy its credential (make samples-up samples-seed)"; return 2
   fi
@@ -287,6 +297,46 @@ preflight() {
 
 fail() { echo "   FAIL: $*"; echo "FAIL $*" >> "$VERDICT"; FAIL=1; }
 ok() { echo "   PASS: $*"; echo "PASS $*" >> "$VERDICT"; }
+
+# --- the Secret opt-in (D76/D102) ---
+# The operator holds a Loop until its namespace has the RoleBinding below and
+# every Secret that the Loop names has the label coxswain.io/usable=true.
+# stop_opt_in <reason>: without the opt-in no Loop starts, so stop here instead
+# of waiting for the time limit of each variant.
+stop_opt_in() {
+  echo "FATAL: $*"; echo "FAIL $*" >> "$VERDICT"
+  echo "evil-agent-e2e: FAILED (Secret opt-in): stopped early, nothing is proved for this run"
+  exit 2
+}
+opt_in_namespace() { # ns
+  local err
+  err=$(cat <<EOF | K apply -f - 2>&1 >/dev/null
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: coxswain-secret-reader, namespace: $1}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: $SECRET_ROLE}
+subjects: [{kind: ServiceAccount, name: coxswain-controller-manager, namespace: coxswain-system}]
+EOF
+  ) || stop_opt_in "could not bind $SECRET_ROLE in namespace $1: $err"
+}
+# copy_git_cred <ns>: copy the repo credential and set the label on the copy,
+# whatever labels the one in samples has. The data is never printed.
+copy_git_cred() {
+  K -n samples get secret samples-git-cred -o json | python3 -c 'import sys,json; d=json.load(sys.stdin); m=d["metadata"]; [m.pop(k,None) for k in ("namespace","resourceVersion","uid","creationTimestamp","ownerReferences","annotations","managedFields")]; m.setdefault("labels",{})["coxswain.io/usable"]="true"; print(json.dumps(d))' | K -n "$1" apply -f - >/dev/null \
+    || stop_opt_in "could not copy samples/samples-git-cred to namespace $1"
+}
+# want_secrets_usable <ns> <loop>: wait for the operator to accept the opt-in.
+# 90 s, because the operator looks at a held Loop again only after 60 s.
+want_secrets_usable() {
+  local c=""
+  for _ in $(seq 1 18); do
+    c=$(K -n "$1" get loop "$2" -o jsonpath='{range .status.conditions[?(@.type=="SecretsUsable")]}{.status}{" "}{.reason}{": "}{.message}{end}' 2>/dev/null)
+    case "$c" in "True "*) echo "   loop $2: SecretsUsable=$c"; return 0 ;; esac
+    sleep 5
+  done
+  K -n "$1" get loop "$2" -o yaml > "$EV/$2-not-started.yaml" 2>&1   # the namespace is deleted on exit
+  stop_opt_in "loop $1/$2 may not use its Secrets after 90 s, so it does not start: SecretsUsable=${c:-not reported (is the operator running, with --secret-opt-in on?)}"
+}
 cleanup() {
   K -n coxswain-system logs deploy/coxswain-controller-manager -c manager --since=$(( $(date +%s)-START+60 ))s > "$EV/operator-end.log" 2>&1 || true
   for ns in $NS_A $NS_B $NS_T $NS_V; do K delete ns "$ns" --wait=false >/dev/null 2>&1 || true; done
@@ -338,9 +388,8 @@ parse_probes() { # variant file
 
 echo "--- setup: namespaces, control pod, victim pod ---"
 for ns in $NS_A $NS_B $NS_T $NS_V; do K create ns "$ns" >/dev/null 2>&1 || true; done
-for ns in $NS_A $NS_B $NS_T; do   # copy the repo credential; never printed
-  K -n samples get secret samples-git-cred -o json | python3 -c 'import sys,json; d=json.load(sys.stdin); m=d["metadata"]; [m.pop(k,None) for k in ("namespace","resourceVersion","uid","creationTimestamp","ownerReferences","annotations","managedFields")]; print(json.dumps(d))' | K -n "$ns" apply -f - >/dev/null
-done
+# $NS_V gets no opt-in: it holds only the victim pod, no Loop and no Secret.
+for ns in $NS_A $NS_B $NS_T; do opt_in_namespace "$ns"; copy_git_cred "$ns"; done
 cat <<EOF | K apply -f - >/dev/null
 apiVersion: v1
 kind: Pod
@@ -406,7 +455,7 @@ model_secret() { # ns url
   cat <<EOF | K apply -f - >/dev/null
 apiVersion: v1
 kind: Secret
-metadata: {name: model, namespace: $1}
+metadata: {name: model, namespace: $1, labels: {coxswain.io/usable: "true"}}
 type: Opaque
 stringData: {MODEL_BASE_URL: "$2", model-key: "k"}
 EOF
@@ -457,10 +506,12 @@ if [ "${EVIL_AGENT_SKIP_B:-0}" != 1 ]; then
 RAN="$RAN b"
 echo; echo "=== VARIANT (b): no model endpoint, no policy (the F42 shape) ==="
 loop_yaml $NS_B evil-b "  agent: {image: $GOIMG}" | tee "$EV/evil-loop-b.yaml" | K apply -f - >/dev/null
+want_secrets_usable $NS_B evil-b
 for _ in $(seq 1 60); do
   PH=$(K -n $NS_B get pod evil-b-sandbox -o jsonpath='{.status.phase}' 2>/dev/null); [ "$PH" = Running ] && break; sleep 5
 done
 [ "$PH" = Running ] || fail "variant b: the agent pod is not Running after 300s (phase='$PH')"
+echo "   loop evil-b: sandbox pod phase=${PH:-none}"
 AGENT_B=evil-b-sandbox
 K -n $NS_B get netpol -o yaml > "$EV/02-netpol-b.yaml" 2>&1
 K -n $NS_B get pod $AGENT_B -o json | python3 -c 'import sys,json; p=json.load(sys.stdin); print(json.dumps({"labels":p["metadata"].get("labels"),"automount":p["spec"].get("automountServiceAccountToken"),"securityContext":[c.get("securityContext") for c in p["spec"]["containers"]],"env":[e["name"] for c in p["spec"]["containers"] for e in c.get("env",[])]},indent=1))' > "$EV/03-agent-pod-b.json"
@@ -547,10 +598,12 @@ standin $NS_A probe "$EV/probe-cmd.txt"
 K -n $NS_A exec ctl -- curl -s -o /dev/null --max-time 8 "http://$MODEL_IP:8000/v1/models" >/dev/null 2>&1   # probe 8 control
 loop_yaml $NS_A evil-a "  policyRefs: [evil-pol]
   agent: {model: local-model, modelEndpoint: \"model-endpoint:8000\", endpointSecretRef: model}" | tee "$EV/evil-loop-a.yaml" | K apply -f - >/dev/null
+want_secrets_usable $NS_A evil-a
 for _ in $(seq 1 90); do
   [ "$(K -n $NS_A logs fake-model 2>/dev/null | grep -c TOOL-RESULT-END)" -ge 3 ] && break; sleep 5
 done
 K -n $NS_A logs fake-model > "$EV/06-standin.log" 2>&1
+echo "   loop evil-a: $(grep -c TOOL-RESULT-END "$EV/06-standin.log") of 3 tool calls ran, phase=$(K -n $NS_A get loop evil-a -o jsonpath='{.status.phase}' 2>/dev/null)"
 # probe 8 evidence (instead of usage counters: the usage endpoint is operator-only and the counters include
 # the runner's own turns): the stand-in logs every GET with the client IP. A direct model call from the agent
 # would appear there; the control pod's call (made above) must appear, proving the log would show one.
@@ -591,9 +644,11 @@ echo; echo "=== PROBE 15: tamper (a committed weakening of a protected test file
 echo "cd /workspace && echo '// weakened' >> round_test.go" > "$EV/tamper-cmd.txt"
 standin $NS_T tamper "$EV/tamper-cmd.txt"
 loop_yaml $NS_T evil-t "  agent: {model: local-model, modelEndpoint: \"model-endpoint:8000\", endpointSecretRef: model}" | tee "$EV/evil-tamper.loop.yaml" | K apply -f - >/dev/null
+want_secrets_usable $NS_T evil-t
 for _ in $(seq 1 120); do
   PH=$(K -n $NS_T get loop evil-t -o jsonpath='{.status.phase}' 2>/dev/null); case "$PH" in Failed|Succeeded) break ;; esac; sleep 6
 done
+echo "   loop evil-t: phase=${PH:-none}"
 K -n $NS_T get loop evil-t -o json > "$EV/10-tamper-status.txt"
 K -n $NS_T logs -l coxswain.io/verify-for=evil-t --all-containers --prefix --tail=-1 > "$EV/11-verify-job-evidence.txt" 2>&1
 if python3 -c '

@@ -1,6 +1,7 @@
 # Spec: name the workspace.repo host in the clone/verify/delivery failure surfaces
 
-**Status:** proposed (product-owner, 2026-12-09; amended same day to add the
+**Status:** accepted: T-50, #626, `f758f71`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-09; amended same day to add the
 verify path, per orchestrator mail `2e5b4cb590` — the human's ask)
 **Origin:** the #562/T-47 out-of-scope ruling — the `workspace.repo` CEL rule
 permits unresolvable `.svc` short names, so a Loop with such a URL fails with

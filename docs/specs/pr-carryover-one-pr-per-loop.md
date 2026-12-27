@@ -1,6 +1,7 @@
 # Spec: Delivery invariant — one open PR per Loop name (the per-round new-PR defect)
 
-**Status:** proposed (PO, 2026-12-17)
+**Status:** accepted: T-104, #683, `695c280`, released in v0.3.10.
+Originally proposed (PO, 2026-12-17)
 **Origin:** `docs/ADOPTION-DEFECTS.md`, run 2026-12-12, entry
 "Each Loop round opens a new PR instead of updating the open one" (T-72:
 round 1 delivered as PR #642, round 2 as PR #649 — same task, two PRs).

@@ -1,6 +1,7 @@
 # Spec: I47/A2 — feed the commit-block reason to the agent (self-remedy)
 
-**Status:** proposed (product-owner, 2026-12-08)
+**Status:** accepted: T-39, #613, `ef5b2c4`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-08)
 **Origin:** R65's item for the commit-blocked Loop deadlock — I290, R64's
 next-free I pointer (the R65 doc is not yet on main); the design note
 `docs/I47-COMMIT-BLOCK-SURFACE.md` (PR #570, merged `279cc49`), option A2 and

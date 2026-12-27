@@ -1,6 +1,7 @@
 # Spec: I286 — the model proxy's per-request audit, counted and proven on kind
 
-**Status:** proposed (product-owner, 2026-12-05; erratum 2026-12-05: AC4/AC5 identity corrected —
+**Status:** accepted: T-1 and T-2, #579 and #584, `9e9ff94`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-05; erratum 2026-12-05: AC4/AC5 identity corrected —
 `requests` is the total of forwarded requests, `unmeteredRequests` a subset; Scope 2 run
 cluster changed to devbox local kind `coxswain`, human-approved; erratum 2026-12-06: AC2
 relaxed to a terminal phase with at least 1 metered request — reaching `Succeeded` is

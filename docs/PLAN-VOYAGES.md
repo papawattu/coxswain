@@ -1,7 +1,8 @@
 # Voyages: a chain of Loops toward one larger goal
 
-> **Status:** PROPOSED (2026-12-23). Nothing here is built. The owner has
-> answered the four questions (see "Owner decisions"); an ADR comes before M4.
+> **Status:** IN PROGRESS (updated 2026-12-27). M1 and M2 shipped in v0.3.10.
+> M3 to M6 are not built, and M4 is held (Q4). The owner has answered the four
+> questions (see "Owner decisions"); an ADR comes before M4.
 >
 > **Origin:** Luke Alvoeiro (Factory), "The Multi-Agent Architecture That
 > Actually Ships" (<https://www.youtube.com/watch?v=ow1we5PzK-o>), compared
@@ -30,7 +31,8 @@ is that default.
 
 ## Current state
 
-Checked against `main` at `7b76769`.
+Checked against `main` at `7b76769`, before M1 and M2. #702 has since closed the
+first gap below, and #705 the second.
 
 - **The agent is never given the acceptance checks.** The implementing prompt
   says "Run the acceptance checks to confirm your work"
@@ -152,8 +154,8 @@ Loop can't finish (Q4).
 
 | # | Slice | Done when |
 |---|---|---|
-| **M1** | Put the acceptance checks in the planning and implementing prompts, read-only | A spec fails without it; a kind Loop whose goal omits the checks shows them in the prompt |
-| **M2** | The runner writes `handoff.json`; a screened Job reads it out; `cox describe` shows it as an agent claim | A planted secret is dropped, an oversized file is capped, and a missing file is surfaced |
+| **M1** (shipped: #702, `e3ec0d2`) | Put the acceptance checks in the planning and implementing prompts, read-only | A spec fails without it; a kind Loop whose goal omits the checks shows them in the prompt |
+| **M2** (shipped: #705, `ffc6b56`; PR description: #706, `f07a614`) | The runner writes `handoff.json`; a screened Job reads it out; `cox describe` shows it as an agent claim | A planted secret is dropped, an oversized file is capped, and a missing file is surfaced |
 | **M3** | Delivery mode `Branch`: push, no PR | A kind run shows the branch at the verified commit and no PR |
 | **M4** | The `Voyage` CRD: serial stages, commit chaining, optional contract stage with commit approval, hold on failure, budget, one final PR | A 3-stage Voyage on kind ends in one PR; one without a contract stage shows the condition; changing a contract test in stage 2 ends as `TamperedVerify` |
 | **M5** | `cox voyage`: progress, budget and current stage at a glance | The view matches the CRD status in each state |

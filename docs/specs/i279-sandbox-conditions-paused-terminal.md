@@ -1,6 +1,6 @@
 # I279: `SandboxFenceNotReady` and `SandboxNotStarting` freeze while the Loop is Paused or terminal
 
-**Status:** ready for implementation. Product-owner spec.
+**Status:** accepted: T-7, #587, `eefde37`, released in v0.3.10. Product-owner spec.
 **Owner decision (the R61 "owner of the next fence-wait PR chooses"):**
 **clear both conditions on the Paused and terminal paths** — they describe a
 current hold on the agent, and while Paused/terminal the hold is the

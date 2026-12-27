@@ -1,6 +1,7 @@
 # Spec: I160 — transition-gated Warnings fire exactly once, even when the pass errors before its status write
 
-**Status:** proposed (product-owner, 2026-12-07; fix decision (b) persistence made by
+**Status:** accepted: T-30, #609, `7041766`, released in v0.3.10.
+Originally proposed (product-owner, 2026-12-07; fix decision (b) persistence made by
 product-owner per the R41 item's (a)/(b) choice — see Decision below)
 **Origin:** R41 I160 (`docs/REVIEW-PHASE1-R41.md:416-429`).
 

@@ -1,6 +1,7 @@
 # Spec: Eval harness — pin the peek pod to the Loop's node
 
-**Status:** proposed (PO, 2026-12-18)
+**Status:** accepted: T-114, fixed in agent-watch PR #7 (`b4d2179`).
+Originally proposed (PO, 2026-12-18)
 **Origin:** T-107 rerun finding (FINAL-REPORT.md, .samples/eval-t107-rerun/):
 3 of 18 cases hit a peek-pod flake — steps120-t23 (an arm64 node),
 baseline-policy and baseline-t28 (pi13, no Ceph CSI driver) — in which the

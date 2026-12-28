@@ -16,6 +16,7 @@ see `docs/QUICKSTART.md`.
 - [Uninstall](#uninstall)
 - [What the sandbox can and cannot reach](#what-the-sandbox-can-and-cannot-reach)
   - [ClusterAgentPolicy (P6a)](#clusteragentpolicy-p6a)
+  - [When the exec list starts to apply](#when-the-exec-list-starts-to-apply)
   - [Learn mode: auditOnly policies (P6b)](#learn-mode-auditonly-policies-p6b)
   - [How the network probe measures enforcement (D103)](#how-the-network-probe-measures-enforcement-d103)
   - [The Judge's own proxy (J5b)](#the-judges-own-proxy-j5b)
@@ -1138,6 +1139,17 @@ the namespaced policy wins.
 it **watches** the kind: an edit to a `ClusterAgentPolicy` re-reconciles every
 Loop in every namespace that names it, including a narrowing edit (the
 watch's map, `clusterAgentPolicyToLoopRequests`, lists all namespaces).
+
+### When the exec list starts to apply
+
+KubeArmor enforces the `exec` list of an AgentPolicy on a new container only
+after a short time. Until then, a command that is not in the list can run.
+
+We measured this in three probe pods (T-166, one kind cluster, KubeArmor
+v1.7.5). KubeArmor first refused a command that was not in the list 0.12 s,
+0.47 s and 0.59 s after the container's first process began. This is a
+measurement, not an upper limit. We have not measured the agent container yet.
+The probe covered only the `exec` list, not the `files` list.
 
 ### Learn mode: auditOnly policies (P6b)
 

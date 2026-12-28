@@ -1585,6 +1585,21 @@ type AgentStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	InfraEpisode string `json:"infraEpisode,omitempty"`
+
+	// configErrorPodUID is the UID of the sandbox pod that currently has a
+	// container in CreateContainerConfigError (I120). It says which pod
+	// configErrorSince belongs to: a new pod gets a new grace time. Empty when
+	// the operator's last look at the pod found no such error.
+	// +optional
+	ConfigErrorPodUID string `json:"configErrorPodUID,omitempty"`
+
+	// configErrorSince is when the operator first saw CreateContainerConfigError
+	// on the pod in configErrorPodUID (I120). The error counts into infraAttempts
+	// only when it has lasted for the grace time (60 seconds) after this moment.
+	// It is cleared when the error goes away, so an error that comes back gets a
+	// new grace time.
+	// +optional
+	ConfigErrorSince *metav1.Time `json:"configErrorSince,omitempty"`
 }
 
 // ApprovalStatus is the operator's record of the plan-approval state (B3,

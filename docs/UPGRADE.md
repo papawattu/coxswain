@@ -20,6 +20,19 @@ changes it for one Loop. When the limit ends a command, the agent is told so.
 - **Upgrade the runner image too.** An older runner image ignores the field and
   keeps its fixed limit of 60 seconds.
 
+## A new config error on an old sandbox pod gets its full 60 seconds (T-146)
+
+When a sandbox container reports `CreateContainerConfigError`, the operator waits
+60 seconds before it counts a failed attempt. This time now starts when the
+operator first sees the error. It used to start when the pod was created, so an
+error after a slow init container counted at once.
+
+- **Apply the new Loop CRD.** The operator keeps the start time in two new fields,
+  `status.agent.configErrorSince` and `status.agent.configErrorPodUID`. With the
+  old CRD, the API server drops them, so the 60 seconds never end and the Loop
+  waits instead of failing.
+- **An error that is there during the upgrade** gets a new 60 seconds.
+
 ## Every pod Coxswain creates declares CPU and memory (T-129)
 
 Some containers that the operator and the `cox` CLI create used to declare no

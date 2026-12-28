@@ -1280,7 +1280,8 @@ const (
 	// sandboxConfigErrorGrace is how long a container may report the
 	// kubelet's CreateContainerConfigError before it counts as an infra
 	// failure (bounded by sandboxInfraRetries); the kubelet retries it, so a
-	// transient miss gets a short grace.
+	// transient miss gets a short grace. It runs from the first time the
+	// operator saw the error on this pod (status.agent.configErrorSince).
 	sandboxConfigErrorGrace = 60 * time.Second
 	// sandboxConfigErrorReason is the container Waiting reason the kubelet sets
 	// when the container's config (an env Secret/ConfigMap, a bad key) cannot
@@ -1375,7 +1376,11 @@ func (r *LoopReconciler) hasValidSandboxClaim(ctx context.Context, loop *coxv1al
 // asks for a requeue (a failed pod read).
 func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alpha1.Loop, changedIn bool) (stop, changed, pending bool) {
 	changed = changedIn
+	podBefore, sinceBefore := configErrorRecord(loop)
 	f, serr := r.sandboxFailure(ctx, loop)
+	if pod, since := configErrorRecord(loop); pod != podBefore || !since.Equal(sinceBefore) {
+		changed = true
+	}
 	if serr != nil {
 		// A transient read error (the sandbox pod read failed): no decision
 		// (I49: a failed read is never a failure decision). Requeue.
@@ -1383,7 +1388,7 @@ func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alph
 		return false, changed, true
 	}
 	if f != nil {
-		return true, r.applySandboxFailure(ctx, loop, f), false
+		return true, r.applySandboxFailure(ctx, loop, f) || changed, false
 	}
 	if r.applySandboxNotStarting(ctx, loop) {
 		changed = true
@@ -1396,14 +1401,50 @@ func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alph
 
 // sandboxConfigErrorBounded reports whether a container the kubelet cannot
 // start has been in that state long enough to count. CreateContainerConfigError
-// may be transient (the kubelet retries), so it gets a grace; InvalidImageName
+// may be transient (the kubelet retries), so it gets a grace from the first
+// time the operator saw it on this pod (recordConfigError); InvalidImageName
 // is terminal (the kubelet never retries a reference it cannot parse), so it
 // counts at once.
-func (r *LoopReconciler) sandboxConfigErrorBounded(pod *corev1.Pod, w *waitingConfigError) bool {
+func (r *LoopReconciler) sandboxConfigErrorBounded(loop *coxv1alpha1.Loop, w *waitingConfigError) bool {
 	if w.reason == sandboxInvalidImageNameReason {
 		return true
 	}
-	return r.operatorNow().Sub(pod.CreationTimestamp.Time) >= sandboxConfigErrorGrace
+	_, since := configErrorRecord(loop)
+	return since != nil && r.operatorNow().Sub(since.Time) >= sandboxConfigErrorGrace
+}
+
+// configErrorRecord returns the pod UID and the first time of the config error
+// in the Loop's status, or "" and nil when there is none.
+func configErrorRecord(loop *coxv1alpha1.Loop) (string, *metav1.Time) {
+	if loop.Status.Agent == nil {
+		return "", nil
+	}
+	return loop.Status.Agent.ConfigErrorPodUID, loop.Status.Agent.ConfigErrorSince
+}
+
+// recordConfigError keeps the first time the operator saw
+// CreateContainerConfigError on this pod (I120). The time is in the Loop's
+// status, so it survives an operator restart. Another pod starts a new grace,
+// and so does an error that went away (w is nil or has another reason). It
+// does not touch the infra-attempt count.
+func (r *LoopReconciler) recordConfigError(loop *coxv1alpha1.Loop, pod *corev1.Pod, w *waitingConfigError) {
+	podUID, since := configErrorRecord(loop)
+	if w == nil || w.reason != sandboxConfigErrorReason {
+		if loop.Status.Agent != nil {
+			loop.Status.Agent.ConfigErrorPodUID = ""
+			loop.Status.Agent.ConfigErrorSince = nil
+		}
+		return
+	}
+	if since != nil && podUID == string(pod.UID) {
+		return
+	}
+	if loop.Status.Agent == nil {
+		loop.Status.Agent = &coxv1alpha1.AgentStatus{}
+	}
+	now := r.operatorNow()
+	loop.Status.Agent.ConfigErrorPodUID = string(pod.UID)
+	loop.Status.Agent.ConfigErrorSince = &now
 }
 
 // waitingConfigError names a container the kubelet reports as unable to be
@@ -1725,8 +1766,19 @@ func (r *LoopReconciler) sandboxFailure(ctx context.Context, loop *coxv1alpha1.L
 	// (CreateContainerConfigError) for longer than the grace is an infra
 	// failure (bounded retry, like a Failed pod). Any other Pending/Running pod
 	// is in progress: no decision (I49).
+	var configErr *waitingConfigError
 	if pod.Status.Phase == corev1.PodPending {
-		if w := configErrorWaiting(pod); w != nil && r.sandboxConfigErrorBounded(pod, w) {
+		configErr = configErrorWaiting(pod)
+	}
+	r.recordConfigError(loop, pod, configErr)
+	if pod.Status.Phase == corev1.PodPending {
+		if w := configErr; w != nil {
+			if !r.sandboxConfigErrorBounded(loop, w) {
+				// Inside the grace: no decision. The mount check below must not
+				// run either: the kubelet configures a container only after the
+				// volumes are mounted, so a FailedMount Event is an old one.
+				return nil, nil
+			}
 			// The claim wins (ADR-0004), as on the Failed path: a valid claim
 			// means the phase finished, so this is not an infra failure.
 			if r.hasValidSandboxClaim(ctx, loop) {

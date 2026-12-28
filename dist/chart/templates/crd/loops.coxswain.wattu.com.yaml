@@ -937,6 +937,22 @@ spec:
                   Sandbox UID" guard, exactly the I65 P1-A infraJobUID pattern). nil until
                   the first counted sandbox failure. Written by the operator only.
                 properties:
+                  configErrorPodUID:
+                    description: |-
+                      configErrorPodUID is the UID of the sandbox pod that currently has a
+                      container in CreateContainerConfigError (I120). It says which pod
+                      configErrorSince belongs to: a new pod gets a new grace time. Empty when
+                      the operator's last look at the pod found no such error.
+                    type: string
+                  configErrorSince:
+                    description: |-
+                      configErrorSince is when the operator first saw CreateContainerConfigError
+                      on the pod in configErrorPodUID (I120). The error counts into infraAttempts
+                      only when it has lasted for the grace time (60 seconds) after this moment.
+                      It is cleared when the error goes away, so an error that comes back gets a
+                      new grace time.
+                    format: date-time
+                    type: string
                   infraAttempts:
                     description: |-
                       infraAttempts is the number of sandbox pods the operator has counted as

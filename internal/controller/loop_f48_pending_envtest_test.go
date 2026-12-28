@@ -103,13 +103,15 @@ var _ = Describe("F48: a sandbox pod that never starts", func() {
 	It("treats a CreateContainerConfigError past the grace as a bounded sandbox infra failure; before it, no decision", func() {
 		loop, _, r, offset, _ := plant("f48cfg", waiting(sandboxConfigErrorReason, `secret "x" not found`))
 
+		_, ch, _ := r.sandboxFailureStep(ctx, loop, false) // the first look starts the grace (T-146)
+		Expect(ch).To(BeTrue(), "the first time must be written to the status")
 		*offset = sandboxConfigErrorGrace - 10*time.Second
-		f, err := r.sandboxFailure(ctx, loop)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(f).To(BeNil(), "inside the grace the kubelet may still resolve it: no decision")
+		stop, ch, _ := r.sandboxFailureStep(ctx, loop, false)
+		Expect(stop).To(BeFalse(), "inside the grace the kubelet may still resolve it: no decision")
+		Expect(ch).To(BeFalse(), "no status write per pass")
 
 		*offset = sandboxConfigErrorGrace + 30*time.Second
-		f, err = r.sandboxFailure(ctx, loop)
+		f, err := r.sandboxFailure(ctx, loop)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(f).NotTo(BeNil())
 		Expect(f.reason).To(Equal(sandboxConfigErrorReason))
@@ -140,6 +142,8 @@ var _ = Describe("F48: a sandbox pod that never starts", func() {
 			Message:  `{"observedPhase":"Planning","status":"success"}`,
 		}}
 		loop, _, r, offset, _ := plant("f48claim", statuses)
+		_, err := r.sandboxFailure(ctx, loop) // the first look starts the grace (T-146)
+		Expect(err).NotTo(HaveOccurred())
 		*offset = sandboxConfigErrorGrace + 30*time.Second
 		f, err := r.sandboxFailure(ctx, loop)
 		Expect(err).NotTo(HaveOccurred())

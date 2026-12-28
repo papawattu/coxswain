@@ -1,7 +1,7 @@
 # Long commands: a longer, visible time limit, and a named memory kill (T-131-D1)
 
-**Status:** ready to build. Two slices. Slice 1 is P1: T-126 waits for it.
-Slice 2 is P2.
+**Status:** accepted, not in a release yet. Slice 1 (P1): T-133, #723, `e04f5e5`.
+Slice 2 (P2): T-134, #728, `842c2cd`.
 **Origin:** T-131, defect T-131-D1 in `docs/ADOPTION-DEFECTS.md` (PR #715).
 
 ## Problem

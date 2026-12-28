@@ -1,6 +1,7 @@
 # Spec: T-119 — a failed check's output reaches the agent's next attempt
 
-**Status:** proposed (product-owner, 2026-12-27)
+**Status:** merged: T-119, #712, `ab89e36`. Not accepted yet: the verdict of the
+review after the merge is still missing. (product-owner, 2026-12-27)
 **Severity:** P1. It blocks the Phase 9 dogfood re-run (T-120).
 **Origin:** `docs/ADOPTION-DEFECTS.md`, T-113-D7 part (b). Part (a), the
 toolchain mismatch, is fixed by T-118 (#700, `7b76769`).

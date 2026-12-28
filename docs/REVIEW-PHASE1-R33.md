@@ -41,7 +41,7 @@ committed:
 
 ## P2
 
-- [ ] **I115: the memory writer's summary is not size-bounded**
+- [x] **I115: the memory writer's summary is not size-bounded** (`f36a8d2` (#339))
 
   **Where:** `cmd/memory-writer/main.go` (`emitSummary` writes the whole
   buffer to stdout and the termination-message file with no size check).

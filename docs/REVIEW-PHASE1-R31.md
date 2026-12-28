@@ -33,7 +33,7 @@ work merged since R30 was drafted. Code line numbers are against main at
 
 ## P2
 
-- [ ] **I107: the ADRs describe behaviour the code doesn't have**
+- [x] **I107: the ADRs describe behaviour the code doesn't have** (`26d13de` (#218), `dc70d04` (#219), `77acf32` (#221), `296eb5d` (#223), `eb6ce98` (#222), `08307a8` (#306), `5af3467` (#316), `46a470a` (#318), `17be3ba` (#322), `b3e2e00` (#324), `fc04736` (#366), `14c2b15` (#386), `26ece98` (#405), `2c6a054` (#406), `019feec` (#489))
 
   **Where:** ADR-0004 to ADR-0008, including ADR-0007's amendment A1. ADR-0009
   has no broken rows. The cited lines are ADR lines.
@@ -148,7 +148,7 @@ work merged since R30 was drafted. Code line numbers are against main at
   **Acceptance:** each row is resolved by an ADR amendment, a merged F-item,
   or a recorded owner decision.
 
-- [ ] **I108: F42 widened a readiness race, and `make deploy` cannot run an agent**
+- [x] **I108: F42 widened a readiness race, and `make deploy` cannot run an agent** (`74c56f3` (#220), `64f4902` (#311))
 
   **Where / Problem:**
   - **F55:** the sandbox gate waits for the egress proxy only when
@@ -165,6 +165,8 @@ work merged since R30 was drafted. Code line numbers are against main at
   **Fix:** F55 and F56 in the queue.
 
   **Acceptance:** both merged with their specs and kind evidence.
+
+  Reviewer note 2026-12-27: closed. F55 has its kind run in #220. F56 is covered by the v0.3.10 release candidate run, through build-installer. make deploy itself was not run on kind.
 
 ## P3
 

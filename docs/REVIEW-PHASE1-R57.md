@@ -79,7 +79,7 @@ The owner asked to be grilled on the last few decisions. Each answer is recorded
 
   **Acceptance:** none in R58's window.
 
-- [ ] **I272: CONTEXT.md describes the Judge and VerifySuspicious as they were planned, not as built or decided**
+- [x] **I272: CONTEXT.md describes the Judge and VerifySuspicious as they were planned, not as built or decided** (`1f5fdae` (#483), `4e1f047` (#490))
 
   **Where:**
   - `CONTEXT.md:36-38` ("An optional sidecar … a boolean plus a score"). The Judge is a Job through the model proxy (ADR-0011).

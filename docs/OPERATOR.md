@@ -1158,10 +1158,17 @@ We measured the time from the start of the container to the first refusal
 | Probe pods, `files` list, node under CPU load | 12 | 0.45 s | 0.72 s | 2.04 s |
 | Agent container of a Loop, `exec` list | 22 | 0.28 s | 0.65 s | 1.55 s |
 | Agent container after a restart in the same pod, `exec` list | 5 | 0.29 s | 1.09 s | 3.89 s |
+| Probe pods that start many processes, both lists | 27 | 0.41 s | 1.91 s | 30.96 s |
+| The same pods after a restart in the same pod | 27 | 0.42 s | 2.44 s | 29.64 s |
 
-These numbers are measurements, not upper limits. In the same runs the first
-shell command of a real model came 1.14 s to 8.01 s after the start, so it can
+These numbers are measurements, not upper limits. The first shell command of a
+real model came 1.14 s to 8.01 s after the start (10 agent containers), so it can
 come before the first refusal.
+
+The last two rows are from a separate run (T-172, same cluster and versions).
+Its pods had an `exec` list, a `files` list or both. All values above 5 s came
+from one node, while KubeArmor wrote many records there. We have not proved that
+the many records are the cause.
 
 The network fence does not depend on this. In all 29 agent containers that we
 tested, connections to another pod and to the API server failed from the first

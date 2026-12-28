@@ -278,6 +278,7 @@ var _ = Describe("D35: proxy readiness gate + ProxyConflict", func() {
 		loopName := "d35-p1"
 		loop := buildD35Loop(loopName, ns)
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, loopName, ns) // I284: without it the clone gate also holds the sandbox
 
 		// Pre-create a FOREIGN Ready pod with the proxy name.
 		foreignPod := &corev1.Pod{

@@ -35,11 +35,13 @@ import (
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/policy"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -129,9 +131,13 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cfg).NotTo(BeNil())
 
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	plainClient, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient).NotTo(BeNil())
+	Expect(plainClient).NotTo(BeNil())
+	// T-163: a DNS forwarder pod that is created through k8sClient is Ready
+	// before Create returns. A spec that reconciles once and then reads the
+	// sandbox must not depend on how fast the background marker below is.
+	k8sClient = interceptor.NewClient(plainClient, interceptor.Funcs{Create: createForwarderReady})
 
 	// Set up a cache scoped to Loops only, with the spec.policyRefs field
 	// index registered (R15 OK-notes: test the indexed path). This cache is
@@ -169,8 +175,10 @@ var _ = BeforeSuite(func() {
 	// WATCH-driven (a 2s tick races fast driver loops that reconcile the same
 	// ms after the pod is created): a pod informer marks the pod Ready within
 	// the watch latency, plus a 500ms ticker backstop.
+	// T-163: k8sClient marks the pod itself (createForwarderReady); this marker
+	// is for the pods that a spec creates through another client.
 	markOne := func(ctx context.Context, name, ns string) {
-		if ns == "i284b-gate-ns" {
+		if ns == forwarderGateNamespace {
 			return
 		}
 		latest := &corev1.Pod{}
@@ -239,6 +247,27 @@ var _ = BeforeSuite(func() {
 		}
 	}()
 })
+
+// forwarderGateNamespace is the namespace of the specs that assert the hold of
+// a forwarder that is not Ready. Nothing marks a forwarder pod Ready there.
+const forwarderGateNamespace = "i284b-gate-ns"
+
+// createForwarderReady creates obj and, when it is a DNS forwarder pod, marks it
+// Ready before it returns (envtest has no kubelet).
+func createForwarderReady(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+	if err := c.Create(ctx, obj, opts...); err != nil {
+		return err
+	}
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Labels[policy.ComponentLabelKey] != dnsForwarderComponent || pod.Namespace == forwarderGateNamespace {
+		return nil
+	}
+	ready := pod.DeepCopy()
+	ready.Status.Conditions = append(ready.Status.Conditions, corev1.PodCondition{
+		Type: corev1.PodReady, Status: corev1.ConditionTrue,
+	})
+	return c.Status().Patch(ctx, ready, client.MergeFrom(pod))
+}
 
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")

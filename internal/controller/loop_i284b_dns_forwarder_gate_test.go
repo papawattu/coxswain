@@ -47,7 +47,7 @@ var _ = Describe("I284b: the forwarder readiness gate (owned + Ready pod)", func
 		i284bGateEndpt  = "fake-model:8000"
 		i284bGateRunner = "docker.io/library/golang:1.26"
 		i284bGateSecret = "i284b-gate-creds"
-		i284bGateNS     = "i284b-gate-ns"
+		i284bGateNS     = forwarderGateNamespace
 	)
 
 	buildLoop := func(name, ns string) *coxv1alpha1.Loop {

@@ -55,6 +55,10 @@ type Suggestion struct {
 	// `kubectl apply --dry-run=server` because observed go-build paths sit
 	// under /workspace).
 	ExecRejected []string
+	// FilesRelative holds the observed file paths that are not absolute (T-164).
+	// The AgentPolicy accepts only absolute paths, so they are rendered as a
+	// comment.
+	FilesRelative []string
 }
 
 // suggestPodItem reports whether r names this Loop's agent pod as a whole
@@ -85,6 +89,7 @@ func suggestPodItem(r alerts.Record, loop string) bool {
 func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggestion {
 	exec, files, network := map[string]int{}, map[string]int{}, map[string]int{}
 	var execRejected map[string]bool
+	filesRelative := map[string]bool{}
 	for _, r := range records {
 		// The proxy cut the name of a host that it refused for its length.
 		if r.Loop != loop || r.Namespace != namespace || r.Target == "" || alerts.HostTooLong(r) {
@@ -124,6 +129,10 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 					execRejected[bin] = true
 				}
 			case strings.HasPrefix(r.Detail, "operation=File"):
+				if !path.IsAbs(r.Target) {
+					filesRelative[r.Target] = true
+					continue
+				}
 				files[stableFilePath(r.Target)] += w
 			}
 		case alerts.SourceEgress:
@@ -149,6 +158,7 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 		FilesOverflow:   filesO,
 		NetworkOverflow: netO,
 		ExecRejected:    rejected,
+		FilesRelative:   slices.Sorted(maps.Keys(filesRelative)),
 	}
 }
 
@@ -208,163 +218,166 @@ func stableFilePath(p string) string {
 // target through stableFilePath (summing the counts of the targets that map
 // together) and then collapses busy directory trees with collapseFileDirs.
 func CompactFileTargets(files map[string]int) map[string]int {
-	compacted := make(map[string]int, len(files))
-	for target, count := range files {
-		compacted[stableFilePath(target)] += count
-	}
-	return collapseFileDirs(compacted)
-}
-
-// collapseFileDirs turns busy directory trees into one "dir/" entry,
-// recursively (R49 I228, R51 I237): a directory (never "/") with more
-// than suggestDirCollapse distinct IMMEDIATE children is replaced by its
-// dir + "/" (the sum of every entry under it), then the collapsed tree is
-// re-counted and re-collapsed until a full pass changes nothing — so a
-// busy subtree stays collapsed to its deepest busy ancestor, not one
-// level. A child is either an entry directly in the directory or the
-// first path segment below it of any deeper entry (R51 I237: a wide,
-// shallow tree — many small subdirectories each with a few files —
-// collapses the parent, not just a directory full of file entries). The
-// root "/" is never collapsed itself: a parent of "/" stays as distinct
-// entries (D112). A bare "/" target (an agent that opened the root
-// directory) is the root directory only (I287): it stays one entry and
-// covers nothing below it.
-func collapseFileDirs(files map[string]int) map[string]int {
-	entries := map[string]int{}
-	maps.Copy(entries, files)
-	for {
-		// children[d] is the set of d's distinct immediate children: an
-		// entry directly in d names its base name, a deeper entry names
-		// its first segment below d, and a "d/" collapsed entry under d
-		// names its first segment below d too.
-		// cover[d] is the sum of every entry under d.
-		children := map[string]map[string]bool{}
-		cover := map[string]int{}
-		for entry, count := range entries {
-			// Walk up from entry's parent to the root (exclusive).
-			// For each ancestor dir, record the first segment of entry
-			// below dir as a child, and add entry's count to cover[dir].
-			// A bare "/" (I287) has no ancestor below the root: it is
-			// nobody's child and never a busy directory.
-			if entry == "/" {
-				continue
-			}
-			trimmed := strings.TrimSuffix(entry, "/")
-			for dir := path.Dir(trimmed); dir != "/"; dir = path.Dir(dir) {
-				if children[dir] == nil {
-					children[dir] = map[string]bool{}
-				}
-				// entry is under dir: entry starts with dir + "/".
-				// The child is the first path segment after dir + "/".
-				after := entry[len(dir)+1:]
-				child := after
-				for i := 0; i < len(after); i++ {
-					if after[i] == '/' {
-						child = after[:i]
-						break
-					}
-				}
-				children[dir][child] = true
-				cover[dir] += count
-			}
-		}
-		out := map[string]int{}
-		changed := false
-		for entry, count := range entries {
-			// An entry directly in a busy directory (more than
-			// suggestDirCollapse distinct immediate children) is replaced by
-			// the directory's collapsed "dir/" entry: a file entry's count
-			// rolls into out[dir+"/"] (which equals cover[dir], the sum of
-			// every entry under dir, once built), and a collapsed entry under
-			// a busy parent is dropped — its count already reached that parent
-			// via cover, so rolling it again would double-count it. A pass
-			// changes the tree only when a busy directory is not already
-			// covered by a collapsed entry (entries[dir+"/"] exists).
-			dir := path.Dir(strings.TrimSuffix(entry, "/"))
-			if dir != "/" && len(children[dir]) > suggestDirCollapse {
-				if !strings.HasSuffix(entry, "/") {
-					out[dir+"/"] += count
-				}
-				if _, ok := entries[dir+"/"]; !ok {
-					changed = true
-				}
-				continue
-			}
-			out[entry] = count
-		}
-		for dir, n := range children {
-			if dir == "/" || len(n) <= suggestDirCollapse {
-				continue
-			}
-			// A busy directory's parent that is also busy absorbs the
-			// parent's collapsed entry (its count is already in the parent's
-			// cover), so only emit a collapsed entry when the parent is not
-			// itself busy. The count is recomputed from out — not from
-			// cover[dir] — because cover[dir] includes entries that were
-			// dropped into a deeper collapsed directory this pass (the
-			// original /a/ = 9 = 8 + the 1 count of /a/d/ that was folded
-			// into /a/ but is no longer a distinct entry under /a/).
-			parent := path.Dir(dir)
-			if parent != "/" && len(children[parent]) > suggestDirCollapse {
-				continue
-			}
-			deleteCovered(out, dir)
-		}
-		entries = out
-		if !changed {
-			break
-		}
-	}
-	// A collapsed "dir/" entry is recursive (D113): every entry under it is
-	// covered by it — including another collapsed "dir/" entry. Drop each
-	// entry (file or directory) in favor of its OUTERMOST strict ancestor
-	// "dir/" entry, rolling the count into that ancestor (R49 I228, review on
-	// #420: run 8 listed /scratch/.cache/go-build/ next to 1122 entries under
-	// it, and /usr/local/go/src/ next to /usr/local/go/src/crypto/cipher/).
-	// The drops are computed from a snapshot of the keys first, so the map is
-	// never mutated while it is read.
-	keys := make([]string, 0, len(entries))
-	for k := range entries {
-		keys = append(keys, k)
-	}
-	for _, e := range keys {
-		ancestor := ""
-		for _, a := range keys {
-			// "/" is the root directory itself, not a recursive entry
-			// (I287): it covers nothing, so it never absorbs another entry.
-			if a == e || a == "/" || !strings.HasSuffix(a, "/") || !strings.HasPrefix(e, a) {
-				continue
-			}
-			if ancestor == "" || len(a) < len(ancestor) {
-				ancestor = a
-			}
-		}
-		if ancestor != "" {
-			entries[ancestor] += entries[e] // read BEFORE delete
-			delete(entries, e)
-		}
-	}
+	entries, _ := CompactFileEntries(files)
 	return entries
 }
 
-// deleteCovered emits the busy directory's collapsed "dir/" entry and deletes
-// every entry under dir/ from out in the same step (R51 I237 fix-up): they
-// are covered by dir/, and leaving them lets the later outermost-ancestor
-// drop roll their counts into dir/ a second time.
-func deleteCovered(out map[string]int, dir string) {
-	prefix := dir + "/"
-	collapsedCount := 0
-	for e, c := range out {
-		if strings.HasPrefix(e, prefix) {
-			collapsedCount += c
+// CompactFileEntries is CompactFileTargets, and it also returns the entry that
+// each target compacted into.
+func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf map[string]string) {
+	stable := make(map[string]int, len(files))
+	for target, count := range files {
+		stable[stableFilePath(target)] += count
+	}
+	entries, stableEntryOf := collapseFileEntries(stable)
+	entryOf = make(map[string]string, len(files))
+	for target := range files {
+		entryOf[target] = stableEntryOf[stableFilePath(target)]
+	}
+	return entries, entryOf
+}
+
+// collapseFileDirs turns each busy directory tree into one "dir/" entry with
+// the sum of the counts under it (R49 I228, R51 I237). A directory is busy when
+// it has more than suggestDirCollapse distinct immediate children. A child is a
+// file in the directory, or the first path segment of a deeper file, so a wide
+// and shallow tree collapses too.
+//
+// A "dir/" entry is recursive (D113): it covers every entry under it, so only
+// the outermost entry stays. This is also true for a "dir/" in the input.
+//
+// The root is never busy, and a bare "/" is the root directory only (D112,
+// I287): it stays one entry and covers nothing. A target that is not an
+// absolute path stays as it is, because its directory is not known (T-164).
+func collapseFileDirs(files map[string]int) map[string]int {
+	entries, _ := collapseFileEntries(files)
+	return entries
+}
+
+// collapseFileEntries is collapseFileDirs, and it also returns the entry of
+// each target.
+//
+// It runs in the reconcile, which all Loops share, and the agent chooses the
+// paths. So it sorts the paths once and reads them in that order: its time must
+// not grow with the square of the number or of the length of the paths, and it
+// must not hold data for each directory (T-164).
+func collapseFileEntries(files map[string]int) (entries map[string]int, entryOf map[string]string) {
+	paths := make([]string, 0, len(files))
+	for target := range files {
+		if strings.HasPrefix(target, "/") && target != "/" {
+			paths = append(paths, target)
 		}
 	}
-	out[prefix] = collapsedCount
-	for e := range out {
-		if e != prefix && strings.HasPrefix(e, prefix) {
-			delete(out, e)
+	slices.SortFunc(paths, comparePaths)
+
+	// covers holds the "dir/" entries that are busy or in the input.
+	covers := busyDirs(paths)
+	busy := make(map[string]bool, len(covers))
+	for _, dir := range covers {
+		busy[dir] = true
+	}
+	for _, p := range paths {
+		if strings.HasSuffix(p, "/") {
+			covers = append(covers, p)
 		}
 	}
+	slices.SortFunc(covers, comparePaths)
+
+	entryOf = make(map[string]string, len(files))
+	cover := "" // the outermost entry that covered the last path
+	for _, p := range paths {
+		if cover == "" || !strings.HasPrefix(p, cover) {
+			// Every cover sorts in front of the paths under it.
+			for len(covers) > 0 && !strings.HasPrefix(p, covers[0]) && comparePaths(covers[0], p) < 0 {
+				covers = covers[1:]
+			}
+			cover = ""
+			if len(covers) > 0 && strings.HasPrefix(p, covers[0]) {
+				cover = covers[0]
+			}
+		}
+		entryOf[p] = cmp.Or(cover, p)
+	}
+
+	entries = make(map[string]int)
+	for target, count := range files {
+		entry, ok := entryOf[target]
+		if !ok {
+			entry = target
+			entryOf[target] = target
+		}
+		if dir, isDir := strings.CutSuffix(target, "/"); isDir && busy[dir[:strings.LastIndexByte(dir, '/')+1]] {
+			// The count of a "dir/" entry of an earlier pass is not added to
+			// its busy parent.
+			count = 0
+		}
+		entries[entry] += count
+	}
+	return entries, entryOf
+}
+
+// busyDirs returns the busy directories of the sorted paths, each with a "/" at
+// its end.
+func busyDirs(paths []string) []string {
+	// open holds the directories that contain the last path and have more than
+	// one child so far, the outermost first.
+	type dir struct{ length, children int }
+	var open []dir
+	var busy []string
+	for i := 1; i < len(paths); i++ {
+		last, p := strings.TrimSuffix(paths[i-1], "/"), strings.TrimSuffix(paths[i], "/")
+		if last == p {
+			continue // "/a" and "/a/" are one child
+		}
+		// p adds one child to the deepest directory that holds both paths. The
+		// first child of each directory below it is counted with the second.
+		same := commonPrefixLen(last, p)
+		length, children := 0, 2
+		if same == len(last) && p[same] == '/' {
+			length, children = same, 1 // last is the directory itself
+		} else {
+			length = strings.LastIndexByte(p[:same], '/')
+		}
+		for len(open) > 0 && open[len(open)-1].length > length {
+			open = open[:len(open)-1]
+		}
+		if len(open) > 0 && open[len(open)-1].length == length {
+			open[len(open)-1].children++
+		} else {
+			open = append(open, dir{length, children})
+		}
+		if length > 0 && open[len(open)-1].children == suggestDirCollapse+1 {
+			busy = append(busy, p[:length+1])
+		}
+	}
+	return busy
+}
+
+// comparePaths orders paths so that a directory comes first and everything
+// under it follows without a gap: "/a", "/a/b", "/a-b". The byte order would
+// put "/a-b" between "/a" and "/a/b".
+func comparePaths(a, b string) int {
+	n := commonPrefixLen(a, b)
+	switch {
+	case n == len(a) || n == len(b):
+		return cmp.Compare(len(a), len(b))
+	case a[n] == '/':
+		return -1
+	case b[n] == '/':
+		return 1
+	}
+	return cmp.Compare(a[n], b[n])
+}
+
+// commonPrefixLen returns the number of bytes at the start that are the same.
+func commonPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
 }
 
 // capList keeps the suggestLimit entries with the highest counts (ties broken
@@ -425,7 +438,7 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 		vals     []string
 		overflow []string
 	}{{AllowExec, s.Exec, s.ExecOverflow}, {"files", s.Files, s.FilesOverflow}, {"network", s.Network, s.NetworkOverflow}} {
-		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) {
+		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) && (sec.key != "files" || len(s.FilesRelative) == 0) {
 			continue
 		}
 		if len(sec.vals) > 0 {
@@ -443,6 +456,12 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 		if sec.key == AllowExec && len(s.ExecRejected) > 0 {
 			fmt.Fprintf(&b, "  # %d exec paths were observed but cannot be allowed (under a writable mount, or not canonical: R15):\n", len(s.ExecRejected))
 			for _, v := range s.ExecRejected {
+				fmt.Fprintf(&b, "  #   %q\n", v)
+			}
+		}
+		if sec.key == "files" && len(s.FilesRelative) > 0 {
+			fmt.Fprintf(&b, "  # %d relative file paths were observed but cannot be allowed (their directory is not known):\n", len(s.FilesRelative))
+			for _, v := range s.FilesRelative {
 				fmt.Fprintf(&b, "  #   %q\n", v)
 			}
 		}

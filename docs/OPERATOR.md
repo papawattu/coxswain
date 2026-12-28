@@ -1271,7 +1271,10 @@ deduplicated and sorted — and it never contains a deny:
 - KubeArmor network records are skipped, because the egress proxy's record
   carries the `host:port` an `AgentPolicy` needs;
 - each list holds at most 64 entries (the AgentPolicy limit), the most-used
-  first; the rest are printed as a comment under the list.
+  first; the rest are printed as a comment under the list;
+- a relative file path is printed as a comment under the `files` list. KubeArmor
+  reports some file actions with a relative path, and an AgentPolicy accepts only
+  absolute paths.
 
 An AgentPolicy `files` entry ending in "/" grants that directory recursively
 (KubeArmor matchDirectories); any other entry is an exact path (D113).

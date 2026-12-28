@@ -41,7 +41,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -327,24 +326,10 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 	if len(fileRecs) == 0 {
 		return recs
 	}
-	compacted := policy.CompactFileTargets(targets)
-	// Map each raw target to the entry it compacts into, without an O(raw x
-	// compacted) scan: the raw is the entry itself, or — walking its
-	// ancestors with path.Dir — the first "/"-terminated ancestor the
-	// collapse produced. Walking per-raw also keeps /a/b from matching the
-	// sibling entry /a/bc (the old string-prefix rule did).
+	compacted, entryOf := policy.CompactFileEntries(targets)
 	latest := map[string]string{}
-	for raw := range targets {
-		entry := raw
-		if _, ok := compacted[raw]; !ok {
-			for d := path.Dir(strings.TrimSuffix(raw, "/")); d != "/"; d = path.Dir(d) {
-				if _, ok := compacted[d+"/"]; ok {
-					entry = d + "/"
-					break
-				}
-			}
-		}
-		if t := latestRaw[raw]; t > latest[entry] {
+	for raw, t := range latestRaw {
+		if entry := entryOf[raw]; t > latest[entry] {
 			latest[entry] = t
 		}
 	}

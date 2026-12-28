@@ -1386,7 +1386,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// The operator gates the Job on a qualifying terminal outcome
 	// (Succeeded or Failed:Stalled) and records the outcome on the
 	// MemoryWriteDone condition. A failed write does NOT fail the Loop
-	// (ADR-0004: the memory is best-effort) — the MemoryWriteDone condition
+	// (docs/PLAN-PHASE5.md: the memory is best-effort) — the MemoryWriteDone condition
 	// + a Warning Event surface it. The Job is owned by the Loop
 	// (controller ref, so deleting the Loop garbage-collects it).
 	// The agent's handoff claims (docs/PLAN-VOYAGES.md M2). Before the memory

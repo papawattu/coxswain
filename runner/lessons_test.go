@@ -184,7 +184,7 @@ func TestWriteLessonsFileRemovesStale(t *testing.T) {
 }
 
 // TestWriteLessonsFileNonFatal: a write failure (a read-only dir) does not
-// panic or return (the function is non-fatal by design — ADR-0004: a failed
+// panic or return (the function is non-fatal by design — docs/PLAN-PHASE5.md: a failed
 // memory write does not fail the Loop; the file simply is absent).
 func TestWriteLessonsFileNonFatal(t *testing.T) {
 	ws := t.TempDir()

@@ -859,7 +859,7 @@ func TestMemoryWriteCuratorByteIdenticalOnPVC(t *testing.T) {
 // "curator unavailable" in the audit trail, and exits 0 (the plan's P5c
 // test: "a curator-call failure drops the lesson and records 'curator
 // unavailable'; the Loop's terminal state is unchanged"). The write is
-// best-effort (ADR-0004) — a curator failure is NOT a write failure.
+// best-effort (docs/PLAN-PHASE5.md) — a curator failure is NOT a write failure.
 func TestMemoryWriteCuratorCallFailureDrops(t *testing.T) {
 	ws := t.TempDir()
 	mem := t.TempDir()

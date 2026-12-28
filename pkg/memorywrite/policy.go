@@ -4,7 +4,7 @@
 // lessons the runner proposes are filtered by static rules (one spec per
 // rule), and the operator's writer Job persists only the survivors. A lesson
 // that trips ANY rule is dropped (the Loop succeeds either way — memory
-// writes are best-effort, ADR-0004).
+// writes are best-effort, docs/PLAN-PHASE5.md).
 //
 // The rules are static by construction: no model call, no operator flag
 // toggle; the rules live here in Go and are the policy. The set is:

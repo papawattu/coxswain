@@ -471,10 +471,17 @@ func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv
 
 // agentMemoryAdvice says what to do about an agent container that the kernel
 // killed for its memory use, or "" for any other termination (T-134). Only the
-// kubelet's reason tells: exit 137 is any SIGKILL.
-func agentMemoryAdvice(loop *coxv1alpha1.Loop, reason string) string {
+// kubelet's reason tells: exit 137 is any SIGKILL. A pinned image that is not
+// the runner keeps the default limits: agentPodSpec applies the flags' limits
+// only when runnerRuns (T-157).
+func (r *LoopReconciler) agentMemoryAdvice(loop *coxv1alpha1.Loop, reason string) string {
 	if reason != tamperOOMKilledReason {
 		return ""
+	}
+	if loop.Spec.Agent.Image != "" && !runnerRuns(r, loop) {
+		return "the container ran out of memory: make the command use less memory. " +
+			"No operator flag raises the memory limit of a Loop that pins spec.agent.image; " +
+			"a new Loop with spec.agent.harness gets the limit from --agent-harness <name>=<image>,memory=<quantity>"
 	}
 	flag := "--runner-limits memory=<quantity>"
 	if h := loop.Spec.Agent.Harness; h != "" {
@@ -499,7 +506,7 @@ func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, term 
 	}
 	msg += fmt.Sprintf("exit %d): ", term.ExitCode) +
 		truncate(200, strings.TrimPrefix(claimErr, malformedClaimText+": "))
-	if advice := agentMemoryAdvice(loop, term.Reason); advice != "" {
+	if advice := r.agentMemoryAdvice(loop, term.Reason); advice != "" {
 		msg += "; " + advice
 	}
 	setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
@@ -1900,7 +1907,7 @@ func (r *LoopReconciler) sandboxFailure(ctx context.Context, loop *coxv1alpha1.L
 		exitCode:   term.ExitCode,
 		message:    message,
 		podFailed:  true,
-		advice:     agentMemoryAdvice(loop, reason),
+		advice:     r.agentMemoryAdvice(loop, reason),
 	}, nil
 }
 

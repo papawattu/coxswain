@@ -21,10 +21,13 @@ package controller
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -482,6 +485,56 @@ func TestLearnSummaryCompactTimeIsPerEntry(t *testing.T) {
 	}
 	if times["/a/bc"] != "2026-11-14T11:00:00Z" {
 		t.Errorf("time for /a/bc = %q, want its own 11:00:00Z (the old prefix walk could not match /a/bc to anything and could smear /a/b's time here)", times["/a/bc"])
+	}
+}
+
+// TestLearnSummaryCompactEndsForAnyTarget (T-164): the agent chooses the text of
+// a target. The compaction ends without a panic, keeps each count, and a
+// relative target stays one record of its own.
+func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
+	targets := []string{
+		"x", "pipe:[12345]", "socket:[1]", "a/b/c", ".", "..", "../a", "./a", "", "/", "//",
+		"/a/../b", "/a//b/", "a\nb", "/a b", "\xff/\xfe", "/\xff/\xfe",
+	}
+	rng := rand.New(rand.NewPCG(164, 4))
+	for range 2000 {
+		b := make([]byte, rng.IntN(10))
+		for i := range b {
+			b[i] = "///...ab \n\xff"[rng.IntN(11)]
+		}
+		targets = append(targets, string(b))
+	}
+	slices.Sort(targets)
+	targets = slices.Compact(targets)
+	recs := make([]alerts.Record, 0, len(targets))
+	for _, target := range targets {
+		recs = append(recs, learnSummaryTestRecord(target, 1, "2026-12-28T10:00:00Z"))
+	}
+	done := make(chan []alerts.Record, 1)
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				panicked <- p
+			}
+		}()
+		done <- compactLearnFileRecords(recs, "l1")
+	}()
+	select {
+	case p := <-panicked:
+		t.Fatalf("panic: %v", p)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the compaction does not end")
+	case out := <-done:
+		kept := map[string]bool{}
+		for _, rec := range out {
+			kept[rec.Target] = true
+		}
+		for _, target := range targets {
+			if !strings.HasPrefix(target, "/") && !kept[target] {
+				t.Errorf("the relative target %q has no record of its own", target)
+			}
+		}
 	}
 }
 

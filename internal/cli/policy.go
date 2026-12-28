@@ -123,7 +123,7 @@ func suggestPolicy(in io.Reader, out, errOut io.Writer, loop, ns, name string) e
 	if longHosts > 0 {
 		_, _ = fmt.Fprintf(errOut, "warning: skipped %d record(s) of hosts that the egress proxy refused as too long (host-too-long); they cannot be allowed\n", longHosts)
 	}
-	if len(s.Exec)+len(s.Files)+len(s.Network)+len(s.ExecOverflow)+len(s.FilesOverflow)+len(s.NetworkOverflow)+len(s.ExecRejected) == 0 {
+	if len(s.Exec)+len(s.Files)+len(s.Network)+len(s.ExecOverflow)+len(s.FilesOverflow)+len(s.NetworkOverflow)+len(s.ExecRejected)+len(s.FilesRelative) == 0 {
 		return fmt.Errorf("%w for Loop %s/%s's agent in the input; if it came from kubectl logs, lines before the operator's last log rotation are not included", errNoAuditRecords, ns, loop)
 	}
 	_, err := io.WriteString(out, policy.RenderSuggestion(s, name, ns))

@@ -97,7 +97,7 @@ A bare `loop_*.go` or `loop_*_test.go` name is under `internal/controller/`;
   citations; the builder handoff carries the norm (it does now); no repeat; the
   next PR body names its session's model, or the round says log-only is accepted.
 
-- [ ] **I129: a retry bound that could never trip — the count was reset by the operator's own retry**
+- [x] **I129: a retry bound that could never trip — the count was reset by the operator's own retry** (`a9d8605` (#278), `075464b` (#735))
 
   **Where:** the fix `loop_s4_phase.go:1307-1313` (`clearSandboxInfraEpisode`)
   and its call at `:936`; the count and the bound `:1597`

@@ -21,10 +21,13 @@ package controller
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -300,7 +303,7 @@ func TestLearnSummaryCompactsWideTree(t *testing.T) {
 			Count:  1,
 		})
 	}
-	compacted := compactLearnFileRecords(recs, "l1")
+	compacted, _ := compactLearnFileRecords(recs, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1 (the wide go-build tree collapses to one dir entry); got targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -347,7 +350,7 @@ func TestLearnSummaryCompactKeepsCounts(t *testing.T) {
 		Time: "2026-11-13T10:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor,
 		Action: "Audit", Target: "/etc/passwd", Detail: "operation=File, pod=l1-sandbox", Count: 50,
 	}}
-	compacted := compactLearnFileRecords(one, "l1")
+	compacted, _ := compactLearnFileRecords(one, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1; targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -367,7 +370,7 @@ func TestLearnSummaryCompactKeepsCounts(t *testing.T) {
 		{Time: "2026-11-13T11:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor, Action: "Audit",
 			Target: "/scratch/.cache/go-build/ab/cd", Detail: "operation=File, pod=l1-sandbox", Count: 1},
 	}
-	compacted = compactLearnFileRecords(pair, "l1")
+	compacted, _ = compactLearnFileRecords(pair, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1 (the stored dir entry and the path under it collapse together); targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -469,7 +472,7 @@ func TestLearnSummaryCompactTimeIsPerEntry(t *testing.T) {
 		{Time: "2026-11-14T11:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor,
 			Action: "Audit", Target: "/a/bc", Detail: "operation=File, pod=l1-sandbox", Count: 1},
 	}
-	compacted := compactLearnFileRecords(recs, "l1")
+	compacted, _ := compactLearnFileRecords(recs, "l1")
 	times := map[string]string{}
 	for _, r := range compacted {
 		times[r.Target] = r.Time
@@ -482,6 +485,59 @@ func TestLearnSummaryCompactTimeIsPerEntry(t *testing.T) {
 	}
 	if times["/a/bc"] != "2026-11-14T11:00:00Z" {
 		t.Errorf("time for /a/bc = %q, want its own 11:00:00Z (the old prefix walk could not match /a/bc to anything and could smear /a/b's time here)", times["/a/bc"])
+	}
+}
+
+// TestLearnSummaryCompactEndsForAnyTarget (T-164): the agent chooses the text of
+// a target. The compaction and the count step end without a panic, and a
+// relative target stays one record of its own with its count.
+func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
+	targets := []string{
+		"x", "pipe:[12345]", "socket:[1]", "a/b/c", ".", "..", "../a", "./a", "", "/", "//",
+		"/a/../b", "/a//b/", "a\nb", "/a b", "\xff/\xfe", "/\xff/\xfe", "a/b/..1/c",
+	}
+	rng := rand.New(rand.NewPCG(164, 4))
+	for range 2000 {
+		b := make([]byte, rng.IntN(10))
+		for i := range b {
+			b[i] = "///...ab \n\xff"[rng.IntN(11)]
+		}
+		targets = append(targets, string(b))
+	}
+	slices.Sort(targets)
+	targets = slices.Compact(targets)
+	recs := make([]alerts.Record, 0, len(targets))
+	for _, target := range targets {
+		recs = append(recs, learnSummaryTestRecord(target, 3, "2026-12-28T10:00:00Z"))
+	}
+	done := make(chan []alerts.Record, 1)
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				panicked <- p
+			}
+		}()
+		merged, entryOf := compactLearnFileRecords(recs, "l1")
+		half := len(recs) / 2
+		setLearnFileCounts(merged, entryOf, recs[:half], recs[half:])
+		done <- merged
+	}()
+	select {
+	case p := <-panicked:
+		t.Fatalf("panic: %v", p)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the compaction does not end")
+	case out := <-done:
+		kept := map[string]int64{}
+		for _, rec := range out {
+			kept[rec.Target] = rec.Count
+		}
+		for _, target := range targets {
+			if !strings.HasPrefix(target, "/") && kept[target] != 3 {
+				t.Errorf("the relative target %q has count %d in a record of its own, want 3", target, kept[target])
+			}
+		}
 	}
 }
 
@@ -523,7 +579,7 @@ func TestLearnSummarySaveAllocatesLittle(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
+	merged, _ := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
 	kept, dropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	runtime.ReadMemStats(&after)
 

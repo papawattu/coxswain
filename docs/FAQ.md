@@ -54,7 +54,8 @@ fork inherits them. A Loop that passed at the first attempt has only the
 checkpoint of iteration 0, so use `--iteration 0` for it. The source's
 checkpoint for that iteration must exist and be ReadyToUse; the operator
 defers the restore while the snapshot is not ready
-(`RestoreSourceNotReady`) and rejects the fork when it is absent
+(`RestoreSourceNotReady`), keeps the snapshot from being cleaned up in that
+time, and rejects the fork when it is absent
 (`RestoreSourceMissing`), when the snapshot does not carry the source Loop's
 label (`RestoreSourceUntrusted`) — or when the cluster has no VolumeSnapshot
 CRD at all (`VolumeSnapshotCRDMissing`), where no checkpoint can exist to be

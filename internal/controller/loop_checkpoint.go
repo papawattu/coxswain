@@ -879,9 +879,10 @@ func isAdmissionInvalid(err error) bool {
 // the finalizer); error is a real delete failure (the finalizer stays, the
 // reconcile requeues).
 //
-// B2 FORK-RETENTION: a checkpoint that a FORK Loop has seeded from (the
+// B2 FORK-RETENTION: a checkpoint that a FORK Loop restores from (the
 // fork's spec.forkOf names it) is NOT GC'd by the source's finalizer while
-// the fork's restore is incomplete. The source's GC lists the snapshots by
+// the fork's restore is incomplete, also while the fork waits for the snapshot
+// to become ready (T-155). The source's GC lists the snapshots by
 // the source's loop label; a fork-seeded snapshot carries an additional
 // label coxswain.wattu.com/fork-of = the fork's Loop name, and the source's
 // GC SKIPS it. The fork adds the label on its OWN Loop (the fork writes its
@@ -950,16 +951,13 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 	conflict := false
 	for i := range list.Items {
 		item := list.Items[i].DeepCopy()
-		// B2 FORK-RETENTION: a fork-seeded snapshot carries the label
-		// coxswain.wattu.com/fork-of = the fork's Loop name (the fork's
-		// operator added it when it seeded from the source's checkpoint). The
-		// source's GC SKIPS it (the fork still needs it — the fork's restore
-		// is incomplete, and deleting the source's snapshot now would break
-		// the fork's PVC dataSource). The label is REMOVED by the fork once
-		// the fork's restore is complete (the fork's operator removes it in
-		// b2ApplyRestoreStep's ready-branch), after which the source's GC is
-		// free to delete the snapshot (the fork's PVC is self-sufficient).
-		// A snapshot WITHOUT the label is deleted (B1 unchanged).
+		// B2 FORK-RETENTION: a snapshot that a fork needs carries the label
+		// coxswain.wattu.com/fork-of = the fork's Loop name (set by
+		// markForkRetentionLabel when the fork first finds the snapshot). The
+		// source's GC SKIPS it: the fork's restore is incomplete, and deleting
+		// the snapshot now would break it. forkDoneWithSource names the cases in
+		// which the fork removes the label again. A snapshot WITHOUT the label
+		// is deleted (B1 unchanged).
 		if forkRetained(item) {
 			continue // a fork still needs this snapshot: skip it
 		}

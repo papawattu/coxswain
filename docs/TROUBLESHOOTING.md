@@ -1148,10 +1148,11 @@ that Loop is deleted.
 
 **What you see:** Warning Events naming the snapshot: setting or removing the
 fork-retention label failed. **They do not retry the same way.** The *remove*
-repeats on every reconcile until the patch succeeds. The *set* is retried only
-while the fork's PVC create keeps failing — it is attempted once per pass, before
-**each** create attempt, until the PVC exists, and a failed set is **not**
-retried after the create succeeds (F76).
+repeats on every reconcile until the patch succeeds. The *set* is attempted in the
+first pass that finds the source snapshot, also when the snapshot is not ready
+yet (T-155). A failed set is tried again on each pass while the fork waits for the
+snapshot or for its PVC. It is **not** retried after the fork's PVC is created
+(F76), or when the fork is in a terminal phase.
 
 **What it means:** the fork's source VolumeSnapshot was not (or could not be)
 marked for retention (`ForkRetentionLabelFailed` / `ForkRetentionLabelRemoveFailed`,
@@ -1170,10 +1171,11 @@ the fork's PVC, which the fork's own GC deletes).
 ServiceAccount>`). With RBAC correct:
 
 - `ForkRetentionLabelRemoveFailed` stops by itself — the remove runs on every
-  reconcile while the completed fork's PVC is present.
-- `ForkRetentionLabelFailed` stops only if the fork's PVC create is still
-  failing (the set is attempted again on each create attempt). If the create has
-  already succeeded, **do not expect a retry**: mark the source snapshot by
+  reconcile while the completed fork's PVC is present, or while the fork is in a
+  terminal phase.
+- `ForkRetentionLabelFailed` stops by itself while the fork still waits for the
+  snapshot or for its PVC (the set is attempted again on each pass). If the PVC
+  has already been created, **do not expect a retry**: mark the source snapshot by
   hand (`kubectl label -n <the fork's namespace> volumesnapshot <snapshot>
   coxswain.wattu.com/fork-of=<the fork Loop's name>` — the snapshot lives in the
   FORK's namespace and the label value is the fork Loop's name; it needs

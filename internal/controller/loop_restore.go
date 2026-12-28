@@ -914,9 +914,7 @@ func (r *LoopReconciler) emitRestoreEvent(loop *coxv1alpha1.Loop, status bool, r
 // the object), the verify/deliver Jobs must be STOPPED first (they mount the
 // PVC and hold it in Terminating via kubernetes.io/pvc-protection), then wait
 // for the PVC to be fully gone. If the PVC is gone (NotFound), create it from
-// the snapshot. The fork-retention label is claimed for forks (the source's
-// GC skips the snapshot while the label is present); a lost-PVC restore does
-// NOT touch the label (it restores from the Loop's OWN snapshot).
+// the snapshot.
 func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1alpha1.Loop, target *b2RestoreTarget, persist func()) (bool, bool, bool, error) {
 	pvc := &corev1.PersistentVolumeClaim{}
 	pvcErr := r.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: workspacePVCName(loop.Name)}, pvc)
@@ -967,14 +965,10 @@ func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1a
 	}
 	// The PVC is fully gone (NotFound). Create it from the snapshot.
 	//
-	// F57b: the fork-retention label is written ONCE and stays while the create
-	// keeps failing — the fork still needs the source snapshot alive, and
-	// re-marking and un-marking it on every pass wrote the source snapshot
-	// twice per reconcile for the life of the failure (and re-emitted the
-	// Warning). The label is removed when the restore completes
-	// (b2ApplyRestoreStep's completed-fork branch) and when the fork gives up
-	// (a deleted Loop, b2ApplyRestoreStep's deletion guard) — not here.
-	r.markForkRetentionBeforeCreate(ctx, loop, target)
+	//
+	// F57b: a failed create does not touch the fork-retention label. A fork set it
+	// before this point (markForkRetentionLabel) and still needs the snapshot;
+	// forkDoneWithSource names the cases that remove it.
 	if err := r.createWorkspacePVCFromSnapshot(ctx, loop, target.snapshot); err != nil {
 		if errors.Is(err, errWorkspacePVCTerminating) {
 			r.setRestoreConditionWithEvent(loop, coxv1alpha1.RestoreReasonDeletingPVC,
@@ -1106,30 +1100,11 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 	// checkpoints finalizer is never cleared because the phase machine is
 	// skipped while the restore hold is active). Skip the B2 restore decision
 	// entirely when the Loop is being deleted.
-	if loop.DeletionTimestamp != nil {
-		// F57b: a fork that gave up — the Loop is going away with its restore
-		// still pending — releases the fork-retention label on the source
-		// snapshot here. The label now stays in place while a failing create is
-		// retried, so the delete is the give-up path that removes it (a
-		// completed fork's label is already gone, so this is a no-op for it).
-		if loop.Spec.ForkOf != nil {
-			r.removeForkRetentionLabel(ctx, loop)
-		}
-		return false, false, false, nil
+	if r.forkDoneWithSource(ctx, loop) {
+		r.removeForkRetentionLabel(ctx, loop)
 	}
-	// A fork whose restore is complete (the one-shot marker) has nothing
-	// left to do here EXCEPT remove its fork-retention label from the source
-	// snapshot (the source's GC is then free to delete it — the fork's PVC
-	// is self-sufficient). The step's target is nil for a completed fork
-	// (b2RestoreTarget returns nil once the marker is set and the PVC is
-	// present), so the removal is driven from here, before the target
-	// check (the label's absence is the source-side release; a failed
-	// removal is a no-op — the snapshot's persistence is a known B2
-	// limitation, documented in gcLoopCheckpoints).
-	if loop.Spec.ForkOf != nil {
-		if restoreCompletedForSpec(loop) && r.workspacePVCPresent(ctx, loop) {
-			r.removeForkRetentionLabel(ctx, loop)
-		}
+	if loop.DeletionTimestamp != nil {
+		return false, false, false, nil
 	}
 	target := r.b2RestoreTarget(ctx, loop)
 	if target == nil {
@@ -1153,6 +1128,7 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 		persist()
 		return true, false, true, nil // hold, like a missing source: no empty workspace
 	}
+	r.markForkRetentionLabel(ctx, loop, target, snap)
 	switch decision {
 	case b2SourceReady:
 		if loop.Spec.ForkOf != nil || target.kind == b2KindLostPVC {
@@ -1292,7 +1268,6 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 		// DEFER: the snapshot exists but is not ReadyToUse (the in-progress
 		// state — no restore decision, I49). The condition names it; the
 		// requeue retries (the 5s RequeueAfter in the caller's final return).
-		_ = snap
 		setRestoreCondition(loop, false, coxv1alpha1.RestoreReasonSourceNotReady,
 			"checkpoint "+target.snapshot+" ("+string(target.kind)+") exists but is not ReadyToUse yet; the restore is deferred")
 		persist()
@@ -1391,8 +1366,10 @@ const forkRetainedSnapshotLabelKey = "coxswain.wattu.com/fork-of"
 const forkSnapshotLabelKey = forkRetainedSnapshotLabelKey
 
 // markForkRetentionLabel sets the fork-retention label on the source's
-// checkpoint snapshot, just before the fork's PVC is created from it. While the
-// label is present, both cleanups of the source Loop skip the snapshot:
+// checkpoint snapshot. A fork sets it in the first pass that finds the snapshot,
+// also when the snapshot is not ready yet (T-155). The caller first checks that
+// the snapshot is a checkpoint of the source Loop (I123). While the label is
+// present, both cleanups of the source Loop skip the snapshot:
 //
 //   - the retention cleanup (applyCheckpointRetention) keeps the snapshot and its
 //     status entry. It also keeps them when the label is set after its check,
@@ -1400,46 +1377,56 @@ const forkSnapshotLabelKey = forkRetainedSnapshotLabelKey
 //   - the finalizer cleanup (gcLoopCheckpoints) skips the snapshot. It also skips
 //     it when the label is set after its list, for the same reason (T-155).
 //
-// Best-effort: a failed label write does NOT stop the fork, and the create is
-// still attempted. A label that is never removed is a known B2 limitation (both
-// cleanups skip the snapshot for good), documented in gcLoopCheckpoints.
+// It writes only when the label is missing (F57b), and never for a fork in a
+// terminal phase, which gave up (forkDoneWithSource). It does nothing for a
+// rollback or a lost-PVC restore: these use the Loop's own snapshot.
+//
+// Best-effort: a failed write gives a Warning and does NOT stop the fork. Each
+// later pass of the unfinished restore tries again. A label that is never removed
+// is a known B2 limitation (both cleanups skip the snapshot for good), documented
+// in gcLoopCheckpoints.
 //
 // Accepted limit (I123): a snapshot has one fork-of label, so two forks that
-// start from it at the same time overwrite each other's label. The window is
-// usually short, but it lasts as long as a fork's PVC create keeps failing. That
-// is acceptable, because each retry of the create sets the label again.
-func (r *LoopReconciler) markForkRetentionLabel(ctx context.Context, fork *coxv1alpha1.Loop, snapshotName string) {
-	if !r.snapshotCRDPresentCall(ctx) {
-		return // no CRD: the snapshot is not present
-	}
-	snap := &unstructured.Unstructured{Object: map[string]any{unstructuredAPI: snapshotGV, unstructuredKind: volumeSnapshotKind}}
-	snap.SetGroupVersionKind(volumeSnapshotGVK)
-	key := types.NamespacedName{Namespace: fork.Namespace, Name: snapshotName}
-	if err := r.Get(ctx, key, snap); err != nil {
-		log.FromContext(ctx).V(1).Info("fork: the source snapshot is absent; the fork-retention label could not be set (best-effort)",
-			"snapshot", snapshotName, "fork", fork.Name)
+// start from it at the same time overwrite each other's label. That lasts as long
+// as both forks wait for the snapshot or for their PVC. It is acceptable, because
+// each pass of a fork sets its label again.
+func (r *LoopReconciler) markForkRetentionLabel(ctx context.Context, fork *coxv1alpha1.Loop, target *b2RestoreTarget, snap *unstructured.Unstructured) {
+	if target.kind != b2KindFork || snap == nil || isTerminalPhase(fork.Status.Phase) {
 		return
 	}
 	labels := snap.GetLabels()
-	if labels != nil && labels[forkSnapshotLabelKey] == fork.Name {
-		// F57b: the label is already where it needs to be (a previous pass
-		// wrote it and its create failed). No write: a create that keeps
-		// failing must not patch the SOURCE snapshot on every pass.
+	if labels[forkSnapshotLabelKey] == fork.Name {
 		return
 	}
-	orig := snap.DeepCopy()
+	marked := snap.DeepCopy()
 	if labels == nil {
 		labels = map[string]string{}
 	}
 	labels[forkSnapshotLabelKey] = fork.Name
-	snap.SetLabels(labels)
+	marked.SetLabels(labels)
 	// F36 (P1-2): PATCH, not Update: the operator's role grants only `patch`
 	// on volumesnapshots, so Update was Forbidden on every real cluster. A
 	// failure is surfaced as a Warning Event (it was swallowed at V(1)).
-	if err := r.Patch(ctx, snap, client.MergeFrom(orig)); err != nil {
+	if err := r.Patch(ctx, marked, client.MergeFrom(snap)); err != nil {
 		r.warnForkRetention(fork, "ForkRetentionLabelFailed",
-			"setting the fork-retention label on snapshot "+snapshotName+" failed ("+err.Error()+"); the source's GC may delete it while the fork restores")
+			"setting the fork-retention label on snapshot "+target.snapshot+" failed ("+err.Error()+"); the source's GC may delete it before the fork has restored from it")
 	}
+}
+
+// forkDoneWithSource reports whether a fork no longer needs its source snapshot,
+// so that its fork-retention label must go:
+//
+//   - the restore is complete: the fork's PVC owns the content;
+//   - the fork is being deleted (F57b);
+//   - the fork is in a terminal phase (T-155). A retry (coxswain.io/retry) takes
+//     it out of that phase, and the next pass that finds the snapshot sets the
+//     label again.
+func (r *LoopReconciler) forkDoneWithSource(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	if loop.Spec.ForkOf == nil {
+		return false
+	}
+	return loop.DeletionTimestamp != nil || isTerminalPhase(loop.Status.Phase) ||
+		(restoreCompletedForSpec(loop) && r.workspacePVCPresent(ctx, loop))
 }
 
 // warnForkRetention emits a Warning Event for a failed fork-retention label
@@ -1450,26 +1437,9 @@ func (r *LoopReconciler) warnForkRetention(fork *coxv1alpha1.Loop, reason, msg s
 	}
 }
 
-// markForkRetentionBeforeCreate writes the fork-retention label BEFORE the
-// fork's PVC is created (F36 P3-3: labelling after the create closed nothing:
-// a source GC between the snapshot read and the create left the fork's PVC
-// Pending on a deleted dataSource). Forks only; a no-op for a rollback or a
-// lost-PVC restore. F57b: the label STAYS while the create keeps failing (it
-// is written once, not once per pass) and is removed by the completion path or
-// by the deleted-Loop guard — not by the caller on every failure.
-func (r *LoopReconciler) markForkRetentionBeforeCreate(ctx context.Context, loop *coxv1alpha1.Loop, target *b2RestoreTarget) {
-	if target.kind != b2KindFork {
-		return
-	}
-	r.markForkRetentionLabel(ctx, loop, target.snapshot)
-}
-
-// removeForkRetentionLabel removes the fork-retention label from the source
-// Loop's checkpoint snapshot (the fork's restore is complete — the fork's
-// PVC owns its content — so the source's GC is free to delete the snapshot).
-// It is also the give-up path (F57b): a fork Loop that is being deleted with a
-// restore still pending (the label written before a failing create is left in
-// place while the create retries) releases the label here.
+// removeForkRetentionLabel removes the fork's own fork-retention label from the
+// source Loop's checkpoint snapshot, so that the source's GC is free to delete
+// the snapshot. forkDoneWithSource decides when.
 // The source snapshot's name is derived from the fork's spec.forkOf (the
 // checkpoint naming is deterministic: checkpoint-<source>-iter-<N>).
 // Best-effort: a failure is logged and the label persists (a known B2

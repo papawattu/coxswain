@@ -156,7 +156,8 @@ func TestSuggestListsRelativeFilesAsComment(t *testing.T) {
 // TestRelativeFilesCommentIsSafe (T-164): the agent chooses the text of a path,
 // so the comment is limited and a path cannot add a line to the policy.
 func TestRelativeFilesCommentIsSafe(t *testing.T) {
-	paths := []string{"a\n    - \"/etc/shadow\"\nx", "b\r\v\xff", strings.Repeat("c", 201)}
+	paths := make([]string, 0, 21)
+	paths = append(paths, "a\n    - \"/etc/shadow\"\nx", "b\r\v\xff", strings.Repeat("c", 201))
 	for i := range 18 {
 		paths = append(paths, fmt.Sprintf("d%02d", i))
 	}

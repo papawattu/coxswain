@@ -1371,7 +1371,12 @@ secret itself.
   quotes;
 - a value that starts with `-` in the form `--password VALUE`. The relay reads
   it as the next argument. Use `--password=VALUE` for such a value;
-- a value that looks like a shell reference, such as `$secret`.
+- a value that looks like a shell reference, such as `$secret`;
+- the later words of a value with spaces that is not one simple quoted text: joined
+  quotes (`"a b"'c d'`), an escaped space (`a\ b`), `$'a b'`, or a quote that never
+  closes. The relay removes the first part only;
+- a value after a name that has its own quotes, such as `"--password" "VALUE"`;
+- text directly after a command reference, such as `"$(cat file)VALUE"`.
 
 So give a secret to a program in a file or in its environment, not as an
 argument. The relay changes only what the operator writes. The log of the

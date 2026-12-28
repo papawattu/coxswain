@@ -279,7 +279,9 @@ does not own; the operator leaves it alone and will not record the summary):
 
 - The operator logs `Learn summary reached a limit; new records of this Loop are
   dropped`. The line names the Loop and the limit, and appears once per Loop.
-- `kubectl cox policy suggest <loop>` warns that the learn summary is incomplete.
+- `kubectl cox policy suggest <loop>` warns that the learn summary is incomplete,
+  and that records were dropped `at least N time(s)`. The number counts drops, not
+  different records.
 - `suggest` fails with `the learn summary of Loop <ns>/<loop> is incomplete: the
   operator had no room for its records`.
 

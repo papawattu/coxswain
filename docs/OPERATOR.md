@@ -1220,6 +1220,11 @@ text in it. These limits keep one Loop from filling the operator's memory:
 
 - A new record that would pass a limit is dropped and counted in `dropped`. A
   record that is already there still gets its count and time updated.
+- `dropped` adds the drops at the memory limits and the drops at the 900 KiB of the
+  ConfigMap. Read it as "at least this many drops", not as a number of different
+  records. A refused record that comes again counts again. After an operator
+  restart, or a retry of a finished Loop, the count starts again, and the larger
+  number stays.
 - 20,000 records with 40-byte targets fit in 8 MiB. With 253-byte targets, about
   12,600 fit.
 - Only a Loop in learn mode has a summary. The Loop's policies decide this, not

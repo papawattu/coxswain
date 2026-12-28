@@ -1007,6 +1007,31 @@ same history completed on a build that writes the key is complete: the key
 names `rollback:iter-N` / `fork:<source>/<iter>`.) If the Loop must not be
 re-restored, fork it or keep it on the old build until you want that restore.
 
+### A fork is refused with `Restore=False`, reason `RestoreSourceUntrusted`
+
+**What you see:** the fork does not start and has no workspace volume. Its
+`Restore` condition is `False` with reason `RestoreSourceUntrusted`, and one
+Warning Event says the same. The message names the snapshot and the source Loop.
+
+**What it means:** `spec.forkOf` names a source Loop and an iteration. A
+VolumeSnapshot with the name `checkpoint-<source>-iter-<N>` exists, but it does
+not carry the label `coxswain.wattu.com/loop: <source>`. Coxswain puts that label
+on every checkpoint it takes. So a person or another tool made this snapshot, or
+the label was removed. Coxswain does not use the snapshot and does not change it.
+
+**What to do:**
+
+1. Look at the snapshot and its labels:
+   `kubectl get volumesnapshot -n <ns> checkpoint-<source>-iter-<N> --show-labels`.
+2. List the checkpoints that Coxswain took of the source Loop:
+   `kubectl get volumesnapshot -n <ns> -l coxswain.wattu.com/loop=<source>`.
+3. Delete the refused fork, and fork again from one of those iterations.
+
+If you know that the snapshot holds the right content, you can add the label
+yourself, then delete the fork and create it again. Coxswain then treats the
+snapshot as a checkpoint of the source Loop, so it also deletes the snapshot when
+that Loop is deleted.
+
 ### Warning `ForkRetentionLabelFailed` / `ForkRetentionLabelRemoveFailed` (F36)
 
 **What you see:** Warning Events naming the snapshot: setting or removing the

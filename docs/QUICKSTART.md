@@ -688,6 +688,9 @@ flag (when given) replaces the fork's goal (`spec.goal`); a fork WITHOUT
   `RestoreSourceMissing`) and the fork is terminal. On a cluster without the
   VolumeSnapshot CRD the reason is `VolumeSnapshotCRDMissing` (no checkpoint
   can exist there), with the same terminal outcome.
+- A fork uses only a checkpoint that Coxswain took: a snapshot with the right name
+  but without the source Loop's label is refused (reason
+  `RestoreSourceUntrusted`).
 
 ## 8. Model timeout and tuning
 

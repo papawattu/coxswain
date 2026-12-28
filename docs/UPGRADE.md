@@ -1,5 +1,12 @@
 # Upgrade notes
 
+## A fork needs a checkpoint that Coxswain took (T-143)
+
+A fork from a snapshot without the source Loop's label worked before. It is now
+refused, with the reason `RestoreSourceUntrusted` on the `Restore` condition.
+Checkpoints that Coxswain took have the label, so forks from them work as before.
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for what to do.
+
 ## A shell command may run for 300 seconds by default (T-133)
 
 The reference runner used to stop every shell command after 60 seconds. The

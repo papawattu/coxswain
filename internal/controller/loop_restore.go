@@ -155,9 +155,10 @@ const (
 // absent (snapshotCRDPresent=false), every source is reported as
 // "crdmissing" (the operator cannot read a type the RESTMapper does not
 // resolve; reading it would wedge the manager's cache — the I88 gate, B1).
-func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopName string, iteration int) (*unstructured.Unstructured, string) {
+// The returned error is the failed read behind "error", for the caller's log.
+func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopName string, iteration int) (*unstructured.Unstructured, string, error) {
 	if !r.snapshotCRDPresentCall(ctx) {
-		return nil, b2SourceCRDMissing
+		return nil, b2SourceCRDMissing, nil
 	}
 	name := checkpointName(&coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loopName}}, iteration)
 	snap := &unstructured.Unstructured{Object: map[string]any{unstructuredAPI: snapshotGV, unstructuredKind: volumeSnapshotKind}}
@@ -165,15 +166,15 @@ func (r *LoopReconciler) resolveCheckpointSource(ctx context.Context, ns, loopNa
 	key := types.NamespacedName{Namespace: ns, Name: name}
 	if err := r.Get(ctx, key, snap); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, b2SourceMissing
+			return nil, b2SourceMissing, nil
 		}
-		return nil, b2SourceError
+		return nil, b2SourceError, err
 	}
 	ready, found, _ := unstructured.NestedBool(snap.Object, "status", "readyToUse")
 	if !found || !ready {
-		return snap, b2SourceNotReady
+		return snap, b2SourceNotReady, nil
 	}
-	return snap, b2SourceReady
+	return snap, b2SourceReady, nil
 }
 
 // b2RestoreTarget names the checkpoint a Loop should restore from, and
@@ -296,7 +297,8 @@ func (r *LoopReconciler) b2LostPVCTarget(ctx context.Context, loop *coxv1alpha1.
 	var last coxv1alpha1.CheckpointStatus
 	found := false
 	for _, cp := range slices.Backward(cps) {
-		switch r.checkpointEntryTrusted(ctx, loop, cp) {
+		trust, _ := r.checkpointEntryTrusted(ctx, loop, cp)
+		switch trust {
 		case checkpointTrusted, checkpointGone:
 			// Gone (a well-formed name whose snapshot is absent) stays the
 			// target: resolveCheckpointSource reports it Missing and the
@@ -373,8 +375,8 @@ func parseRestoreFrom(s string) (int, error) {
 // delete until the pod was gone again, stalling the sequence). The hold
 // clears with the one-shot marker (True/Restored): from the next reconcile
 // the sandbox is built as usual on the restored content (the A2 PVC-resume
-// path). A REJECTED (False/RestoreSourceMissing) or DEFERRED (False/
-// RestoreSourceNotReady) restore does NOT apply to the sandbox: those
+// path). A REJECTED (False/RestoreSourceMissing or RestoreSourceUntrusted) or
+// DEFERRED (False/RestoreSourceNotReady) restore does NOT apply to the sandbox: those
 // states leave the PVC and the sandbox untouched (the deferred restore may
 // not touch the sandbox at all — its snapshot is not ready; the rejected
 // target is gone).
@@ -869,7 +871,10 @@ func (r *LoopReconciler) emitRestoreEvent(loop *coxv1alpha1.Loop, status bool, r
 //
 //  1. computes the restore target (b2RestoreTarget — nil means no restore
 //     applies this reconcile),
-//  2. resolves the source snapshot (ready / notready / missing / error),
+//  2. resolves the source snapshot (ready / notready / missing / error); a
+//     fork's snapshot without the source Loop's label is refused here
+//     (Restore=False reason RestoreSourceUntrusted + one Event, and a hold
+//     without a requeue, like a missing source — I123),
 //  3. on notready: DEFERS (Restore=False reason RestoreSourceNotReady +
 //     the Event; the requeue is the caller's 5s RequeueAfter — the
 //     in-progress state, no restore decision, I49),
@@ -1077,6 +1082,21 @@ func sourceMissingDecision(kind b2Kind, snapshot string, crdMissing bool) (strin
 		"checkpoint " + snapshot + " (" + string(kind) + ") does not exist (it was never taken, or it was GC'd); the restore is rejected"
 }
 
+// refuseUntrustedForkSource (I123) refuses a fork whose source snapshot does not
+// carry the source Loop's label (the F47 rule). spec.forkOf gives only a name,
+// and anyone may have made a snapshot with that name. The caller asks before the
+// snapshot's readiness counts and before anything is written to it. It sets the
+// Restore condition, with one Event, and reports whether the fork is refused.
+func (r *LoopReconciler) refuseUntrustedForkSource(loop *coxv1alpha1.Loop, target *b2RestoreTarget, snap *unstructured.Unstructured) bool {
+	if target.kind != b2KindFork || snap == nil || snap.GetLabels()[loopLabelKey] == target.loopName {
+		return false
+	}
+	r.setRestoreConditionWithEvent(loop, coxv1alpha1.RestoreReasonSourceUntrusted,
+		"snapshot "+target.snapshot+" exists, but it does not carry the label "+loopLabelKey+"="+target.loopName+
+			", so it is not a checkpoint that Coxswain took of Loop "+target.loopName+"; the fork is refused and the snapshot is not changed")
+	return true
+}
+
 func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alpha1.Loop) (bool, bool, bool, error) {
 	// A deleted Loop needs no workspace (the reviewer's P1, PR #154 follow-up):
 	// the restore step runs for a Loop with a deletionTimestamp, and the
@@ -1127,7 +1147,11 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 				"loop", loop.Name)
 		}
 	}
-	snap, decision := r.resolveCheckpointSource(ctx, loop.Namespace, target.loopName, target.iteration)
+	snap, decision, readErr := r.resolveCheckpointSource(ctx, loop.Namespace, target.loopName, target.iteration)
+	if r.refuseUntrustedForkSource(loop, target, snap) {
+		persist()
+		return true, false, true, nil // hold, like a missing source: no empty workspace
+	}
 	switch decision {
 	case b2SourceReady:
 		if loop.Spec.ForkOf != nil || target.kind == b2KindLostPVC {
@@ -1346,8 +1370,8 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 		}
 	case b2SourceError:
 		// A transient read failure: no decision, requeue.
-		log.FromContext(ctx).V(1).Info("restore: reading the checkpoint snapshot failed; requeueing (no decision on a transient read failure)",
-			"snapshot", target.snapshot, "kind", string(target.kind))
+		log.FromContext(ctx).Error(readErr, "restore: reading the checkpoint snapshot failed; requeueing (no decision on a transient read failure)",
+			"snapshot", target.snapshot, "loop", loop.Name, "kind", string(target.kind))
 		return false, true, true, nil
 	}
 	return false, false, false, nil
@@ -1375,6 +1399,11 @@ const forkSnapshotLabelKey = forkRetainedSnapshotLabelKey
 // not the snapshot's to keep serving); the label's persistence is a known
 // B2 limitation (a snapshot the source's GC skips forever), documented in
 // gcLoopCheckpoints.
+//
+// Accepted limit (I123): a snapshot has one fork-of label, so two forks that
+// start from it at the same time overwrite each other's label. The window is
+// usually short, but it lasts as long as a fork's PVC create keeps failing. That
+// is acceptable, because each retry of the create sets the label again.
 func (r *LoopReconciler) markForkRetentionLabel(ctx context.Context, fork *coxv1alpha1.Loop, snapshotName string) {
 	if !r.snapshotCRDPresentCall(ctx) {
 		return // no CRD: the snapshot is not present
@@ -1459,9 +1488,9 @@ func (r *LoopReconciler) removeForkRetentionLabel(ctx context.Context, fork *cox
 	if labels == nil {
 		return // no labels: the label was never set (a no-op)
 	}
-	if _, ok := labels[forkSnapshotLabelKey]; !ok {
-		return // the label is absent (a no-op: it was never set, or it was
-		// already removed)
+	if labels[forkSnapshotLabelKey] != fork.Name {
+		return // the label is absent (never set, or already removed), or it
+		// belongs to another fork that still needs the snapshot (I123)
 	}
 	orig := snap.DeepCopy()
 	delete(labels, forkSnapshotLabelKey)
@@ -1486,7 +1515,8 @@ func (r *LoopReconciler) rollbackPin(ctx context.Context, loop *coxv1alpha1.Loop
 		if cp.Name != target.snapshot || cp.Iteration != target.iteration {
 			continue
 		}
-		switch r.checkpointEntryTrusted(ctx, loop, cp) {
+		trust, _ := r.checkpointEntryTrusted(ctx, loop, cp)
+		switch trust {
 		case checkpointTrusted:
 		case checkpointForeign:
 			return refuse("the status.checkpoints entry is not a checkpoint of this Loop")

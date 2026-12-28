@@ -21,6 +21,7 @@ package controller
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -500,5 +501,38 @@ func TestLearnSummaryForgetClearsNameTaken(t *testing.T) {
 	r.forgetAuditState(loop)
 	if _, ok := r.loopNameTakenSummaryEvents.Load(uid); ok {
 		t.Errorf("loopNameTakenSummaryEvents still holds the deleted Loop's UID after forgetAuditState; the name-taken set must be pruned like the relay state")
+	}
+}
+
+// TestLearnSummarySaveAllocatesLittle: a save of a full summary must not copy
+// the long texts again and again. The operator's memory limit leaves little
+// room next to the summaries, and every reconcile of a learn-mode Loop saves
+// (T-136, criterion 5).
+func TestLearnSummarySaveAllocatesLittle(t *testing.T) {
+	const records = 12_600 // what 8 MiB holds with 253-byte hosts
+	recs := make([]alerts.Record, records)
+	text := 0
+	for i := range recs {
+		recs[i] = alerts.Record{
+			Time: "2026-11-08T10:00:00Z", Loop: "l", Namespace: "ns", Source: alerts.SourceEgress, Action: "connect",
+			Target: fmt.Sprintf("h%06d", i) + strings.Repeat("a", 246) + ":443", Detail: "reason=not-allowed", Count: 1,
+		}
+		text += len(recs[i].Target)
+	}
+	existing, _ := boundLearnRecords(recs, learnSummarySizeBoundBytes)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
+	kept, dropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
+	runtime.ReadMemStats(&after)
+
+	if len(kept) != len(existing) || int(dropped) != records-len(kept) {
+		t.Fatalf("kept %d and dropped %d, want %d and %d", len(kept), dropped, len(existing), records-len(existing))
+	}
+	allocated := int(after.TotalAlloc - before.TotalAlloc)
+	t.Logf("one save allocates %d bytes for %d bytes of targets", allocated, text)
+	if limit := 4 * text; allocated > limit {
+		t.Errorf("one save allocates %d bytes, want at most %d", allocated, limit)
 	}
 }

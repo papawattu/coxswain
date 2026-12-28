@@ -199,13 +199,7 @@ func HostTooLong(rec Record) bool {
 // WriteRecord writes the record as one JSON line, newline-terminated (the form
 // an operator's `kubectl logs` shows one-per-line).
 func WriteRecord(w io.Writer, rec Record) error {
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	line = append(line, '\n')
-	_, err = w.Write(line)
-	return err
+	return json.NewEncoder(w).Encode(rec)
 }
 
 // LineKind classifies a log line so the relay can tell ordinary container

@@ -41,7 +41,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -264,23 +263,9 @@ func parseLearnRecords(body string) []alerts.Record {
 	return recs
 }
 
-// sortByLearnKey sorts records by alerts.LearnKey (stable for equal keys). It
-// builds each key once: a full summary has 20,000 records.
+// sortByLearnKey sorts records by alerts.LearnKey (stable for equal keys).
 func sortByLearnKey(recs []alerts.Record) {
-	type keyed struct {
-		key string
-		rec alerts.Record
-	}
-	byKey := make([]keyed, len(recs))
-	for i, rec := range recs {
-		byKey[i] = keyed{key: alerts.LearnKey(rec), rec: rec}
-	}
-	slices.SortStableFunc(byKey, func(a, b keyed) int {
-		return strings.Compare(a.key, b.key)
-	})
-	for i := range byKey {
-		recs[i] = byKey[i].rec
-	}
+	slices.SortStableFunc(recs, func(a, b alerts.Record) int { return alerts.CompareLearn(&a, &b) })
 }
 
 // mergeLearnRecords returns the union of existing and new records, keyed by
@@ -289,28 +274,18 @@ func sortByLearnKey(recs []alerts.Record) {
 // is chronological for the same layout). A key present in only one side is
 // copied verbatim. The result is sorted by key.
 func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
-	m := map[string]alerts.Record{}
-	for _, rec := range existing {
-		m[alerts.LearnKey(rec)] = rec
-	}
-	for _, rec := range new_ {
-		key := alerts.LearnKey(rec)
-		prev, ok := m[key]
-		if !ok {
-			m[key] = rec
+	all := slices.Concat(existing, new_)
+	sortByLearnKey(all) // stable: an existing record comes before its new version
+	out := all[:0]
+	for i := range all {
+		rec := &all[i]
+		if len(out) == 0 || alerts.CompareLearn(&out[len(out)-1], rec) != 0 {
+			out = append(out, *rec)
 			continue
 		}
-		if rec.Count > prev.Count {
-			prev.Count = rec.Count
-		}
-		if rec.Time > prev.Time {
-			prev.Time = rec.Time
-		}
-		m[key] = prev
-	}
-	out := make([]alerts.Record, 0, len(m))
-	for _, key := range slices.Sorted(maps.Keys(m)) {
-		out = append(out, m[key])
+		prev := &out[len(out)-1]
+		prev.Count = max(prev.Count, rec.Count)
+		prev.Time = max(prev.Time, rec.Time)
 	}
 	return out
 }
@@ -430,7 +405,6 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 	type cand struct {
 		idx  int
 		cnt  int64
-		key  string
 		size int
 		rank int
 	}
@@ -449,7 +423,7 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 		if rec.Source == alerts.SourceEgress {
 			rank = 2
 		}
-		cands = append(cands, cand{idx: i, cnt: cnt, key: alerts.LearnKey(rec), size: sizes[i], rank: rank})
+		cands = append(cands, cand{idx: i, cnt: cnt, size: sizes[i], rank: rank})
 	}
 	slices.SortFunc(cands, func(a, b cand) int {
 		if a.rank != b.rank {
@@ -461,9 +435,9 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 			}
 			return 1
 		}
-		return strings.Compare(a.key, b.key)
+		return alerts.CompareLearn(&recs[a.idx], &recs[b.idx])
 	})
-	dropSet := map[int]bool{}
+	dropSet := make([]bool, len(recs))
 	dropped := int64(0)
 	for _, c := range cands {
 		if total <= bound {

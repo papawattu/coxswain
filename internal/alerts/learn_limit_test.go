@@ -356,3 +356,25 @@ func TestRelayLogsALearnLimitOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestCompareLearnFollowsLearnKey: the order without key strings is the order
+// of the keys, so a saved summary keeps its order.
+func TestCompareLearnFollowsLearnKey(t *testing.T) {
+	var recs []Record
+	for _, source := range []string{SourceEgress, SourceKubeArmor} {
+		for _, action := range []string{"", "connect", "connect2"} {
+			for _, detail := range []string{"", "operation=File", "operation=File, pod=p", "operation=Process, pod=p"} {
+				for _, target := range []string{"/a", "/a/b", "/a b", "/é"} {
+					recs = append(recs, Record{Source: source, Action: action, Detail: detail, Target: target})
+				}
+			}
+		}
+	}
+	for _, a := range recs {
+		for _, b := range recs {
+			if got, want := CompareLearn(&a, &b), strings.Compare(LearnKey(a), LearnKey(b)); got != want {
+				t.Fatalf("CompareLearn(%+v, %+v) = %d, the keys compare %d", a, b, got, want)
+			}
+		}
+	}
+}

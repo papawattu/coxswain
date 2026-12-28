@@ -15,6 +15,7 @@
 package alerts
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -93,6 +94,17 @@ type learnSummary struct {
 // own bookkeeping, not part of the key.
 func LearnKey(rec Record) string {
 	return rec.Source + "\x00" + rec.Action + "\x00" + firstDetailField(rec.Detail) + "\x00" + rec.Target
+}
+
+// CompareLearn orders records as their LearnKeys do. It builds no strings: a
+// save of a full summary compares thousands of long targets (T-136).
+func CompareLearn(a, b *Record) int {
+	return cmp.Or(
+		strings.Compare(a.Source, b.Source),
+		strings.Compare(a.Action, b.Action),
+		strings.Compare(firstDetailField(a.Detail), firstDetailField(b.Detail)),
+		strings.Compare(a.Target, b.Target),
+	)
 }
 
 // firstDetailField is the record's first ", "-separated detail field ("" for
@@ -251,20 +263,23 @@ func (h *Holder) LearnSummary(uid types.UID) (recs []Record, dropped int64, ok b
 	if h == nil || uid == "" {
 		return nil, 0, false
 	}
+	recs, dropped, ok = h.copyLearn(uid)
+	slices.SortFunc(recs, func(a, b Record) int { return CompareLearn(&a, &b) })
+	return recs, dropped, ok
+}
+
+// copyLearn returns the Loop's records in any order. The sort is outside the
+// lock, because the relay waits for the lock with every line.
+func (h *Holder) copyLearn(uid types.UID) (recs []Record, dropped int64, ok bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	s, ok := h.learn[uid]
 	if !ok || len(s.recs) == 0 && s.dropped == 0 {
 		return nil, 0, false
 	}
-	keys := make([]string, 0, len(s.recs))
-	for key := range s.recs {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	recs = make([]Record, 0, len(keys))
-	for _, key := range keys {
-		recs = append(recs, *s.recs[key])
+	recs = make([]Record, 0, len(s.recs))
+	for _, rec := range s.recs {
+		recs = append(recs, *rec)
 	}
 	return recs, s.dropped, true
 }

@@ -374,8 +374,8 @@ them as "starts with".
   read** (`…could not be read: <error>…`) instead (F73): the Job is
   still decided rather than requeued for ever, and the operator does not
   claim a cause it did not observe.
-- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed;
-  …)"** — the Job's pod is `Failed`. A Warning Event is also emitted,
+- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed);
+  …"** — the Job's pod is `Failed`. A Warning Event is also emitted,
   once: both the metric and the Event fire on the condition transition
   (F73), so a re-reconcile of the same failure re-emits neither.
 - **`MemoryWriteFailed` — "memory write failed (the Job hit its

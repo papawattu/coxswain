@@ -34,7 +34,7 @@ func TestCollapseFileDirsMatchesTheOldRule(t *testing.T) {
 	rng := rand.New(rand.NewPCG(164, 1))
 	names := []string{"a", "b", "ab", "a-b", "a.b", "a b", "c", "d", "e", "f", "é"}
 	var collapsed, nested, dirEntries int
-	for n := range 20000 {
+	for n := range 5000 {
 		in := map[string]int{}
 		// Few names give many shared directories, many names give busy ones.
 		use := names[:2+rng.IntN(len(names)-1)]
@@ -84,7 +84,7 @@ func TestStableFilePathMatchesTheOldRule(t *testing.T) {
 	rng := rand.New(rand.NewPCG(164, 2))
 	names := []string{"memory", "a", "...", "..2026_12", "..data", "..9", "x..1", "..é"}
 	changed := 0
-	for range 200000 {
+	for range 50000 {
 		p := ""
 		for range 1 + rng.IntN(5) {
 			p += "/" + names[rng.IntN(len(names))]

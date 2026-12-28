@@ -80,7 +80,7 @@
 #      annotation resume) re-pauses immediately (the fail-closed re-fire).
 #
 # The workspace: each Loop's repo is a per-Loop bare repo on the in-kind
-# Gitea (gitea.samples.svc:3000, the d41/p2e pattern). The seed is a
+# Gitea (gitea.samples.svc:3000, the d41 pattern). The seed is a
 # minimal go.mod-only module + a README.md (the implement-instruction's
 # target). The acceptance check for the three spinning Loops is `test -f
 # /nonexistent` (fails with the SAME message every iteration — the

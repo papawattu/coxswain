@@ -879,22 +879,23 @@
    "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
   },
   {
-   "name": "p2e-e2e",
+   "name": "t118-e2e",
    "kind": "e2e",
    "paths": [
-    "internal/controller/**",
     "Dockerfile.verify",
     "images/verify-go/**",
-    "test/e2e/p2e-e2e.sh"
+    "cmd/runner/Dockerfile",
+    "test/e2e/git-smart/**",
+    "test/e2e/t118-e2e.sh"
    ],
    "tags": [
     "needs-kind"
    ],
    "seconds": null,
    "flaky_rate": 0.0,
-   "covers": "P2e: the verify JOB POD works end-to-end under the P2e changes (drives a Loop to Verifying, real verify Job)",
-   "context": "kind (default)",
-   "make": "bash test/e2e/p2e-e2e.sh",
+   "covers": "T-118: a Go task end to end on the default verify toolchain (real verify Job, canary and check-0, Succeeded), and the old pin fails",
+   "context": "kind-coxswain (default)",
+   "make": "bash test/e2e/t118-e2e.sh",
    "note": "operator-wide exposure: kind groups run the operator image built from the tested tree, so a full operator change is a big change (big_change.paths), not just these trigger globs"
   },
   {

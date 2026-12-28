@@ -171,13 +171,11 @@ check_e2e() { # $1 = script, $2 = expected build-line count, $3 = harness name, 
 check_e2e test/e2e/p2-e2e.sh 4 p2-run.sh CTRL_IMG=local/e2e/ctrl:1 RUNNER_IMG=local/e2e/runner:1 PROXY_IMG=local/e2e/proxy:1 EGRESS_IMG=local/e2e/egress:1
 check_e2e test/e2e/p2b-e2e.sh 3 p2b-run.sh CTRL_IMG=local/e2b/ctrl:1 PROXY_IMG=local/e2b/proxy:1 EGRESS_IMG=local/e2b/egress:1
 check_e2e test/e2e/i42-e2e.sh 3 i42-run.sh IMG=local/i42/ctrl:1 PROXY_IMG=local/i42/proxy:1 EGRESS_IMG=local/i42/egress:1
-# d38 (controller, proxy stand-in, egress proxy), d41 (controller, tool,
+# d38 (controller, proxy stand-in, egress proxy) and d41 (controller, tool,
 # model and egress proxy — the e2e probe image is built from the test/e2e/probe context and
-# is not a repo image) and p2e (controller, egress proxy): the same harness over their
-# build lines.
+# is not a repo image): the same harness over their build lines.
 check_e2e test/e2e/d38-cni-e2e.sh 3 d38-run.sh IMG=local/d38/ctrl:1 PROXY_IMG=local/d38/proxy:1 EGRESS_IMG=local/d38/egress:1
 check_e2e test/e2e/d41-e2e.sh 4 d41-run.sh IMG=local/d41/ctrl:1 TOOL_IMG=local/d41/tool:1 PROXY_IMG=local/d41/proxy:1 EGRESS_IMG=local/d41/egress:1
-check_e2e test/e2e/p2e-e2e.sh 2 p2e-run.sh CTRL_IMG=local/p2e/ctrl:1 EGRESS_IMG=local/p2e/egress:1
 
 # beta-e2e.sh derives from $ROOT (not $REPO_ROOT) and builds through
 # build_load_record with a $df dockerfile param, so the (cd ... && docker
@@ -345,7 +343,7 @@ derive_block() { # $1 = e2e script: its real GIT_SHA derivation (GIT_SHA= ... th
 run_derivations() { # $1 = expected GIT_SHA; runs each script's real derivation block
   local spec f v out
   for spec in "test/e2e/p2-e2e.sh:REPO_ROOT" "test/e2e/p2b-e2e.sh:REPO_ROOT" "test/e2e/i42-e2e.sh:REPO_ROOT" \
-              "test/e2e/d38-cni-e2e.sh:REPO_ROOT" "test/e2e/d41-e2e.sh:REPO_ROOT" "test/e2e/p2e-e2e.sh:REPO_ROOT" \
+              "test/e2e/d38-cni-e2e.sh:REPO_ROOT" "test/e2e/d41-e2e.sh:REPO_ROOT" \
               "test/e2e/beta-e2e.sh:ROOT"; do
     f=${spec%%:*}; v=${spec#*:}
     derive_block "$f" > "$T/derive.sh"

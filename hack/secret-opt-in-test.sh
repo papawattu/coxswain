@@ -96,8 +96,8 @@ printf 'CTX=test-ctx; . hack/secret-opt-in.sh; secret_opt_in ns1; echo "rc=$?"\n
 run ok "$YAML_ROLE" "" "" "$T/noname.sh"
 says 'FATAL: .*no Secret name' && says '^rc=2$' && pass "an opt-in without a Secret name is refused" || fail "an opt-in without a Secret name is refused"
 
-# block <script>: its opt-in blocks, the ones that wait for the Loop last (p2 and
-# p2e wait in a function, which can stand above the setup).
+# block <script>: its opt-in blocks, the ones that wait for the Loop last (p2
+# waits in a function, which can stand above the setup).
 block() {
   awk '/# opt-in: begin/{p=1; b=""; next}
        /# opt-in: end/{p=0; if (b ~ /secrets_usable/) wait=wait b; else printf "%s", b}
@@ -153,7 +153,6 @@ test/e2e/d41-e2e.sh||NS=d41-e2e LOOP=d41-loop TOOL_SECRET_NAME=d41-tool-cred|d41
 test/e2e/i42-e2e.sh||NS=i42-e2e LOOP=i42-loop|i42-e2e|i42-loop|i42-loop-model
 test/e2e/p2-e2e.sh|die|NS=p2h-e2e loop=p2h-x|p2h-e2e|p2h-x|git-credentials p2h-model-creds
 test/e2e/p2b-e2e.sh||NS=p2b-e2e LOOP=p2b-loop|p2b-e2e|p2b-loop|p2b-model-creds
-test/e2e/p2e-e2e.sh|fail|NS=p2e-e2e loop=p2e-x|p2e-e2e|p2e-x|git-credentials
 hack/sample-run.sh|die|NS=samples LOOP=gocli-task1 GIT_CRED_SECRET=samples-git-cred MODEL_SECRET=vllm-no-auth|samples|gocli-task1|samples-git-cred vllm-no-auth
 test/e2e/t118-e2e.sh|die|NS=t118-e2e LOOP=todo-t118|t118-e2e|todo-t118|model-endpoint-key
 test/e2e/t119-e2e.sh|die|NS=t119-e2e LOOP=t119|t119-e2e|t119|model-key
@@ -281,35 +280,6 @@ says '^- --memory-writer-image=op:1$' && says '^- --runner-image=run:1$' && says
 ! says '^K .*patch .*"args"' && pass "p2: no patch replaces the arguments" || fail "p2: no patch replaces the arguments"
 p2_deploy --other
 says 'FATAL: .*--runner-image' && ! says '^REACHED$' && pass "p2: an overlay without the runner argument stops the script" || fail "p2: an overlay without the runner argument stops the script"
-
-echo "=== p2e makes its Gitea repo ==="
-# Gitea refuses a push to a repo that does not exist. Real git, a bare repo for Gitea, a stubbed curl.
-mkdir -p "$T/seedbin" "$T/gitea"
-cat > "$T/seedbin/curl" <<'EOF'
-#!/bin/sh
-case "$*" in *"-X POST http://gitea.samples.svc:3000/api/v1/user/repos"*'"name":"p2e-verify"'*) ;; *) printf 422; exit 0 ;; esac
-[ -z "$API_CODE" ] || { printf %s "$API_CODE"; exit 0; }
-[ ! -d "$T/gitea/p2e-verify.git" ] || { printf 409; exit 0; }
-git init -q --bare "$T/gitea/p2e-verify.git" && printf 201
-EOF
-chmod +x "$T/seedbin/curl"
-p2e_seed() { # <answer of the API, or nothing>
-  {
-    echo "GITEA_NS=samples LOG_DIR='$T'"
-    echo 'fail() { echo "FATAL: $*"; exit 2; }; K() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }'
-    awk '/^K -n "\$GITEA_NS" exec/{p=1} p{print} /^echo "   base commit: /{exit}' test/e2e/p2e-e2e.sh | sed "s#/tmp/#$T/#g"
-  } > "$T/seed.sh"
-  env "T=$T" "API_CODE=$1" "PATH=$T/seedbin:$PATH" GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.$T/gitea/.insteadOf" \
-    "GIT_CONFIG_VALUE_0=http://samples:samples-git-password@gitea.samples.svc:3000/samples/" bash "$T/seed.sh" > "$T/out" 2>&1
-  RC=$?
-}
-p2e_seed 500
-[ "$RC" = 2 ] && says 'FATAL: .*http 500' && pass "p2e: a refused repo stops the script with the reason" || fail "p2e: a refused repo stops the script with the reason (rc=$RC)"
-for what in "a new repo" "a repo that exists"; do
-  p2e_seed ""
-  sha=$(git -C "$T/gitea/p2e-verify.git" rev-parse initial 2>/dev/null)
-  [ "$RC" = 0 ] && [ -n "$sha" ] && says "base commit: $sha$" && pass "p2e: $what gets the base commit" || fail "p2e: $what gets the base commit (rc=$RC)"
-done
 
 echo "=== t118 reads its evidence from the verify Job ==="
 # A Loop also has a handoff Job, and that one is newer than the verify Job.

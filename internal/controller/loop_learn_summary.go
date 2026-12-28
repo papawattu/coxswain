@@ -308,9 +308,9 @@ func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
 // the merged input holds the ConfigMap's existing records whose counts are
 // already summed, and counting records would reset them to 1 on every write),
 // and the Time the latest of the originals that compacted into it, by the
-// entry that policy.CompactFileEntries gives for each target. Process and egress records pass through
-// unchanged. If the records carry no File records, the input is returned
-// as-is.
+// entry that policy.CompactFileEntries gives for each target. Process and
+// egress records pass through unchanged. If the records carry no File records,
+// the input is returned as-is.
 //
 // It also returns the entry of each File target.
 func compactLearnFileRecords(recs []alerts.Record, loopName string) (out []alerts.Record, entryOf map[string]string) {

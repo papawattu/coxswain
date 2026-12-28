@@ -40,6 +40,15 @@ var (
 	apiKeyHeaderRE = regexp.MustCompile(`(?i)(\b(?:x-)?api-key\s*:\s*)(` + credValue + `)`)
 	// urlUserinfoRE matches the userinfo of a URL (scheme://userinfo@host).
 	urlUserinfoRE = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)([^/\s@"'\\]+)@`)
+	// secretArgRE matches a long command argument that takes a secret, up to
+	// its value (T-161). Group 1 is the quote in front of the argument, if any,
+	// group 2 the separator: "=", or whitespace with the backslashes that
+	// continue a shell line. A longer name (--password-file) does not match,
+	// because the separator must follow the name.
+	secretArgRE = regexp.MustCompile(`(?i)(\\?["'])?--(?:password|passwd|token|access-token|auth-token|api-key|secret|client-secret)(=|(?:\s|\\\r?\n)+)`)
+	// argReferenceRE matches an argument value that is only a shell reference
+	// ($VAR, ${VAR}, $(cmd)), with the quotes and punctuation around it.
+	argReferenceRE = regexp.MustCompile(`^["'\\]*\$(?:\(|(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^\w$]*$)`)
 )
 
 // RedactCredentials returns s with every credential value the relay knows
@@ -53,6 +62,11 @@ var (
 // credential, only a reference to one, and is left as it is: the deliver and
 // verify scripts build their headers that way, and the script text stays
 // readable.
+//
+// The value of a long argument that takes a secret is replaced too (T-161,
+// see redactSecretArgs):
+//
+//	tool login --password hunter2 --email a@b  ->  tool login --password [REDACTED] --email a@b
 func RedactCredentials(s string) string {
 	if s == "" {
 		return s
@@ -80,7 +94,88 @@ func RedactCredentials(s string) string {
 		// A bare userinfo (https://<token>@host) is the token itself.
 		return g[1] + RedactedMarker + "@"
 	})
-	return s
+	return redactSecretArgs(s)
+}
+
+// redactSecretArgs replaces the value of every argument that secretArgRE
+// matches, in the forms "--name VALUE" and "--name=VALUE".
+func redactSecretArgs(s string) string {
+	var b strings.Builder
+	for {
+		m := secretArgRE.FindStringSubmatchIndex(s)
+		if m == nil {
+			b.WriteString(s)
+			return b.String()
+		}
+		sepStart, valueStart := m[4], m[5]
+		hasEquals := s[sepStart] == '='
+		quote := ""
+		if hasEquals && m[2] >= 0 {
+			quote = s[m[2]:m[3]]
+		}
+		value, valueQuote := secretArgValue(quote, s[valueStart:])
+		// In "--password --email x" the password has no value.
+		isNextArg := !hasEquals && strings.HasPrefix(value, "-")
+		if isNextArg || strings.Trim(value, `"'\`) == "" || argReferenceRE.MatchString(value) {
+			// Go on at the separator, because it can stand in front of the next
+			// argument that takes a secret.
+			b.WriteString(s[:sepStart])
+			s = s[sepStart:]
+			continue
+		}
+		b.WriteString(s[:valueStart] + valueQuote + RedactedMarker + valueQuote)
+		s = s[valueStart+len(value):]
+	}
+}
+
+// secretArgValue returns the argument value at the start of rest, with its
+// quotes, and the kind of quote around it. argQuote is the quote in front of
+// the argument's name: in "--password=a b" it ends the value.
+//
+// KubeArmor joins argv with spaces, so without quotes a value is one word.
+func secretArgValue(argQuote, rest string) (value, quote string) {
+	if argQuote != "" {
+		if n := closingQuote(rest, argQuote); n > 0 {
+			return rest[:n], ""
+		}
+	}
+	for _, q := range []string{`\"`, `\'`, `"`, `'`} {
+		text, ok := strings.CutPrefix(rest, q)
+		if !ok {
+			continue
+		}
+		if n := closingQuote(text, q); n >= 0 {
+			end := len(q) + n + len(q)
+			// Text that touches the closing quote belongs to the value.
+			return rest[:end+wordLen(rest[end:])], q
+		}
+	}
+	return rest[:wordLen(rest)], ""
+}
+
+// closingQuote returns the index of the quote that closes s, or -1. In double
+// quotes a backslash escapes the next character.
+func closingQuote(s, quote string) int {
+	if quote != `"` {
+		return strings.Index(s, quote)
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
+}
+
+// wordLen returns the length of the text in front of the first space.
+func wordLen(s string) int {
+	if i := strings.IndexAny(s, " \t\r\n\f"); i >= 0 {
+		return i
+	}
+	return len(s)
 }
 
 // nextTokenRE matches the whitespace and token after an unknown scheme word.

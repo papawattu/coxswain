@@ -1339,12 +1339,49 @@ a mode-0600 config file (`curl -K /run/loop-auth/curl.conf`) on a
 memory-backed `deliver-auth` emptyDir mounted in that container only. One
 caveat remains: the credential is readable in-process (in the script's env
 and memory) by the operator's own clone/deliver/verify container while it
-runs. User-authored acceptance checks are not operator-built; the KubeArmor
-relay redacts credential values from every alert before any sink (T-82). The
-agent container also carries no
+runs. User-authored acceptance checks are not operator-built; for these the KubeArmor
+relay removes the credential forms that it knows (see "What the KubeArmor relay
+removes from a command line" below). The agent container also carries no
 service-account token: the pod sets `automountServiceAccountToken: false`
 explicitly (asserted in `loop_c1_hardening_test.go`), so the agent has no API-server
 identity at all.
+
+### What the KubeArmor relay removes from a command line
+
+KubeArmor reports the command line of each process. The relay writes it to the
+operator log, the learn summary and the `PolicyBlocked` condition. Before that,
+the relay replaces these values with `[REDACTED]`:
+
+- the value of an `Authorization`, `Proxy-Authorization`, `api-key` or
+  `x-api-key` header (T-82);
+- the password or token in a URL, as in `https://user:password@host` (T-82);
+- the value of the long arguments `--password`, `--passwd`, `--token`,
+  `--access-token`, `--auth-token`, `--api-key`, `--secret` and
+  `--client-secret`, in any letter case, as `--name VALUE` or `--name=VALUE`
+  (T-161).
+
+A shell reference (`$VAR`, `${VAR}`, `$(cmd)`) stays, because it is not the
+secret itself.
+
+**The relay cannot find every secret on a command line.** It does not remove:
+
+- the value of a short argument, such as `-p VALUE`;
+- the value of a long argument with another name, such as `--db-password VALUE`;
+- the second and later words of a value with spaces, when KubeArmor has lost the
+  quotes;
+- a value that starts with `-` in the form `--password VALUE`. The relay reads
+  it as the next argument. Use `--password=VALUE` for such a value;
+- a value that looks like a shell reference, such as `$secret`.
+
+So give a secret to a program in a file or in its environment, not as an
+argument. The relay changes only what the operator writes. The log of the
+KubeArmor agent still holds the full command line.
+
+The relay also writes the processes of pods that belong to no Loop. KubeArmor
+reports every pod in a namespace with KubeArmor visibility, and the relay writes
+each report that it gets. Such a line has an empty `loop` and the detail
+`unattributed: workload <namespace>/<pod>`. Keep other programs out of the
+namespaces where your Loops run, if their command lines can hold a secret.
 
 ### How the operator reads the sandbox's self-report
 

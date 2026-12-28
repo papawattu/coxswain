@@ -40,8 +40,8 @@ import (
 // deliver error — FAIL CLOSED: a swallowed lookup (the old `|| EXISTING=""`
 // degenerate) opened a duplicate PR for the branch, the T-72 class (one
 // task delivered as two PRs) — and (2) close the SUPERSEDED PRs before
-// creating (or reusing) its own: every open PR whose head ref carries this
-// Loop name's delivery-branch prefix (<prefix><loop-name>, I81) belongs to
+// creating (or reusing) its own: every open PR whose head ref is
+// exactly <prefix><loop-name>-<8 hex> (I81, T-137) belongs to
 // an earlier instance of the same Loop name; after a successful delivery
 // at most ONE open PR per Loop name remains. Each closure is recorded in
 // the termination log (superseded=<n,...>), in a Loop Event per PR (the
@@ -54,8 +54,7 @@ import (
 
 // t104LoopName / t104UID: the fixtures' Loop name and UID. The delivery
 // branch is <prefix><loop-name>-<uid8> (I81): coxswain/pushtask1-aaaabbbb.
-// The Loop name's delivery-branch prefix is coxswain/pushtask1: an earlier
-// instance of the same name pushed coxswain/pushtask1-<OTHER-uid8> — those
+// An earlier instance of the same name pushed coxswain/pushtask1-<OTHER-uid8> — those
 // open PRs are the superseded ones the push must close.
 const (
 	t104LoopName = "pushtask1"
@@ -219,7 +218,8 @@ func t104Run(t *testing.T, r *LoopReconciler, loop *coxv1alpha1.Loop, verifySHA,
 	pushScript = strings.ReplaceAll(pushScript, "/workspace-creds", credsDir)
 	pushScript = strings.ReplaceAll(pushScript, deliverAuthPath, t.TempDir()) // the curl -K config file's tmpfs stand-in
 	pushScript = strings.ReplaceAll(pushScript, "/dev/termination-log", termFile)
-	wantAPIBase := "'" + deliverAPIBase(testGiteaExampleRepoURL, deliverProviderGitea) + "'"
+	prov, _ := deliverProviderForRepo(loop.Spec.Workspace.Repo)
+	wantAPIBase := "'" + deliverAPIBase(loop.Spec.Workspace.Repo, prov) + "'"
 	if !strings.Contains(pushScript, wantAPIBase) {
 		t.Fatalf("push script does not carry the expected API_BASE %q (did the shape change?)", wantAPIBase)
 	}
@@ -323,8 +323,8 @@ func t104PostBodies(calls []t104APICall) (int, string) {
 
 // TestDeliverPushScriptClosesSupersededPR (T-104 AC2): before creating
 // (and when reusing) its PR, the script closes every open PR whose head
-// ref carries this Loop name's delivery-branch prefix (coxswain/pushtask1
-// — an earlier instance of the SAME Loop name), and records each closure
+// ref is coxswain/pushtask1-<8 hex> (an earlier instance of the SAME Loop
+// name; loop_t137_superseded_match_test.go pins the shape), and records each closure
 // (the termination line superseded= and, on the create path, the PR
 // body's "supersedes #N, closed"). Open PRs for a DIFFERENT Loop name,
 // and the PR for the current branch, are NOT closed (positive controls).
@@ -444,8 +444,8 @@ func TestDeliverPushScriptClosesSupersededPR(t *testing.T) {
 		}
 	})
 
-	// Positive control (adjacent names): the startswith(prefix+"-") boundary
-	// pins the Loop NAME, not the name's string prefix — an open PR for the
+	// Positive control (adjacent names): the match pins the
+	// Loop NAME, not the name's string prefix — an open PR for the
 	// Loop name "pushtask10" (head coxswain/pushtask10-…) must NOT be closed
 	// while delivering "pushtask1": "pushtask10" shares the name's string
 	// prefix but is a different name (the dogfood naming shows adjacent

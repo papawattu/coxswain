@@ -389,8 +389,9 @@ func (r *LoopReconciler) b2RestoreHoldSuspended(loop *coxv1alpha1.Loop) bool {
 // (StoppingWorkloads, StoppingSandbox, DeletingPVC). It is the phase-independent
 // "a restore has started and has not completed or been rejected" test: the
 // sandbox hold (b2RestoreHoldSuspended) and the deliver gate (deliveryRequested,
-// F77's F3.3 half) both read it. A REJECTED (False/RestoreSourceMissing) or
-// DEFERRED (False/RestoreSourceNotReady) restore is NOT in progress.
+// F77's F3.3 half) both read it. A REJECTED (False/RestoreSourceMissing or
+// False/RestoreSourceUntrusted) or DEFERRED (False/RestoreSourceNotReady)
+// restore is NOT in progress.
 func restoreStepInProgress(loop *coxv1alpha1.Loop) bool {
 	c := meta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.RestoreCondition)
 	if c == nil || c.Status != metav1.ConditionFalse {
@@ -1390,15 +1391,19 @@ const forkRetainedSnapshotLabelKey = "coxswain.wattu.com/fork-of"
 const forkSnapshotLabelKey = forkRetainedSnapshotLabelKey
 
 // markForkRetentionLabel sets the fork-retention label on the source's
-// checkpoint snapshot (the fork's PVC restore just created the fork's PVC
-// from this snapshot; while the label is present the source's GC skips the
-// snapshot — the safety net for the race in which the source's GC runs
-// between the fork's snapshot read and the fork's PVC create). Best-effort:
-// a failed label write does NOT break the fork (the fork's PVC create has
-// already been accepted — the content is the csi driver's to materialise,
-// not the snapshot's to keep serving); the label's persistence is a known
-// B2 limitation (a snapshot the source's GC skips forever), documented in
-// gcLoopCheckpoints.
+// checkpoint snapshot, just before the fork's PVC is created from it. While the
+// label is present, both cleanups of the source Loop skip the snapshot:
+//
+//   - the retention cleanup (applyCheckpointRetention) keeps the snapshot and its
+//     status entry. It also keeps them when the label is set after its check,
+//     because its delete names the resourceVersion that it read (T-148);
+//   - the finalizer cleanup (gcLoopCheckpoints) skips a snapshot that has the
+//     label when it lists the snapshots. A label that is set after that list does
+//     not stop the delete.
+//
+// Best-effort: a failed label write does NOT stop the fork, and the create is
+// still attempted. A label that is never removed is a known B2 limitation (both
+// cleanups skip the snapshot for good), documented in gcLoopCheckpoints.
 //
 // Accepted limit (I123): a snapshot has one fork-of label, so two forks that
 // start from it at the same time overwrite each other's label. The window is

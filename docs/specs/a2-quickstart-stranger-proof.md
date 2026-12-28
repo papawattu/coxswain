@@ -1,6 +1,7 @@
 # Spec: A2 — stranger-proof QUICKSTART (fresh cluster, every command pasted)
 
-**Status:** ready to build (PO, 2026-12-17; amended 2026-12-27)
+**Status:** accepted: T-106, #725, `2931c4a`. The proof is `docs/QUICKSTART-PROOF.md`.
+(PO, 2026-12-17; amended 2026-12-27)
 **Amendment (2026-12-27):** v0.3.10 is released, so the proof uses **v0.3.10**,
 not a canary image. This replaces Scope 2, criterion 6's canary wording and the
 image prerequisite below. The pushed-image prerequisite is met. QUICKSTART

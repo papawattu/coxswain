@@ -1,6 +1,6 @@
 # Spec: a delivery never closes another Loop's pull request
 
-**Status:** ready for review (PO, 2026-12-27)
+**Status:** in review: T-137, PR #727 (PO, 2026-12-27)
 **Priority:** P1. The next release waits for it.
 **Origin:** found by cox-builder-1 in the T-106 clean run, on the released v0.3.10.
 

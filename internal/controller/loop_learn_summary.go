@@ -41,7 +41,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -195,8 +195,8 @@ func (r *LoopReconciler) mergeIntoLearnSummaryCM(ctx context.Context, loop *coxv
 		return err
 	}
 	existingDropped := existingDroppedField(existingCM)
-	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
-	setLearnFileCounts(merged, existing, recs)
+	merged, entryOf := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
+	setLearnFileCounts(merged, entryOf, existing, recs)
 	boundRecs, boundDropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	// The relay refused other records than the ones that do not fit here, so the
 	// two counts add up. Each save counts the same records again, so the saved
@@ -307,19 +307,20 @@ func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
 // the Count is the SUM of the originals' counts (not the number of originals:
 // the merged input holds the ConfigMap's existing records whose counts are
 // already summed, and counting records would reset them to 1 on every write),
-// and the Time the latest of the originals that compacted into it: a raw
-// target either IS an entry or compacts into the nearest ancestor entry on
-// its path.Dir walk (a compacted entry always ends in "/"), so /a/b never
-// matches the sibling entry /a/bc. Process and egress records pass through
-// unchanged. If the records carry no File records, the input is returned
-// as-is.
-func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Record {
-	targets := map[string]int{}
+// and the Time the latest of the originals that compacted into it, by the
+// entry that policy.CompactFileEntries gives for each target. Process and
+// egress records pass through unchanged. If the records carry no File records,
+// the input is returned as-is.
+//
+// It also returns the entry of each File target.
+func compactLearnFileRecords(recs []alerts.Record, loopName string) (out []alerts.Record, entryOf map[string]string) {
+	targets := make(map[string]int, len(recs))
 	// latestRaw[target] is the latest Time of the original records with that
 	// target, so the Time of a collapsed entry is the latest of the originals
 	// that contributed to it (the same set the collapse sums counts from).
-	latestRaw := map[string]string{}
-	var fileRecs []alerts.Record
+	latestRaw := make(map[string]string, len(recs))
+	var base alerts.Record // the first File record
+	fileRecs := 0
 	for _, rec := range recs {
 		if rec.Source == alerts.SourceKubeArmor && strings.HasPrefix(rec.Detail, "operation=File") {
 			// A stored count of 0 means 1 (alerts.Record.Count: "0 means 1").
@@ -327,28 +328,26 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			if rec.Time > latestRaw[rec.Target] {
 				latestRaw[rec.Target] = rec.Time
 			}
-			fileRecs = append(fileRecs, rec)
+			if fileRecs == 0 {
+				base = rec
+			}
+			fileRecs++
 		}
 	}
-	if len(fileRecs) == 0 {
-		return recs
+	if fileRecs == 0 {
+		return recs, nil
 	}
-	compacted := policy.CompactFileTargets(targets)
-	// Map each raw target to the entry it compacts into, without an O(raw x
-	// compacted) scan: the raw is the entry itself, or — walking its
-	// ancestors with path.Dir — the first "/"-terminated ancestor the
-	// collapse produced. Walking per-raw also keeps /a/b from matching the
-	// sibling entry /a/bc (the old string-prefix rule did).
+	compacted, entryOf := policy.CompactFileEntries(targets)
 	latest := map[string]string{}
-	for raw := range targets {
-		entry := learnFileEntry(raw, compacted)
-		if t := latestRaw[raw]; t > latest[entry] {
+	for raw, t := range latestRaw {
+		if entry := entryOf[raw]; t > latest[entry] {
 			latest[entry] = t
 		}
 	}
-	out := make([]alerts.Record, 0, len(recs)-len(fileRecs)+len(compacted))
-	for target, count := range compacted {
-		base := fileRecs[0]
+	out = make([]alerts.Record, 0, len(recs)-fileRecs+len(compacted))
+	// In the order of the targets, because the sort below is slow for records in
+	// a random order (T-164).
+	for _, target := range slices.Sorted(maps.Keys(compacted)) {
 		out = append(out, alerts.Record{
 			Time:      latest[target],
 			Loop:      base.Loop,
@@ -357,7 +356,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			Action:    base.Action,
 			Target:    target,
 			Detail:    "operation=File, pod=" + loopName + "-sandbox",
-			Count:     int64(count),
+			Count:     int64(compacted[target]),
 		})
 	}
 	for _, rec := range recs {
@@ -367,21 +366,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 		out = append(out, rec)
 	}
 	sortByLearnKey(out)
-	return out
-}
-
-// learnFileEntry returns the entry that the raw target compacted into: the
-// target itself, or its nearest ancestor directory in entries.
-func learnFileEntry[V any](raw string, entries map[string]V) string {
-	if _, ok := entries[raw]; ok {
-		return raw
-	}
-	for d := path.Dir(strings.TrimSuffix(raw, "/")); d != "/"; d = path.Dir(d) {
-		if _, ok := entries[d+"/"]; ok {
-			return d + "/"
-		}
-	}
-	return raw
+	return out, entryOf
 }
 
 // isLearnFile reports whether the record is a kubearmor operation=File record.
@@ -392,8 +377,9 @@ func isLearnFile(rec *alerts.Record) bool {
 // setLearnFileCounts sets the count of each File record in merged to the larger
 // of the ConfigMap's count and the relay's count for that entry. The relay's
 // counts are cumulative, so their sum with a directory entry of an earlier save
-// would count the same records again at every save (T-156).
-func setLearnFileCounts(merged, existing, recs []alerts.Record) {
+// would count the same records again at every save (T-156). entryOf is the entry
+// of each File target, from compactLearnFileRecords.
+func setLearnFileCounts(merged []alerts.Record, entryOf map[string]string, existing, recs []alerts.Record) {
 	entries := map[string]*alerts.Record{}
 	for i := range merged {
 		if isLearnFile(&merged[i]) {
@@ -409,7 +395,7 @@ func setLearnFileCounts(merged, existing, recs []alerts.Record) {
 		for i := range side {
 			if isLearnFile(&side[i]) {
 				// A stored count of 0 means 1.
-				sums[learnFileEntry(side[i].Target, entries)] += max(side[i].Count, 1)
+				sums[entryOf[side[i].Target]] += max(side[i].Count, 1)
 			}
 		}
 		for target, sum := range sums {

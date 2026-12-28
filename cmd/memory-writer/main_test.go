@@ -209,8 +209,8 @@ func TestMemoryWriteMissingFileWritesNothing(t *testing.T) {
 
 // TestMemoryWriteWriteFailureExitsNonZero: a write failure (the memory PVC is
 // not mounted writable, or the disk is full) exits non-zero. The Job's failure
-// is the operator's MemoryWriteFailed evidence (ADR-0004: a failed memory
-// write never fails the Loop).
+// is the operator's MemoryWriteFailed evidence. A failed memory write never
+// fails the Loop (docs/PLAN-PHASE5.md, "Who writes the PVC").
 func TestMemoryWriteWriteFailureExitsNonZero(t *testing.T) {
 	tests := []struct {
 		name string

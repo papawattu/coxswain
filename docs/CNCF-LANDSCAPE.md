@@ -11,9 +11,8 @@ The format was checked on 2026-12-27 against `cncf/landscape` commit
 | Open point | Why it matters | Who |
 |---|---|---|
 | The repo has 0 GitHub stars (2026-12-27). | The landscape asks an open source project for at least 300 stars, in its README ("New entries") and in its pull request checklist. The README says such projects are "generally included", so an exception is the maintainers' decision. | Owner: wait, or ask the maintainers first |
-| There is no logo. | `logo` is a required field. The file must be an SVG that shows the name "Coxswain" in English, on a white or transparent background. This repo has no SVG file. | Owner |
-| The QUICKSTART proof is not on `main`. | The entry cites it. See the TODO in the block. | Builder, after T-106 merges |
-| D159, the time of the submission, is still open (`docs/PLAN-PHASE9-ADOPTION.md:356`). | The recommendation is to submit after the QUICKSTART proof is green. | Owner |
+| There is no logo. | `logo` is a required field. The file must be an SVG that shows the name "Coxswain" in English, on a white or transparent background. If there are several versions, the landscape asks for the stacked one, not the horizontal one (its README, "New entries"). This repo has no SVG file. | Owner |
+| D159, the time of the submission, is still open (`docs/PLAN-PHASE9-ADOPTION.md:356`). | The recommendation is to submit after the QUICKSTART proof is green. The proof passed on 2026-12-27 (`docs/CANARY-CHANNEL.md:425`). | Owner |
 
 ## The entry
 
@@ -23,7 +22,7 @@ Position: after `Astron Agent` and before `Dify`, because the list is alphabetic
 ```yaml
           - item:
             name: Coxswain
-            description: Kubernetes operator that runs plan, implement and verify loops for coding agents in isolated sandboxes and opens a pull request with the result. Acceptance checks run in a separate, locked-down Job, and an optional judge model gives advice on each change. In two recorded test runs, the changes planted to cheat the tests ended as draft pull requests.
+            description: Kubernetes operator that runs plan, implement and verify loops for coding agents in isolated sandboxes and opens a pull request with the result. Acceptance checks run in a separate, locked-down Job, and an optional judge model gives advice on changes that pass the checks. In two recorded test runs, the changes planted to cheat the tests ended as draft pull requests.
             homepage_url: https://github.com/papawattu/coxswain
             repo_url: https://github.com/papawattu/coxswain
             license: Apache-2.0
@@ -33,13 +32,11 @@ Position: after `Astron Agent` and before `Dify`, because the list is alphabetic
               other_links:
                 - name: Test runs with planted changes
                   url: https://github.com/papawattu/coxswain/blob/main/docs/CANARY-CHANNEL.md#measured
-                # TODO(T-106): add the two lines below when docs/QUICKSTART-PROOF.md is on main.
-                # Until then the proof must not be cited. Remove this comment before submission.
-                # - name: Quickstart proof
-                #   url: https://github.com/papawattu/coxswain/blob/main/docs/QUICKSTART-PROOF.md
+                - name: Quickstart proof
+                  url: https://github.com/papawattu/coxswain/blob/main/docs/QUICKSTART-PROOF.md
 ```
 
-**Validation.** On 2026-12-27 the block was put into `landscape.yml` of the commit above.
+**Validation.** On 2026-12-28 the block was put into `landscape.yml` of the commit above.
 The landscape's own validator (`ghcr.io/cncf/landscape2@sha256:6fc75ca945fb85ad5ff029ffbb32cbfd0bb0b152fee493de7d81dfcf7115181d`)
 printed "The landscape data file provided is valid!". It rejected a copy without the
 `logo` line: "missing field `logo`". The validator does not check that the logo file exists.
@@ -57,6 +54,7 @@ orchestrator for AI coding agents. That is the closest entry to Coxswain.
 | `description`, sentence 2 | locked-down Job, optional advisory judge | `README.md:111` and `README.md:112` |
 | `description`, sentence 3 | two recorded runs, planted changes ended as drafts | `docs/CANARY-CHANNEL.md:388` (E0, one planted change) and `docs/CANARY-CHANNEL.md:410-411` (E1, two planted changes) |
 | `homepage_url`, `repo_url` | the GitHub repo | `docs/PLAN-PHASE9-ADOPTION.md:277`; the images in the v0.3.10 `install.yaml` have the same owner and name (line 3266) |
+| `other_links` | planted changes, QUICKSTART proof | `docs/CANARY-CHANNEL.md:365` (the "Measured" section) and `docs/QUICKSTART-PROOF.md` |
 | `license` | Apache-2.0 | `LICENSE:2-3`, `LICENSE:192`, `README.md:252` |
 | `logo` | `coxswain.svg` | Does not exist yet |
 
@@ -96,7 +94,6 @@ this, so a maintainer who opens the repo will see it there.
 3. Fork `cncf/landscape` and create the branch `add-coxswain` from `master`.
 4. Add the logo as `hosted_logos/coxswain.svg`.
 5. Add the block to `landscape.yml`, at the position given above. Keep the indentation.
-   Resolve the TODO comment first.
 6. Commit the two files with `git commit -s` and push the branch to the fork. The
    landscape runs a DCO check, so each commit needs the sign-off line. That line makes
    the name and email address from your git settings public.

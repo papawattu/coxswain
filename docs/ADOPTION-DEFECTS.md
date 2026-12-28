@@ -335,7 +335,11 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Proposed fix:** add the D102 opt-in to the T-110 procedure and the
   guardrailed sample (or render the RoleBinding/labels from the install), so a
   guarded run following the documented procedure does not hold at Pending.
-- **Status:** open — workaround applied in the run (RoleBinding + labels,
+- **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
+  (`9af4ee9`), not yet in a release. The
+  sample has the RoleBinding, and `docs/DOGFOOD.md` §1.1 has the step for the Secret labels.
+  As filed on 2026-12-18: open —
+  workaround applied in the run (RoleBinding + labels,
   recorded in the capture); the procedure/sample still omit the step.
 
 ### T-113-D2 — operator-managed clone/deliver Jobs declare no resources; the sample quota counts them (P1)
@@ -355,7 +359,10 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Slice:** `docs/specs/dogfood-guardrail-defects.md`, slice 1 (2026-12-27).
 - **Proposed fix:** declare default resources on the operator-managed Job pods
   (clone, deliver), or ship a count-only quota in the sample — owner decision.
-- **Status:** open (P1) — workaround applied in the run (quota merge-patched to
+- **Status:** fixed on `main` (2026-12-27): T-129 merged as #711 (`a200649`),
+  not yet in a release. Every container that the operator and the `cox` CLI
+  create declares CPU and memory; `docs/UPGRADE.md` lists the values.
+  As filed on 2026-12-18: open (P1) — workaround applied in the run (quota merge-patched to
   drop the four cpu/mem keys; quota before/after in the capture); the operator
   and the sample are unchanged.
 
@@ -376,7 +383,12 @@ builder's capture dir and is cited in the T-113 done-mail.
   DaemonSet in the install (applied by hand in the run, recorded), or pin the
   operator to worker nodes with `--loop-node-selector` where such a label
   exists.
-- **Status:** open (P1) — workaround applied in the run (DS toleration patched
+- **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
+  (`9af4ee9`), not yet in a release.
+  Coxswain does not install KubeArmor, so the fix is in the procedure: `docs/DOGFOOD.md` §1.1 step 1 checks that
+  KubeArmor is ready on every node, and gives the toleration for kind-ref.
+  As filed on 2026-12-18: open (P1) —
+  workaround applied in the run (DS toleration patched
   ~13:47 UTC; agent Ready ~13:49Z; `PolicyEnforced=True` seconds later); the
   install artifact is unchanged.
 
@@ -397,7 +409,11 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Proposed fix:** set `spec.approval.mode: Manual` in the guardrailed sample
   (and name the gate in the procedure), so a guarded run holds for owner plan
   approval by default; document that Auto mode deliberately skips the gate.
-- **Status:** open (P1-equivalent guardrail gap) — workaround applied in the
+- **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
+  (`9af4ee9`), not yet in a release. The sample sets
+  `spec.approval.mode: Manual`, and `docs/DOGFOOD.md` §1 says what Auto skips.
+  As filed on 2026-12-18: open (P1-equivalent
+  guardrail gap) — workaround applied in the
   run (run 2 applied with `approval.mode: Manual`; the gate held at
   `AwaitingApproval` from 14:26:42Z, demonstrated).
 
@@ -425,7 +441,11 @@ builder's capture dir and is cited in the T-113 done-mail.
   `protectedPaths`), or the sample should set `verify.preset: none` for a
   goal that must add tests; a goal text that requires test changes cannot run
   under the default Go preset as written.
-- **Status:** open — workaround applied in the run (run 2 applied with
+- **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
+  (`9af4ee9`), not yet in a release. The
+  sample and `docs/DOGFOOD.md` say when to use `verify.preset: none` and what is lost.
+  As filed on 2026-12-18: open —
+  workaround applied in the run (run 2 applied with
   `verify.preset: none`; the F60 Go canary subversion negative control is ABSENT
   in run 2, recorded).
 
@@ -443,7 +463,11 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Proposed fix:** install/register a VolumeSnapshotClass for the driver in
   the kind-ref setup (or in the procedure's cluster prep), or state the
   checkpoint limitation in the procedure for local-path clusters.
-- **Status:** open (P2) — the run namespace is disposable (cleanup deletes it)
+- **Status:** documented on `main` (2026-12-28): T-130 merged as #714
+  (`9af4ee9`), not yet in a release. `docs/DOGFOOD.md` §1.1
+  "Checkpoints" says that checkpoints need a VolumeSnapshotClass and that
+  local-path has none. kind-ref itself is unchanged.
+  As filed on 2026-12-18: open (P2) — the run namespace is disposable (cleanup deletes it)
   and the operator state is recorded, so the guardrail was met in its
   namespace form; the snapshot half is unenforceable as installed.
 
@@ -555,4 +579,9 @@ Evidence: `.samples/t131/README.md` (not committed).
   limit in the tool output; (2) make the limit configurable, with a default that
   a cold build of this repo fits in; (3) name `OOMKilled` in the Loop's
   `Failed` message when the pod status has it.
-- **Status:** open.
+- **Status:** fixed on `main`, not yet in a release. The time limit
+  (2026-12-27): T-133 merged as #723 (`e04f5e5`); the default is 300 s,
+  `spec.loop.shellTimeoutSeconds` changes it, and the tool output names the limit.
+  The memory kill (2026-12-28): T-134 merged as #728
+  (`842c2cd`); the `Failed` message names `OOMKilled` and
+  says what to do.

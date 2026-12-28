@@ -938,7 +938,7 @@ does not add them for you. In our runs a list without python3 did not stop the
 Loop: `fence-wait` passed in 8 of 8 sandbox pods (T-166, one kind cluster,
 KubeArmor v1.7.5). The reason is that KubeArmor enforced the list only a short
 time after the container started (see
-[OPERATOR.md](OPERATOR.md#when-the-exec-list-starts-to-apply)). If KubeArmor
+[OPERATOR.md](OPERATOR.md#when-the-exec-and-files-lists-start-to-apply)). If KubeArmor
 enforces the list earlier, it can refuse python3. We have not seen that case.
 
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or

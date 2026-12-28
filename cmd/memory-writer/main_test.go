@@ -30,14 +30,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -204,35 +207,68 @@ func TestMemoryWriteMissingFileWritesNothing(t *testing.T) {
 	}
 }
 
-// TestMemoryWriteWriteFailureExitsNonZero: a write failure (the memory dir
-// is not writable — a read-only dir) exits non-zero (the Job's failure is the
-// operator's MemoryWriteFailed evidence). The bounded error on stderr does
-// NOT include the lesson text.
+// TestMemoryWriteWriteFailureExitsNonZero: a write failure (the memory PVC is
+// not mounted writable, or the disk is full) exits non-zero. The Job's failure
+// is the operator's MemoryWriteFailed evidence (ADR-0004: a failed memory
+// write never fails the Loop).
 func TestMemoryWriteWriteFailureExitsNonZero(t *testing.T) {
-	ws := t.TempDir()
-	// A read-only memory dir (the write fails — the PVC is not mounted
-	// writable, or the disk is full).
-	mem := t.TempDir()
-	if err := os.Chmod(mem, 0o500); err != nil { // read+execute, no write
-		t.Fatalf("chmod memory dir: %v", err)
+	tests := []struct {
+		name string
+		// memoryDir returns a memory dir that the entrypoint cannot write to.
+		memoryDir func(t *testing.T) string
+		wantErr   error
+	}{
+		{
+			// The directory cannot be created. Root gets this failure too.
+			name: "parent is a regular file",
+			memoryDir: func(t *testing.T) string {
+				parent := filepath.Join(t.TempDir(), "file")
+				if err := os.WriteFile(parent, nil, 0o644); err != nil {
+					t.Fatalf("write the parent file: %v", err)
+				}
+				return filepath.Join(parent, "memory")
+			},
+			wantErr: syscall.ENOTDIR,
+		},
+		{
+			// The directory exists, and the write of the lesson file fails.
+			name: "read-only directory",
+			memoryDir: func(t *testing.T) string {
+				if os.Geteuid() == 0 {
+					t.Skip("runs as uid 0: root ignores the directory mode 0500, so the write does not fail")
+				}
+				mem := t.TempDir()
+				if err := os.Chmod(mem, 0o500); err != nil { // read+execute, no write
+					t.Fatalf("chmod memory dir: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(mem, 0o755) })
+				return mem
+			},
+			wantErr: fs.ErrPermission,
+		},
 	}
-	t.Cleanup(func() { _ = os.Chmod(mem, 0o755) })
-	writeLessonsFile(t, ws, []string{"foo/bar: the retry must back off"})
-	// The curator is configured (a true-verdict stub) so the write is
-	// attempted (the read-only dir failure is what this spec exercises).
-	srv := fakeCuratorProxy(t, `{"keep": true, "reason": "concrete"}`, http.StatusOK)
-	defer srv.Close()
-	code, err := runWithCurator(t, ws, mem, srv.URL)
-	if code == 0 {
-		t.Fatalf(
-			"run(succeeded, read-only memory dir) = (0, %v); want non-zero exit (a write failure is the Job's failure)",
-			err,
-		)
-	}
-	// The error must NOT include the lesson text (a write-failure error is a
-	// diagnostic, not a lesson echo).
-	if err != nil && strings.Contains(err.Error(), "the retry must back off") {
-		t.Errorf("error includes the lesson text (%q); a write-failure error must not echo a lesson", err.Error())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := tt.memoryDir(t)
+			ws := t.TempDir()
+			writeLessonsFile(t, ws, []string{"foo/bar: the retry must back off"})
+			// The curator is configured (a true-verdict stub), so the write is
+			// attempted.
+			srv := fakeCuratorProxy(t, `{"keep": true, "reason": "concrete"}`, http.StatusOK)
+			defer srv.Close()
+			code, err := runWithCurator(t, ws, mem, srv.URL)
+			if code == 0 {
+				t.Fatalf("run(succeeded) = (0, %v); want non-zero exit (a write failure is the Job's failure)", err)
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("run(succeeded) error = %v; want %v (the failure that this case causes)", err, tt.wantErr)
+			}
+			// The error must NOT include the lesson text (a write-failure error
+			// is a diagnostic, not a lesson echo).
+			if strings.Contains(err.Error(), "the retry must back off") {
+				t.Errorf("error includes the lesson text (%q); a write-failure error must not echo a lesson", err.Error())
+			}
+		})
 	}
 }
 

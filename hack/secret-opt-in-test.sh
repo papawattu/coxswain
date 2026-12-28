@@ -128,6 +128,7 @@ while IFS='|' read -r script stop vars ns loop named; do
   while IFS='|' read -r what mode secrets needle; do
     run "$mode" "$YAML_ROLE" "$secrets" "$named" "$T/block.sh"
     [ "$RC" -ne 0 ] && ! says '^REACHED$' && says "FATAL: .*$needle" && ! says 'PASS' && pass "$what: it stops, not with exit 0" || fail "$what: rc=$RC, want a stop that says '$needle'"
+    case "$mode" in no-role | api-down) [ -z "$(lines bindings)$(lines labels)" ] && pass "$what: it changes nothing" || fail "$what: bindings '$(lines bindings)', labels '$(lines labels)'" ;; esac
   done <<EOF
 no ClusterRole|no-role|$have|neither ClusterRole
 the API server does not answer|api-down|$have|connection to the server was refused

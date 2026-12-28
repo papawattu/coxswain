@@ -2,7 +2,14 @@
 
 A patch release on v0.3.0. It contains the fixes merged since v0.3.0: the operator's leader-election timings, the I273 restart fixes, the read-only Planning workspace (I274), and the F6 wording fix.
 
-**Not proven on kind.** Unlike v0.3.0 (R2), no pre-tag smoke or upgrade run was done for this tag. Each entry below was covered only by its PR's unit tests and CI.
+**No kind run of this tag.** Unlike v0.3.0 (R2), no pre-tag smoke or upgrade run was done for this tag. Two entries were proven on kind before the tag, on candidate builds (`docs/REVIEW-PHASE1-R60.md`, "The kind runs"):
+
+- **I273:** run R2d (run A) proved #506, the operator restart. Run R3 (run 2) proved #508, the prompt stop of the runner.
+- **I274:** run R3 (run 2) proved #509, the read-only Planning workspace.
+
+R3 run 2 used the candidate `badd801`, which has the same tree as `bed9ba7` on main. R2d ran a day earlier on a candidate that R60 does not name, before #508 had its review fix.
+
+**#511, the leader-election timings, was not proven on kind.** It and F6 (#501) were covered only by their PRs' unit tests and CI.
 
 Entries are added per merged PR, each citing the PR and the squash commit it landed as in the heading, like `RELEASE-NOTES-v0.3.0.md`.
 

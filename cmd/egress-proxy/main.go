@@ -4,6 +4,10 @@
 // CONNECT/Host + SNI layer. The enforcement checks live in internal/egress
 // (pure, unit-tested); this binary wires them into a forward proxy.
 //
+// A host longer than 253 bytes is refused before these checks (it cannot be a
+// DNS name), and an audit record holds at most 300 bytes of one value that the
+// agent chose.
+//
 // Enforcement (per connection):
 //  1. CONNECT host:port (HTTPS) or Host header (plain HTTP) is checked against
 //     the allows (host AND port — this retires I41's port loss).
@@ -35,6 +39,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/papawattu/coxswain/internal/egress"
 )
@@ -132,7 +137,32 @@ type h struct {
 	// relayIdle is the per-Read idle timeout for the relay (relayIdleTimeout
 	// in production; a test swaps it for a short value to exercise teardown).
 	relayIdle time.Duration
+	// dialTunnel dials the checked IP:port for a CONNECT (nil in production:
+	// net.DialTimeout; a test swaps it to reach the paths after the dial).
+	dialTunnel func(addr string) (net.Conn, error)
+	// auditOut is where the audit records go (nil in production: os.Stdout).
+	auditOut io.Writer
 }
+
+const (
+	// maxHostBytes is the longest host the proxy accepts: a DNS name cannot be
+	// longer.
+	maxHostBytes = 253
+	// maxTargetBytes is the longest "host:port" the proxy accepts: a host, a
+	// colon and a 5-digit port.
+	maxTargetBytes = maxHostBytes + 1 + 5
+	// maxLoggedBytes is the most an audit record holds of one value that the
+	// agent chose, cutMarker included.
+	maxLoggedBytes = 300
+	// cutMarker ends a value that was cut.
+	cutMarker = "...[cut]"
+	// hostTooLongReason is the audit detail of a target that is refused for
+	// its length.
+	hostTooLongReason = "reason=host-too-long"
+)
+
+// tunnelDialTimeout bounds the upstream dial of a CONNECT.
+const tunnelDialTimeout = 10 * time.Second
 
 // sniReadTimeout bounds the read of the TLS ClientHello record over a
 // CONNECT tunnel. A silent client must time out (audited as blocked), not
@@ -176,6 +206,10 @@ func (p *h) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // handleConnect implements the HTTPS path: check host:port, resolve + check
 // the IP, open a tunnel to that IP, verify the SNI, then relay.
 func (p *h) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if targetTooLong(r.Host) {
+		p.refuseLongHost(w, "connect", r.Host)
+		return
+	}
 	host, portStr, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		p.audit("connect", r.Host, "blocked", "reason=bad-host")
@@ -228,7 +262,13 @@ func (p *h) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := net.JoinHostPort(resolvedIP.String(), strconv.Itoa(port))
-	serverConn, err := net.DialTimeout("tcp", target, 10*time.Second)
+	dialTunnel := p.dialTunnel
+	if dialTunnel == nil {
+		dialTunnel = func(addr string) (net.Conn, error) {
+			return net.DialTimeout("tcp", addr, tunnelDialTimeout)
+		}
+	}
+	serverConn, err := dialTunnel(target)
 	if err != nil {
 		p.audit("connect", r.Host, "blocked", "reason=dial-failed, ip="+resolvedIP.String())
 		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
@@ -288,7 +328,7 @@ func (p *h) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if sni != host {
 		p.audit("connect", r.Host, "blocked",
-			"sni="+sni+", ip="+resolvedIP.String()+", policy="+p.policyHash)
+			"sni="+cutValue(sni)+", ip="+resolvedIP.String()+", policy="+p.policyHash)
 		closeQuietly(serverConn)
 		closeQuietly(clientConn)
 		return
@@ -301,6 +341,10 @@ func (p *h) handleConnect(w http.ResponseWriter, r *http.Request) {
 // handlePlainHTTP implements the plain-HTTP path: check the Host header and
 // proxy the request to the resolved IP.
 func (p *h) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
+	if targetTooLong(r.Host) {
+		p.refuseLongHost(w, "http", r.Host)
+		return
+	}
 	host := r.Host
 	// Determine the host (without port) and the port (default 80) for the
 	// allow check.
@@ -340,6 +384,44 @@ func (p *h) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.audit("http", r.Host, "allowed",
 		"proto=http, ip="+resolvedIP.String()+", policy="+p.policyHash)
+}
+
+// targetTooLong reports whether a request's target is too long to be a real
+// host and port. The whole target is checked first, which also stops a very
+// long port. A target that does not split counts as a host.
+func targetTooLong(target string) bool {
+	if len(target) > maxTargetBytes {
+		return true
+	}
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		host = target
+	}
+	return len(host) > maxHostBytes
+}
+
+// refuseLongHost answers and audits a request that targetTooLong refuses. It
+// runs before the allowlist check, so an allowlist entry cannot let it through.
+func (p *h) refuseLongHost(w http.ResponseWriter, action, target string) {
+	p.audit(action, target, "blocked", hostTooLongReason+", policy="+p.policyHash)
+	http.Error(w, "host too long", http.StatusForbidden)
+}
+
+// cutValue limits a value that the agent chose to maxLoggedBytes in the audit
+// record. A longer value is cut between characters and ends with cutMarker.
+// An invalid byte counts as U+FFFD (3 bytes), because that is what
+// encoding/json writes for it.
+func cutValue(v string) string {
+	// One byte over the limit is enough to see that the value is too long.
+	s := string([]rune(v[:min(len(v), maxLoggedBytes+1)]))
+	if len(s) <= maxLoggedBytes {
+		return s
+	}
+	end := maxLoggedBytes - len(cutMarker)
+	for !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + cutMarker
 }
 
 // proxyRequest forwards a plain-HTTP request to the already-checked resolved
@@ -468,7 +550,7 @@ func (p *h) audit(action, target, verdict, detail string) {
 		Namespace: p.namespace,
 		Source:    egress.Source,
 		Action:    action,
-		Target:    target,
+		Target:    cutValue(target),
 		Verdict:   verdict,
 		Detail:    detail,
 	}
@@ -477,7 +559,11 @@ func (p *h) audit(action, target, verdict, detail string) {
 		return
 	}
 	data = append(data, '\n')
-	if _, err := os.Stdout.Write(data); err != nil {
+	var out io.Writer = os.Stdout
+	if p.auditOut != nil {
+		out = p.auditOut
+	}
+	if _, err := out.Write(data); err != nil {
 		log.Printf("egress-proxy: audit write: %v", err)
 	}
 }

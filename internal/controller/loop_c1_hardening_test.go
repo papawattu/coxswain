@@ -236,7 +236,7 @@ var _ = Describe("C1: sandbox pod hardening + spec.agent (ADR-0006)", func() {
 	// ceiling). The cap is derived from the volumes (scratch + tmp + headroom),
 	// so raising tmpSizeLimit raises it consistently.
 	//
-	// Mutation: hard-code the ephemeral limit back to 1Gi (loop_controller.go
+	// Mutation: hard-code the ephemeral limit back to 1Gi (loop_agent_pod.go
 	// agentLimits) and the consistency assertion FAILS (the cap is no longer
 	// >= scratch + tmp once tmp > ~650Mi).
 	It("keeps the agent ephemeral-storage limit consistent with the /tmp and /scratch sizeLimits (F5 follow-up)", func() {

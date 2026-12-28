@@ -204,7 +204,7 @@ fi
 
 # The model-creds Secret the per-Loop metering model proxy mounts (P2b,
 # ADR-0009). The operator's proxy reads the key literally named `model-key`
-# (loop_controller.go sets MODEL_CRED_FILE=/model-creds/.data/model-key) and
+# (loop_proxy_pods.go sets MODEL_CRED_FILE=/model-creds/.data/model-key) and
 # the documented contract also carries `MODEL_BASE_URL` (the agent's
 # COX_MODEL_BASE_URL value; the stub ignores it). The key is a dummy — the
 # no-auth vLLM ignores credentials and the operator sets the endpoint from

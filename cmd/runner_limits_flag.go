@@ -14,7 +14,7 @@ import (
 //
 // It raises the agent container's memory and CPU limits for the REFERENCE
 // runner (a Loop whose spec.agent.harness is unset), whose limits are
-// otherwise fixed at 512Mi and 500m (loop_controller.go, agentLimits). Named
+// otherwise fixed at 512Mi and 500m (loop_agent_pod.go, agentLimits). Named
 // harnesses override their limits per harness via --agent-harness
 // name=image,memory=Q,cpu=Q instead. Unset keeps today's 512Mi and 500m.
 type runnerLimitsFlag struct {

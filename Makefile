@@ -136,7 +136,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# __meta.packageId is its name, the entrypoint selftests, and hello is absent (docker-only).
 	$(call docker_step,agent-image-package-test)
 	@# F72 review F6: the evil-agent e2e's verdict gate and preflight self-test (bash, coreutils and python3 only,
-	@# no cluster, ~30 s). The gate exists to make the e2e's exit code mean something, so it must be
+	@# no cluster, ~100 s). The gate exists to make the e2e's exit code mean something, so it must be
 	@# seen to pass in PR CI, not only on a human-invoked e2e target.
 	$(MAKE) evil-agent-e2e-selftest
 	@# F29: the Helm chart's manager role and CRDs must not drift from config/ (serviceaccounts rule, lessonsAvailable were missing).

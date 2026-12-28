@@ -71,7 +71,8 @@ ok()   { echo "   ok: $*"; }
 bad()  { echo "   BAD: $*" >&2; FAILED=1; }
 FAILED=0
 
-trap 'echo; echo "=== P2e run log: $LOG ==="; exit $FAILED' EXIT
+# A FATAL stop keeps its own exit code; `exit $FAILED` alone turned it into 0.
+trap 'rc=$?; echo; echo "=== P2e run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 exec > >(tee "$LOG") 2>&1
 
 echo "=== P2e kind acceptance $(date -u) commit=$COMMIT loop=$LOOP ==="
@@ -180,6 +181,10 @@ data:
   password: $GITEA_B64PASS
 EOF
 ok "git-cred secret in $NS"
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" git-credentials || fail "Secret opt-in in $NS"
+# opt-in: end
 
 # ===========================================================================
 # STEP 3: the Loop-first ordering (the operator creates + OWNS the workspace
@@ -305,6 +310,9 @@ $checks
     stallAfter: 3
     stallAction: Fail
 EOF
+  # opt-in: begin (T-154)
+  secrets_usable "$NS" "$loop" || fail "Loop $loop cannot start"
+  # opt-in: end
   # Wait for the operator to create + bind the workspace PVC (the operator owns
   # it — we must never pre-create it). `|| true` guards a transient kind-API
   # error inside the loop so set -e keeps polling instead of dying on one

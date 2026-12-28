@@ -248,7 +248,8 @@ assert_missing() { # assert_missing <n>; called from the summary for each n
   case "$ASSERT_STATE" in *" $1:"*) return 1 ;; *" $1:run"*) return 0 ;; *) return 0 ;; esac
 }
 
-trap 'echo; echo "=== P2h run log: $LOG ==="; exit $FAILED' EXIT
+# A FATAL stop keeps its own exit code; `exit $FAILED` alone turned it into 0.
+trap 'rc=$?; echo; echo "=== P2h run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 exec > >(tee "$LOG") 2>&1
 
 STEPS="${P2H_STEPS:-0,1,2,3,4,5,6}"   # comma list of steps to run (4+ only = the assert pass)
@@ -317,7 +318,7 @@ echo "--- STEP 1: deploy the operator (dev overlay) + roll + digest-verify ---"
 make -C "$REPO_ROOT" kustomize >/dev/null 2>&1 || die "make kustomize failed"
 KUSTOMIZE_BIN="$REPO_ROOT/bin/kustomize"
 TMP_OVERLAY=$(mktemp -d)
-trap 'rm -rf "$TMP_OVERLAY"; rm -f "$LOCK_FILE"; echo; echo "=== P2h run log: $LOG ==="; exit $FAILED' EXIT
+trap 'rc=$?; rm -rf "$TMP_OVERLAY"; rm -f "$LOCK_FILE"; echo; echo "=== P2h run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 cp -r "$REPO_ROOT/config" "$TMP_OVERLAY/config"
 (cd "$TMP_OVERLAY/config/manager" && "$KUSTOMIZE_BIN" edit set image controller="$CTRL_IMG") || die "kustomize set image failed"
 (cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/dev | K apply -f -) || die "controller deploy failed"
@@ -519,6 +520,9 @@ create_loop_wait_pvc() { # create_loop_wait_pvc <loop-name>; stdin: Loop YAML
   }
   sleep 2
   echo "$yaml" | K -n "$NS" apply -f - >/dev/null || die "apply Loop $loop failed"
+  # opt-in: begin (T-154)
+  secrets_usable "$NS" "$loop" || die "Loop $loop cannot start"
+  # opt-in: end
   for i in $(seq 1 120); do
     st="$(K -n "$NS" get pvc "$loop-workspace" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
     [ "$st" = "Bound" ] && break
@@ -570,6 +574,10 @@ K -n "$NS" create secret generic p2h-model-creds \
   --from-literal=model-key="p2h-dummy-key" \
   --from-literal=MODEL_BASE_URL="http://$REAL_VLLM" \
   --dry-run=client -o yaml | K apply -f - >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" git-credentials p2h-model-creds || die "Secret opt-in in $NS"
+# opt-in: end
 
 # --- the Loops ---
 FAIL_CHECK='test -f /nonexistent'

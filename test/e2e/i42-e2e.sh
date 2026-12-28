@@ -358,6 +358,10 @@ data:
   MODEL_API_KEY: $(echo -n "k" | base64 -w0)
 EOF
 K apply -f "$TMPDIR/model-secret.yaml" >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" "$LOOP-model" || exit 2
+# opt-in: end
 
 cat > "$TMPDIR/loop.yaml" <<EOF
 apiVersion: coxswain.wattu.com/v1alpha1
@@ -381,6 +385,9 @@ spec:
     maxIterations: 1
 EOF
 K apply -f "$TMPDIR/loop.yaml" >/dev/null
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || exit 2
+# opt-in: end
 echo "   fixtures applied: AgentPolicy ${LOOP}-pol (allows: proxy.golang.org:80, ${REBIND_ALLOW}), Loop ${LOOP}, fake-model svc"
 
 echo

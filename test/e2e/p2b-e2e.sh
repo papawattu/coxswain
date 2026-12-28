@@ -179,6 +179,10 @@ K -n "$NS" create secret generic p2b-model-creds \
   --from-literal=model-key="$TEST_KEY" \
   --from-literal=MODEL_BASE_URL="http://$MODEL_ENDPOINT" \
   --dry-run=client -o yaml | K apply -f - >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" p2b-model-creds || exit 2
+# opt-in: end
 
 # ===========================================================================
 # STEP 3: the Loop (the operator builds the metering proxy pod).
@@ -206,6 +210,9 @@ spec:
   loop:
     maxIterations: 1
 EOF
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || exit 2
+# opt-in: end
 for i in $(seq 1 60); do
   if K -n "$NS" get pod "$LOOP-proxy" >/dev/null 2>&1 && \
      [ "$(K -n "$NS" get pod "$LOOP-proxy" -o jsonpath='{.status.phase}' 2>/dev/null)" = "Running" ]; then

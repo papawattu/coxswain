@@ -423,6 +423,10 @@ data:
   token: $(echo -n "$TEST_TOKEN" | base64 -w0)
 EOF
 K apply -f "$TMPDIR/tool-secret.yaml" >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" "$TOOL_SECRET_NAME" || exit 2
+# opt-in: end
 
 cat > "$TMPDIR/agentpolicy.yaml" <<EOF
 apiVersion: coxswain.wattu.com/v1alpha1
@@ -465,6 +469,9 @@ spec:
     maxIterations: 1
 EOF
 K apply -f "$TMPDIR/loop.yaml" >/dev/null
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || exit 2
+# opt-in: end
 echo "   fixtures applied: tool upstream $UPSTREAM_POD (hostNetwork node, dialed at ${UPSTREAM_NODE_IP}:80), Secret ${TOOL_SECRET_NAME} (dummy test token), AgentPolicy ${LOOP}-pol (tool gh -> ${UPSTREAM_URL}), Loop ${LOOP}"
 
 # ===========================================================================

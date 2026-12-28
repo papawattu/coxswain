@@ -46,8 +46,12 @@ until KubeArmor first refused something that the policy forbids.
 These numbers are measurements, not upper limits. Evidence:
 `.samples/t170/REPORT.md` and `.samples/t172/kind/gaps.txt`.
 
-The README says that the agent may do only what the policy grants. That is not
-true in this time.
+The docs call the lists a limit on the agent. That is not true in this time.
+
+A policy without these lists is not affected: by an owner decision (ADR-0007,
+"no exec fencing for agents in the MVP"), the agent may then start any program.
+The network fence, the missing credentials and the verify Job protect the system
+there.
 
 ## Users
 
@@ -59,12 +63,21 @@ true in this time.
 
 1. **The gap is closed, not only documented.** Until then the docs and the
    release notes name it.
-2. **No proof means no start.** If enforcement cannot be shown, the harness does
-   not start. A fixed wait is not enough: the largest measured time grew from
-   1.42 s to 30.96 s within one evening.
-3. **It is not a release gate.** v0.3.10 has the gap too, so holding the release
+2. **No proof means no start.** If the policy has a rule that can refuse a start
+   or an open, and enforcement cannot be shown, the harness does not start. A fixed
+   wait is not enough: the largest measured time grew from 1.42 s to 30.96 s
+   within one evening.
+3. **Each list needs its own proof.** A policy with an `exec` list and a `files`
+   list needs both. A policy with one list needs the proof for that list only.
+4. **Nothing to refuse means no wait.** Without an `exec` list and a `files` list,
+   KubeArmor has no such rule and never refuses. The Loop starts at once. The
+   samples `default-deny.yaml` and `go-toolchain.yaml` have this shape.
+5. **The check never tries a path that a list allows.** Such a try is never
+   refused and proves nothing. The check uses a path outside the lists. If it
+   has none, the Loop is held, and the message names the entry in the way.
+6. **It is not a release gate.** v0.3.10 has the gap too, so holding the release
    protects nobody. The release carries the fix for T-164, which stops all Loops.
-4. **The design comes first.** It is reviewed before any code.
+7. **The design comes first.** It is reviewed before any code.
 
 ## Scope
 
@@ -85,7 +98,9 @@ that starts a harness.
    new agent containers on kind. The same run on the build without the fix shows
    at least one such start.
 2. **The `files` list too.** The same proof for a path that the `files` list
-   forbids. This list has the same gap.
+   forbids. This list has the same gap. One of the runs has a policy with both
+   lists. A spec shows that the harness does not start when only one of the two
+   is proven.
 3. **A restart is covered.** When the agent container restarts in the same pod,
    criterion 1 holds for the restarted container.
 4. **Load is covered.** Criterion 1 holds in at least 10 containers with busy
@@ -94,17 +109,23 @@ that starts a harness.
    was.
 5. **No proof, no start.** When enforcement never begins, the harness does not
    start and no model request is sent. After a time limit well above 31 s the
-   Loop shows a condition with its own reason, and one Warning Event. The message names the
-   policy and KubeArmor. A spec covers the time before the limit (no decision)
-   and after it.
+   Loop shows a condition with its own reason, and one Warning Event. The
+   message names the policy and KubeArmor. A spec covers the time before the
+   limit (no decision) and after it.
 6. **The proof works with a user's own lists.** It does not need a new entry in
    the user's policy, and it does not add one silently.
-7. **Learn mode and `--allow-unenforced` still work.** Nothing is blocked there,
-   so the Loop does not wait for a refusal.
-8. **The cost is known.** The PR reports the added start time: smallest, middle
+7. **Loops with nothing to refuse still work.** In learn mode, with
+   `--allow-unenforced`, and with a Block policy that has neither list, the Loop
+   starts without a wait. Each case has a spec. A kind run shows the third case
+   with the shipped `go-toolchain.yaml`.
+8. **A list that covers the check's path is handled.** A kind run uses a policy
+   whose `files` list covers the usual path of the check. The Loop starts after a
+   proof with another path, or it is held with a message that names the entry.
+   It never starts without a proof.
+9. **The cost is known.** The PR reports the added start time: smallest, middle
    and largest.
-9. **The check is not noise.** A refusal that the check causes does not count as
+10. **The check is not noise.** A refusal that the check causes does not count as
    a blocked action of the agent, and does not appear in the learn summary.
-10. **The docs match.** `docs/OPERATOR.md`, `docs/TROUBLESHOOTING.md` and the
+11. **The docs match.** `docs/OPERATOR.md`, `docs/TROUBLESHOOTING.md` and the
     README describe the new behaviour. The text about the gap names the releases
     that have it.

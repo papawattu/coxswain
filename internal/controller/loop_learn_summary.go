@@ -41,6 +41,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,12 +308,13 @@ func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
 // unchanged. If the records carry no File records, the input is returned
 // as-is.
 func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Record {
-	targets := map[string]int{}
+	targets := make(map[string]int, len(recs))
 	// latestRaw[target] is the latest Time of the original records with that
 	// target, so the Time of a collapsed entry is the latest of the originals
 	// that contributed to it (the same set the collapse sums counts from).
-	latestRaw := map[string]string{}
-	var fileRecs []alerts.Record
+	latestRaw := make(map[string]string, len(recs))
+	var base alerts.Record // the first File record
+	fileRecs := 0
 	for _, rec := range recs {
 		if rec.Source == alerts.SourceKubeArmor && strings.HasPrefix(rec.Detail, "operation=File") {
 			// A stored count of 0 means 1 (alerts.Record.Count: "0 means 1").
@@ -320,10 +322,13 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			if rec.Time > latestRaw[rec.Target] {
 				latestRaw[rec.Target] = rec.Time
 			}
-			fileRecs = append(fileRecs, rec)
+			if fileRecs == 0 {
+				base = rec
+			}
+			fileRecs++
 		}
 	}
-	if len(fileRecs) == 0 {
+	if fileRecs == 0 {
 		return recs
 	}
 	compacted, entryOf := policy.CompactFileEntries(targets)
@@ -333,9 +338,10 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			latest[entry] = t
 		}
 	}
-	out := make([]alerts.Record, 0, len(recs)-len(fileRecs)+len(compacted))
-	for target, count := range compacted {
-		base := fileRecs[0]
+	out := make([]alerts.Record, 0, len(recs)-fileRecs+len(compacted))
+	// In the order of the targets, because the sort below is slow for records in
+	// a random order (T-164).
+	for _, target := range slices.Sorted(maps.Keys(compacted)) {
 		out = append(out, alerts.Record{
 			Time:      latest[target],
 			Loop:      base.Loop,
@@ -344,7 +350,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			Action:    base.Action,
 			Target:    target,
 			Detail:    "operation=File, pod=" + loopName + "-sandbox",
-			Count:     int64(count),
+			Count:     int64(compacted[target]),
 		})
 	}
 	for _, rec := range recs {

@@ -77,10 +77,38 @@ func TestCollapseFileDirsMatchesTheOldRule(t *testing.T) {
 	}
 }
 
+// TestStableFilePathMatchesTheOldRule (T-164): the faster search gives the same
+// result as the old code for random absolute paths. The paths are clean (no "//",
+// "." or ".."): all absolute paths in our KubeArmor captures are.
+func TestStableFilePathMatchesTheOldRule(t *testing.T) {
+	rng := rand.New(rand.NewPCG(164, 2))
+	names := []string{"memory", "a", "...", "..2026_12", "..data", "..9", "x..1", "..é"}
+	changed := 0
+	for range 200000 {
+		p := ""
+		for range 1 + rng.IntN(5) {
+			p += "/" + names[rng.IntN(len(names))]
+		}
+		if rng.IntN(4) == 0 {
+			p += "/"
+		}
+		want := oldStableFilePath(p)
+		if got := stableFilePath(p); got != want {
+			t.Fatalf("stableFilePath(%q) = %q, want %q", p, got, want)
+		}
+		if want != p {
+			changed++
+		}
+	}
+	if changed < 1000 {
+		t.Errorf("weak inputs: only %d paths changed", changed)
+	}
+}
+
 // TestCollapseFileDirsKeepsRelativeTargets (T-164): KubeArmor reports relative
 // paths too, for example for SYS_FCHOWNAT. The old code did not return for one.
 func TestCollapseFileDirsKeepsRelativeTargets(t *testing.T) {
-	in := map[string]int{"x": 1, "pipe:[12345]": 2, "repo.git/objects/1d": 3, "./.coxswain/memory": 4, "..": 5, "": 6, "/": 7, "/a": 8}
+	in := map[string]int{"x": 1, "pipe:[12345]": 2, "repo.git/objects/1d": 3, "./.coxswain/memory": 4, "..": 5, "..2026": 9, "": 6, "/": 7, "/a": 8}
 	for i := range 6 {
 		in[fmt.Sprintf("info/%d", i)] = 1
 		in[fmt.Sprintf("/busy/%d", i)] = 1
@@ -332,4 +360,21 @@ func oldDeleteCovered(out map[string]int, dir string) {
 			delete(out, e)
 		}
 	}
+}
+
+// oldStableFilePath is stableFilePath before T-164.
+func oldStableFilePath(p string) string {
+	for i, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, "..") && len(seg) > 2 && seg[2] >= '0' && seg[2] <= '9' {
+			if i == 1 { // first segment under "/": no stable dir (I248) — return p unchanged
+				return p
+			}
+			// Everything up to this segment, with a trailing "/".
+			return strings.TrimRight(strings.Join(strings.Split(p, "/")[:i], "/"), "/") + "/"
+		}
+	}
+	if path.Dir(p) == "/memory" {
+		return "/memory/"
+	}
+	return p
 }

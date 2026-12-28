@@ -195,16 +195,23 @@ func execAllowable(p string) bool {
 //
 // Any other path is returned unchanged.
 func stableFilePath(p string) string {
-	for i, seg := range strings.Split(p, "/") {
-		if strings.HasPrefix(seg, "..") && len(seg) > 2 && seg[2] >= '0' && seg[2] <= '9' {
-			if i == 1 { // first segment under "/": no stable dir (I248) — return p unchanged
-				return p
-			}
-			// Everything up to this segment, with a trailing "/".
-			return strings.TrimRight(strings.Join(strings.Split(p, "/")[:i], "/"), "/") + "/"
+	const dots = "/.."
+	for from := 0; ; {
+		i := strings.Index(p[from:], dots)
+		if i < 0 {
+			break
 		}
+		i += from
+		from = i + len(dots)
+		if from == len(p) || p[from] < '0' || p[from] > '9' {
+			continue
+		}
+		if dir := strings.TrimRight(p[:i], "/"); strings.Contains(p[:i], "/") {
+			return dir + "/"
+		}
+		return p // the first segment under "/": no stable dir (I248)
 	}
-	if path.Dir(p) == "/memory" {
+	if strings.HasPrefix(p, "/memory/") && path.Dir(p) == "/memory" {
 		return "/memory/"
 	}
 	return p
@@ -226,13 +233,15 @@ func CompactFileTargets(files map[string]int) map[string]int {
 // each target compacted into.
 func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf map[string]string) {
 	stable := make(map[string]int, len(files))
+	entryOf = make(map[string]string, len(files))
 	for target, count := range files {
-		stable[stableFilePath(target)] += count
+		p := stableFilePath(target)
+		stable[p] += count
+		entryOf[target] = p
 	}
 	entries, stableEntryOf := collapseFileEntries(stable)
-	entryOf = make(map[string]string, len(files))
-	for target := range files {
-		entryOf[target] = stableEntryOf[stableFilePath(target)]
+	for target, p := range entryOf {
+		entryOf[target] = stableEntryOf[p]
 	}
 	return entries, entryOf
 }

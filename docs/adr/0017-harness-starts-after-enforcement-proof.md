@@ -101,12 +101,31 @@ exit code must not reach the two paths that end a Loop: the malformed claim
 
 The condition becomes False in these cases:
 
-- the container has run for longer than the limit, so it has its proof;
+- the runner has its proof (`Proven`). The operator sees this in one of two ways: the
+  container wrote a valid phase claim, or it has run for longer than the limit plus
+  30 s;
 - the pod is gone or replaced (`PodGone`);
 - the Loop is paused or has ended (`SandboxStopped`).
 
-A container that runs for a shorter time is no decision. The condition stays as it
-is.
+The operator takes the limit from the flag of the pod, not from its own flag. The two
+can differ after somebody changes the operator flag. The 30 s are a margin: the runner
+starts its clock a little later than the kubelet records the start.
+
+A container that has run for a shorter time, without a claim, is no decision. The
+condition stays as it is.
+
+**Budget and stall.** The wait counts as active time for `spec.budget.maxWallClock`
+(`internal/controller/loop_p2d_budget.go:174-190`). `SandboxFenceNotReady` does the
+same today. So with `onExceeded: Fail` a held Loop can end as Failed, with reason
+`BudgetExceeded`. With `Pause` it pauses. In both cases the message must also name the
+missing proof and KubeArmor, when `SandboxEnforcementNotProven` is True at that time.
+The stall count does not change, because it counts finished iterations and a held Loop
+finishes none.
+
+**Restart delay.** The kubelet waits before each new start: 10 s, then twice as long
+each time, up to 5 minutes. These are its defaults. If the runner is trying when
+KubeArmor comes back, the Loop goes on with the first refusals. If the kubelet is
+waiting, the Loop can wait up to 5 minutes more, plus the delay of the new container.
 
 ### 4. When there is nothing to prove
 
@@ -143,9 +162,11 @@ when the template changes (`reconcileExistingPod`). Two cases follow:
   "no proof" and the flag of the pod does not match the current lists, the operator
   deletes the Sandbox. The next reconcile creates it with the correct flag. No
   harness runs at that time, so no work is lost.
-- **A list was added** to a policy that had none. The running container gets the
-  new rules late, as it does today. The proof applies from the next pod, which is
-  the next phase at the latest. This stays a known limit.
+- **A list was added** while a pod runs. The running container gets the new rules
+  late, as it does today. The proof of the new list applies from the next pod, which
+  is the next phase at the latest. The same holds for a second list: the flag of the
+  pod names only the first one, so a restart in the same pod proves only that one.
+  This stays a known limit.
 
 ## Why the model or a repository cannot fake or skip it
 
@@ -213,8 +234,9 @@ memory use, 12 times on the five kind nodes of the VM. The first kills came
 while the six busy pods ran. The cause is not proven. T-173 measures it.
 
 **What happens to a Loop that waits:** it waits up to 120 s, shows the condition,
-and tries again. It uses no model tokens in that time. While KubeArmor is down on
-the node, a new Loop is held. It starts after KubeArmor is back and refuses.
+and tries again after the restart delay. It uses no model tokens in that time, but its
+wall-clock budget goes on (section 3). While KubeArmor is down on the node, a new Loop
+is held. It starts after KubeArmor is back and refuses.
 
 ## The check is not noise
 
@@ -275,9 +297,14 @@ alerts per second. So the check does not make KubeArmor drop alerts of the agent
   while the harness runs. T-173 measures what happens then.
 - **A policy with both lists.** KubeArmor can refuse the start of the proof file
   because of the `files` list. In v1.7.5 the `exec` rules are written first, so that
-  refusal also means that the `exec` rules are there. The three pods with both lists
-  agree with this. A new KubeArmor version can change the order. So the kind test of
-  this case is repeated when we change the KubeArmor version.
+  refusal also means that the `exec` rules are there. We read this order only for the
+  BPF enforcer. Three pods with both lists (six containers) agree with it, which is
+  few. So the kind run in row 2 below uses at least 10 new containers. A new KubeArmor
+  version can change the order, so that run is repeated when we change the version.
+- **Learn mode** has no proof, because nothing is refused. Its rules probably load with
+  the same delay. Then a program that starts in the first moments is missing from the
+  learn summary, and a suggested policy can be too short. We have not measured this.
+  Build task 5 checks it. A fix would be a separate task.
 - **Another security module** that refuses only these two files would look like a
   proof. We know of none in our setup.
 - **More start time.** A Loop waits for the delay at each phase. In the experiment
@@ -298,7 +325,7 @@ no KubeArmorPolicy with these lists, so this question does not apply to them.
 | # | Criterion | How the design meets it | What shows it |
 | --- | --- | --- | --- |
 | 1 | No early command | The runner starts no harness before the proof | Kind: 20 new agent containers with the fast test model, and the same run on the build without the fix |
-| 2 | The `files` list, and both lists | One proof per list | Runner spec: one of two lists proven, no start. Kind: one run with a `files` list, one with both |
+| 2 | The `files` list, and both lists | One proof per list | Runner spec: one of two lists proven, no start. Kind: one run with a `files` list, at least 10 new containers with both. There, after the proof, the first forbidden start and the first forbidden open outside `/coxswain-proof` are refused |
 | 3 | Restart | Same command in the same pod | Kind: a restart after exit code 1, as in T-170 |
 | 4 | Load | The proof waits as long as needed, up to the limit | Kind: 10 containers with busy CPUs, 10 with many records. Only on a cluster that devops names, with a guard that runs all the time |
 | 5 | No proof, no start | Exit code, condition, one Event | Runner spec with a false clock. Envtest: before the limit no decision, after it the condition and one Event, no Failed Loop. Kind: a pod whose policy never applies, and no request in the log of the model proxy |
@@ -319,6 +346,8 @@ no KubeArmorPolicy with these lists, so this question does not apply to them.
 | `internal/controller/loop_enforcement_proof.go` (new) | which lists to prove; the covered path; the condition and the Event; the delete of an outdated Sandbox |
 | `internal/controller/loop_controller.go` | `sandboxSuspendedByGate` holds for `ProofPathAllowed` |
 | `internal/controller/loop_s4_phase.go` | the new exit code is a hold; clear the condition when the Loop stops |
+| `internal/controller/loop_p2d_budget.go` | the budget message names the missing proof |
+| `config/samples/policies/agent-*.yaml` | only a sample that fails the kind run of task 2 |
 | `api/v1alpha1/loop_types.go` | the name of the condition |
 | `cmd/main.go`, `cmd/loop_reconciler.go` | `--enforcement-proof-timeout`, default 120 s |
 | `internal/alerts/alerts.go`, `internal/alerts/relay.go` | drop the records of the check |
@@ -334,14 +363,34 @@ no KubeArmorPolicy with these lists, so this question does not apply to them.
 
 ## Upgrade
 
+- **A policy that works only because of the gap stops working.** Today the harness
+  starts while the lists do not apply. So its first programs and files can succeed
+  although no list allows them. With the proof they are refused. The experiment did
+  not test this, because it started no harness.
+  - A shipped sample may be affected. `agent-claude-code.yaml:16-18` says that the real
+    binary `claude.exe` is not listed and that the Loop still Succeeded. The gap is a
+    possible reason, but it is not proven.
+  - The release that turns the proof on also contains the corrected samples. Each of
+    the six finishes a phase with its real harness after the proof. If one cannot, the
+    docs say which one and why.
+  - A new entry in a sample needs its reason in the PR: the program that the harness
+    starts, and the KubeArmor record that shows it.
+  - The operator never adds an entry to a user's own policy. The release notes say what
+    to look for: a harness that worked before is now refused, the record that names the
+    program, and how to add it to the list.
 - **A Loop with a running pod** keeps that pod, without the proof. Its next phase has
   a new pod with the proof. Until then the old gap stays, also after a restart of the
   container. The release notes say this.
 - **A paused Loop** gets a new pod when it resumes, with the proof.
 - **The operator and the images must be upgraded together.** With a new operator and
   an old harness image (`--agent-harness`), the runner ends with exit code 2 and the
-  Loop fails. The message must say that the image is older than the operator. It is
-  not a hold, because waiting does not help.
+  Loop fails. It is not a hold, because waiting does not help. The message names the
+  image and the upgrade, and says that the image *can* be older than the operator.
+  It cannot say more. A Go program that panics also ends with code 2. The text of the
+  flag error goes only to the container log, and the operator does not read that log.
+  We do not copy the log into the termination message
+  (`FallbackToLogsOnError`), because the operator reads the phase claim there and the
+  log can hold text from the model.
 - **A new image with an old operator** works as before, because the flag is absent.
 - **Going back** to an older operator removes the flag. New pods then have the old gap.
 
@@ -353,11 +402,14 @@ the four.
 1. **Runner:** the two flags and the proof. Specs for each answer, one of two lists,
    the limit, and an unknown value of the flag. Nothing uses it yet.
 2. **Operator, pod:** the flags, the files, the three cases without a proof, the
-   covered path, and the outdated flag. Needs 1, 3 and 4.
+   covered path, and the outdated flag. Needs 1, 3 and 4. Before it merges, a kind run
+   of its branch shows that each of the six sample policies finishes a phase with its
+   real harness after the proof. The PR also corrects a sample that fails.
 3. **Operator, status:** the exit code, the condition, the Event, the two paths that
-   must not end the Loop, and the message for an old image.
+   must not end the Loop, the budget message, and the message for an old image. One
+   spec has a container that has run for the limit but not for the margin: no decision.
 4. **Relay:** drop the records of the check, with real records as test data.
-5. **Kind runs and docs:** criteria 1 to 10 on kind, the added start time, and the
-   docs. The load runs need a cluster and a guard from devops.
+5. **Kind runs and docs:** criteria 1 to 10 on kind, the added start time, the check
+   of learn mode, and the docs with the release notes. The load runs need a cluster and a guard from devops.
 
 No release contains task 2 without the images of task 1.

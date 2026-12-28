@@ -200,8 +200,9 @@ func (r *LoopReconciler) mergeIntoLearnSummaryCM(ctx context.Context, loop *coxv
 	boundRecs, boundDropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	// The relay refused other records than the ones that do not fit here, so the
 	// two counts add up. Each save counts the same records again, so the saved
-	// number is not added. After an operator restart the relay counts from 0 and
-	// the larger number stays, so the number is a lower limit (T-156).
+	// number is not added. After an operator restart or a retry of the Loop the
+	// relay counts from 0 and the larger number stays, so the number is a lower
+	// limit (T-156).
 	dropped := max(existingDropped, newDropped+boundDropped)
 	return r.upsertLearnSummaryCM(ctx, loop, cmName, map[string]string{
 		learnSummaryRecordsKey: renderLearnRecordsJSONL(boundRecs),

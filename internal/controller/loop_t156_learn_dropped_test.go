@@ -16,6 +16,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,8 +32,8 @@ import (
 )
 
 // t156Save saves the summary with the real save step and returns the dropped
-// number and the count of records in the ConfigMap.
-type t156Save func(recs []alerts.Record, refused int64) (dropped int64, saved int)
+// number and the records in the ConfigMap.
+type t156Save func(recs []alerts.Record, refused int64) (dropped int64, saved string)
 
 func t156Saver(t *testing.T) t156Save {
 	t.Helper()
@@ -45,7 +46,7 @@ func t156Saver(t *testing.T) t156Save {
 	loop := &coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: "l1", Namespace: "ns", UID: "t156"}}
 	audit := &f62Audit{learnRecs: map[types.UID][]alerts.Record{}, learnDropped: map[types.UID]int64{}}
 	r := &LoopReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme, Audit: audit}
-	return func(recs []alerts.Record, refused int64) (int64, int) {
+	return func(recs []alerts.Record, refused int64) (int64, string) {
 		t.Helper()
 		audit.SetLearnSummary(loop.UID, recs, refused)
 		if !r.saveLearnSummary(context.Background(), loop) {
@@ -59,7 +60,7 @@ func t156Saver(t *testing.T) t156Save {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return dropped, len(parseLearnRecords(cm.Data[learnSummaryRecordsKey]))
+		return dropped, cm.Data[learnSummaryRecordsKey]
 	}
 }
 
@@ -83,7 +84,8 @@ func t156Hosts(n int) []alerts.Record {
 func TestLearnSummaryDroppedAddsBothLimits(t *testing.T) {
 	save := t156Saver(t)
 	const kept, refused = 6000, 5000
-	dropped, saved := save(t156Hosts(kept), refused)
+	dropped, records := save(t156Hosts(kept), refused)
+	saved := len(parseLearnRecords(records))
 	if saved >= kept {
 		t.Fatalf("all %d records fit in the ConfigMap; the fixture must exceed its limit", saved)
 	}
@@ -93,32 +95,42 @@ func TestLearnSummaryDroppedAddsBothLimits(t *testing.T) {
 }
 
 // TestLearnSummaryDroppedIsStable (T-156, criterion 3): a save without new
-// records does not change the number.
+// records does not change the number, and it does not change the saved records:
+// a longer record would take the place of another one.
 func TestLearnSummaryDroppedIsStable(t *testing.T) {
+	const busyDirs = 10
 	// Busy directories become one entry each. Their counts are the part of a
 	// saved record that can change without a new record.
 	busy := t156Hosts(6000)
-	for d := range 600 {
+	for d := range busyDirs {
 		for f := range 6 {
 			rec := learnSummaryTestRecord(fmt.Sprintf("/busy%03d/file%02d", d, f), 1, "2026-12-28T10:00:00Z")
 			rec.Namespace = "ns"
 			busy = append(busy, rec)
 		}
 	}
-	files := make([]alerts.Record, 0, 9600)
-	files = append(files, busy[6000:]...)
-	for i := range 6000 {
-		rec := learnSummaryTestRecord(fmt.Sprintf("/f%06d%s", i, strings.Repeat("a", 193)), 1, "2026-12-28T10:00:00Z")
+	// A few files with long names pass the limit too. The time of a save grows
+	// with the square of the number of files.
+	files := slices.Clone(busy[6000:])
+	for i := range 400 {
+		rec := learnSummaryTestRecord(fmt.Sprintf("/f%06d%s", i, strings.Repeat("a", 3000)), 1, "2026-12-28T10:00:00Z")
 		rec.Namespace = "ns"
 		files = append(files, rec)
 	}
 	for name, recs := range map[string][]alerts.Record{"hosts": t156Hosts(6000), "hosts and busy directories": busy, "files and busy directories": files} {
 		t.Run(name, func(t *testing.T) {
 			save := t156Saver(t)
-			first, _ := save(recs, 5000)
-			for n := 2; n <= 5; n++ {
-				if dropped, _ := save(recs, 5000); dropped != first {
+			first, firstRecords := save(recs, 5000)
+			if first <= 5000 {
+				t.Fatalf("dropped = %d: all records fit in the ConfigMap; the fixture must exceed its limit", first)
+			}
+			for n := 2; n <= 3; n++ {
+				dropped, records := save(recs, 5000)
+				if dropped != first {
 					t.Fatalf("save %d changed dropped from %d to %d", n, first, dropped)
+				}
+				if records != firstRecords {
+					t.Fatalf("save %d changed the saved records", n)
 				}
 			}
 		})

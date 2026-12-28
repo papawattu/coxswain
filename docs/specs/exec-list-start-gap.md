@@ -2,7 +2,7 @@
 
 **Status:** draft. P1. It needs a design before any code. It does not hold the
 next release; the release notes name the limit.
-**Origin:** T-166 and T-170, measured on 2026-12-28.
+**Origin:** T-166, T-170 and T-172, measured on 2026-12-28. Design: T-172.
 
 ## Problem
 
@@ -11,27 +11,40 @@ enforces that list on a new container only after a short time. The harness start
 at once and does not wait. So a command that the model chooses can run while the
 list is not enforced.
 
-T-170 measured this in the agent container of real Loops (one kind cluster,
-operator v0.3.10, KubeArmor v1.7.5, Block mode). Times are seconds after
-containerd started the container.
+T-170 and T-172 measured this on one kind cluster (operator v0.3.10, KubeArmor
+v1.7.5, Block mode). Times are seconds after containerd started the container,
+until KubeArmor first refused something that the policy forbids.
 
-| What | Smallest | Middle | Largest |
-| --- | --- | --- | --- |
-| First refusal of a program that is not in the list (11 containers) | 0.29 | 0.53 | 1.42 |
-| First answer of the real model with a shell command (10 containers) | 1.14 | 2.23 | 8.01 |
+| Containers | Number | Smallest | Middle | Largest |
+| --- | --- | --- | --- | --- |
+| Agent container of a Loop, first in its pod | 22 | 0.28 | 0.65 | 1.55 |
+| Agent container after a restart in the same pod | 5 | 0.29 | 1.09 | 3.89 |
+| Probe pods, `exec` list | 20 | 0.27 | 0.82 | 1.96 |
+| Probe pods, `files` list | 20 | 0.22 | 0.69 | 1.17 |
+| Probe pods, `exec` list, 12 of 16 CPUs busy | 12 | 0.51 | 1.03 | 1.65 |
+| Probe pods, `files` list, 12 of 16 CPUs busy | 12 | 0.45 | 0.72 | 2.04 |
+| Probe pods that start many processes, first container | 27 | 0.41 | 1.91 | 30.96 |
+| Probe pods that start many processes, after a restart | 27 | 0.42 | 2.44 | 29.64 |
 
-- With a test model that answers at once, the model's command ran
-  `/usr/bin/true` in 11 of 12 containers. That program is not in the list. In
-  the 12th container the command came after 2.04 s and was refused.
-- With the real model, the two ranges overlap. No run showed both in one
-  container.
-- After the first refusal, no forbidden start succeeded again.
-- In the same 12 containers, connections to another pod and to the API server
-  failed on every try. The connection to the model proxy worked.
+- **The time can be long.** All values above 5 s came from one node, while
+  KubeArmor wrote up to 5100 records per second there. The cause is not proven.
+  If many records do cause the delay, one busy agent can make the gap longer for
+  other Loops on the same node.
+- **The model can be faster.** With a test model that answers at once, the
+  model's command could run `/usr/bin/true`, which is not in the list, in 27 of
+  29 agent containers. In the other two the command came after 2 s and was
+  refused.
+- **The real model** gave its first shell command after 1.14 s (smallest), 2.23 s
+  (middle) and 8.01 s (largest) in 10 containers. The ranges overlap. No run
+  showed both times in one container.
+- **After the first refusal,** no forbidden start succeeded again.
+- **The network fence held.** In 29 of 29 agent containers, connections to
+  another pod and to the API server failed on every try. The connection to the
+  model proxy worked. Ten control pods without a NetworkPolicy reached the same
+  two addresses.
 
-These numbers are measurements, not upper limits. The `files` list, the effect
-of load and a restart in the same pod are not measured yet. T-170 continues with
-them.
+These numbers are measurements, not upper limits. Evidence:
+`.samples/t170/REPORT.md` and `.samples/t172/kind/gaps.txt`.
 
 The README says that the agent may do only what the policy grants. That is not
 true in this time.
@@ -47,8 +60,8 @@ true in this time.
 1. **The gap is closed, not only documented.** Until then the docs and the
    release notes name it.
 2. **No proof means no start.** If enforcement cannot be shown, the harness does
-   not start. A fixed wait is not enough, because the measured times are not
-   upper limits.
+   not start. A fixed wait is not enough: the largest measured time grew from
+   1.42 s to 30.96 s within one evening.
 3. **It is not a release gate.** v0.3.10 has the gap too, so holding the release
    protects nobody. The release carries the fix for T-164, which stops all Loops.
 4. **The design comes first.** It is reviewed before any code.
@@ -72,14 +85,16 @@ that starts a harness.
    new agent containers on kind. The same run on the build without the fix shows
    at least one such start.
 2. **The `files` list too.** The same proof for a path that the `files` list
-   forbids. If T-170 shows that this list has no gap, that evidence is enough.
+   forbids. This list has the same gap.
 3. **A restart is covered.** When the agent container restarts in the same pod,
    criterion 1 holds for the restarted container.
-4. **Load is covered.** Criterion 1 holds in at least 10 containers with load on
-   the node. The PR says what the load was.
+4. **Load is covered.** Criterion 1 holds in at least 10 containers with busy
+   CPUs on the node, and in at least 10 while other pods on the node make
+   KubeArmor write many records, as in the T-172 run. The PR says what the load
+   was.
 5. **No proof, no start.** When enforcement never begins, the harness does not
-   start and no model request is sent. After a bounded time the Loop shows a
-   condition with its own reason, and one Warning Event. The message names the
+   start and no model request is sent. After a time limit well above 31 s the
+   Loop shows a condition with its own reason, and one Warning Event. The message names the
    policy and KubeArmor. A spec covers the time before the limit (no decision)
    and after it.
 6. **The proof works with a user's own lists.** It does not need a new entry in

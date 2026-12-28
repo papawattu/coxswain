@@ -192,7 +192,7 @@ var _ = Describe("F61: the shipped sample AgentPolicies", Ordered, func() {
 		// the operator would see.
 		loop.Namespace = namespace
 		Expect(k8sClient.Create(ctx, loop, client.DryRunAll)).To(Succeed())
-		Expect(string(loop.Spec.Verify.Preset)).To(Equal("none"))
+		Expect(loop.Spec.Verify.Preset).To(Equal("none"))
 	})
 
 	It("keeps default-deny's no-allows claim true", func() {

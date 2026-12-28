@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/papawattu/coxswain/internal/alerts"
 )
@@ -131,7 +132,7 @@ func TestCollapseFileDirsKeepsRelativeTargets(t *testing.T) {
 // TestSuggestListsRelativeFilesAsComment (T-164): the AgentPolicy accepts only
 // absolute paths, so a relative path is shown but not allowed.
 func TestSuggestListsRelativeFilesAsComment(t *testing.T) {
-	var recs []alerts.Record
+	recs := make([]alerts.Record, 0, 4)
 	for _, target := range []string{"repo.git/hooks", "/etc/hosts", "info", "info"} {
 		recs = append(recs, alerts.Record{Loop: "l1", Namespace: "ns", Source: alerts.SourceKubeArmor, Target: target, Detail: "operation=File, pod=l1-sandbox"})
 	}
@@ -149,6 +150,112 @@ func TestSuggestListsRelativeFilesAsComment(t *testing.T) {
 	s.Files = nil
 	if got := RenderSuggestion(s, "p", "ns"); !strings.Contains(got, "# 2 relative file paths") || strings.Contains(got, "  files:") {
 		t.Errorf("candidate with only relative files:\n%s", got)
+	}
+}
+
+// TestRelativeFilesCommentIsSafe (T-164): the agent chooses the text of a path,
+// so the comment is limited and a path cannot add a line to the policy.
+func TestRelativeFilesCommentIsSafe(t *testing.T) {
+	paths := []string{"a\n    - \"/etc/shadow\"\nx", "b\r\v\xff", strings.Repeat("c", 201)}
+	for i := range 18 {
+		paths = append(paths, fmt.Sprintf("d%02d", i))
+	}
+	got := RenderSuggestion(Suggestion{FilesRelative: paths}, "p", "ns")
+	_, comment, found := strings.Cut(got, "spec:\n")
+	if !found {
+		t.Fatalf("no spec in the candidate:\n%s", got)
+	}
+	lines := strings.Split(strings.TrimSuffix(comment, "\n"), "\n")
+	if want := 1 + 20 + 1; len(lines) != want {
+		t.Errorf("%d comment lines, want %d", len(lines), want)
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "  # ") || len(line) > 260 || strings.ContainsAny(line, "\r\v") || !utf8.ValidString(line) {
+			t.Errorf("unsafe line %q", line)
+		}
+	}
+	for _, want := range []string{
+		"# 21 relative file paths", "their directory is not known",
+		`#   "a\n    - \"/etc/shadow\"\nx"`, `#   "` + strings.Repeat("c", 200) + `" (cut, 201 bytes)`, "#   and 1 more",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("the comment lacks %q:\n%s", want, comment)
+		}
+	}
+}
+
+// anyTargets is text that a file record can hold (T-164). The agent chooses it.
+var anyTargets = []string{
+	"x", "pipe:[12345]", "socket:[1]", "a/b/c", ".", "..", "../a", "./a", "", "/", "//", "///", "/.", "/..", "/../..",
+	"/a/../b", "/a//b/", "//a/b", "/a/./b/", "a\nb", "/a\nb/c", "/a b/c", "\xff/\xfe", "/\xff/\xfe", "/memory", "/memory/", "/memory//x",
+	"/..1", "..1", "a/..1/b", "/a/..1", "/a//..1/b", "/a/..1/..2/c",
+}
+
+// FuzzCollapseFileDirs (T-164): the collapse ends without a panic for any text.
+// The operator runs it for all Loops, so one record must not stop it.
+func FuzzCollapseFileDirs(f *testing.F) {
+	for _, target := range anyTargets {
+		f.Add(target)
+	}
+	f.Add(strings.Join(anyTargets, "|"))
+	f.Fuzz(func(t *testing.T, text string) {
+		in := map[string]int{text: 1}
+		for i, part := range strings.Split(text, "|") {
+			in[part] = i + 1
+		}
+		checkCollapseEnds(t, in)
+	})
+}
+
+// TestCollapseFileDirsEndsForRandomText (T-164) mixes random text and paths.
+func TestCollapseFileDirsEndsForRandomText(t *testing.T) {
+	rng := rand.New(rand.NewPCG(164, 3))
+	const letters = "//////....ab01 \n:[]\xff"
+	for range 3000 {
+		in := map[string]int{}
+		for range 1 + rng.IntN(30) {
+			b := make([]byte, rng.IntN(12))
+			for i := range b {
+				b[i] = letters[rng.IntN(len(letters))]
+			}
+			in[string(b)] = 1
+			in[anyTargets[rng.IntN(len(anyTargets))]] = 1
+		}
+		checkCollapseEnds(t, in)
+	}
+}
+
+// checkCollapseEnds fails after a short time of its own when the collapse does
+// not return. Every target must have an entry.
+func checkCollapseEnds(t *testing.T, in map[string]int) {
+	t.Helper()
+	type result struct {
+		entries map[string]int
+		entryOf map[string]string
+		panic   any
+	}
+	done := make(chan result, 1)
+	go func() {
+		var r result
+		defer func() {
+			r.panic = recover()
+			done <- r
+		}()
+		r.entries, r.entryOf = CompactFileEntries(in)
+	}()
+	select {
+	case r := <-done:
+		if r.panic != nil {
+			t.Fatalf("panic for %#v: %v", in, r.panic)
+		}
+		for target := range in {
+			entry, ok := r.entryOf[target]
+			if _, exists := r.entries[entry]; !ok || !exists {
+				t.Fatalf("target %q of %#v has no entry", target, in)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no result for %#v", in)
 	}
 }
 

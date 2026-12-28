@@ -434,6 +434,36 @@ const suggestHeader = `# Candidate AgentPolicy from recorded activity (cox polic
 # and egress-proxy Service FQDNs, DNS (udp/tcp 53), and the agent entrypoint.
 `
 
+// filesKey is the AgentPolicy's list of file paths.
+const filesKey = "files"
+
+const (
+	// relativeFilesShown is how many relative paths the candidate names.
+	relativeFilesShown = 20
+	// relativeFileMaxBytes is how much of one relative path the candidate shows.
+	relativeFileMaxBytes = 200
+)
+
+// renderRelativeFiles writes the relative paths as a comment (T-164). The agent
+// chooses the text, so each path is quoted: a newline in it cannot add a line to
+// the policy.
+func renderRelativeFiles(b *strings.Builder, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "  # %d relative file paths were observed but cannot be allowed (their directory is not known):\n", len(paths))
+	for _, p := range paths[:min(len(paths), relativeFilesShown)] {
+		if len(p) > relativeFileMaxBytes {
+			fmt.Fprintf(b, "  #   %q (cut, %d bytes)\n", p[:relativeFileMaxBytes], len(p))
+			continue
+		}
+		fmt.Fprintf(b, "  #   %q\n", p)
+	}
+	if more := len(paths) - relativeFilesShown; more > 0 {
+		fmt.Fprintf(b, "  #   and %d more\n", more)
+	}
+}
+
 // RenderSuggestion renders s as an AgentPolicy YAML named name (no auditOnly:
 // the candidate is meant to enforce). Lists beyond the 64-entry cap are
 // rendered as commented-out entries, so the candidate stays a valid
@@ -446,8 +476,8 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 		key      string
 		vals     []string
 		overflow []string
-	}{{AllowExec, s.Exec, s.ExecOverflow}, {"files", s.Files, s.FilesOverflow}, {"network", s.Network, s.NetworkOverflow}} {
-		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) && (sec.key != "files" || len(s.FilesRelative) == 0) {
+	}{{AllowExec, s.Exec, s.ExecOverflow}, {filesKey, s.Files, s.FilesOverflow}, {"network", s.Network, s.NetworkOverflow}} {
+		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) && (sec.key != filesKey || len(s.FilesRelative) == 0) {
 			continue
 		}
 		if len(sec.vals) > 0 {
@@ -468,11 +498,8 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 				fmt.Fprintf(&b, "  #   %q\n", v)
 			}
 		}
-		if sec.key == "files" && len(s.FilesRelative) > 0 {
-			fmt.Fprintf(&b, "  # %d relative file paths were observed but cannot be allowed (their directory is not known):\n", len(s.FilesRelative))
-			for _, v := range s.FilesRelative {
-				fmt.Fprintf(&b, "  #   %q\n", v)
-			}
+		if sec.key == filesKey {
+			renderRelativeFiles(&b, s.FilesRelative)
 		}
 	}
 	return b.String()

@@ -1157,27 +1157,6 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// write.)
 	r.syncBaseCommitAtEntry(ctx, &loop)
 
-	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
-	// on the first reconcile; idempotent). It is what keeps the Loop alive
-	// long enough to GC its snapshots when the Loop is deleted (CleaningUp).
-	//
-	// B2: a Loop being deleted (deletionTimestamp set) is in CleaningUp —
-	// its normal work is the checkpoint GC (delete the Loop's VolumeSnapshots)
-	// and the finalizer holds the Loop until the GC is done (CleaningUp).
-	// The B2 restore step runs BEFORE the CleaningUp early return, on the
-	// deleting object: a rollback set at the same time as (or after) the
-	// delete still has to be decided before the Loop disappears (the
-	// condition + the Event + the restored PVC are written at the point of
-	// the decision — the PVC is controller-owned, so a restored PVC is
-	// garbage-collected with the Loop, and the condition is the durable
-	// record the user asked for the restore to have). No restore is APPLIED
-	// to a deleting object, though: the B2 restore step returns immediately
-	// on a deletionTimestamp (b2ApplyRestoreStep's first guard), so a fork
-	// deleted before its restore completes is NOT restored and takes no new
-	// Restore decision — the decision it leaves behind is "no restore
-	// applies" (a Restore condition written by an earlier live pass is the
-	// record that persists). The CleaningUp work (the snapshot GC + the
-	// finalizer removal) still runs below, unchanged.
 	b2Deleting := !loop.DeletionTimestamp.IsZero()
 	// D119 step 2: capture the learn-mode flag BEFORE applyEffectivePolicyAndConditions
 	// overwrites the PolicyEnforced condition (the condition is set by the

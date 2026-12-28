@@ -22,11 +22,11 @@ fail() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL: $*"; sed 's/^/    | /' 
 mkdir -p "$T/bin"
 cat > "$T/bin/kubectl.py" <<'STUB'
 # MODE: ok | no-role | api-down | binding-refused | binding-lost
-# ROLE: the ClusterRole that the cluster has. SECRETS: "ns/name ..." that exist.
+# ROLE: the ClusterRoles that the cluster has. SECRETS: "ns/name ..." that exist.
 # NAMED: the Secrets that the Loop names.
 import os, re, sys
 env, args = os.environ, sys.argv[1:]
-st, mode, role = env["STATE"], env["MODE"], env["ROLE"]
+st, mode, roles = env["STATE"], env["MODE"], env["ROLE"].split()
 def put(name, text):
     with open(f"{st}/{name}", "a") as f: f.write(text + "\n")
 def get(name):
@@ -39,7 +39,7 @@ ns = ""
 if args[0] == "-n": ns, args = args[1], args[2:]
 if mode == "api-down": die("The connection to the server was refused")
 if args[:2] == ["get", "clusterrole"]:
-    if mode == "no-role" or args[2] != role: die(f'Error from server (NotFound): clusterroles "{args[2]}" not found')
+    if mode == "no-role" or args[2] not in roles: die(f'Error from server (NotFound): clusterroles "{args[2]}" not found')
     print("clusterrole/" + args[2])
 elif args[0] == "apply":
     doc = sys.stdin.read()
@@ -53,9 +53,16 @@ elif args[:2] == ["label", "secret"]:
     if f"{ns}/{args[2]}" not in env["SECRETS"].split(): die(f'Error from server (NotFound): secrets "{args[2]}" not found')
     if args[3] != "coxswain.io/usable=true": die("stub: wrong label " + args[3])
     put("labels", f"{ns}/{args[2]}")
+elif args[:2] == ["get", "rolebinding"]: # its roleRef, for -o jsonpath={.roleRef.name}
+    if args[3:] != ["-o", "jsonpath={.roleRef.name}"]: die("stub: unexpected call: " + " ".join(args))
+    bound = [b.split()[1] for b in get("bindings") if b.split()[0] == ns]
+    if not bound: die(f'Error from server (NotFound): rolebindings "{args[2]}" not found')
+    print(bound[0], end="")
+elif args[:2] == ["get", "secret"] and "labels" in args[-1]:
+    print("true" if f"{ns}/{args[2]}" in get("labels") else "", end="")
 elif args[:2] == ["get", "loop"] and "SecretsUsable" in " ".join(args):
     put("asked", f"{ns}/{args[2]}")
-    if f"{ns} {role} coxswain-system:coxswain-controller-manager" not in get("bindings"):
+    if not [r for r in roles if f"{ns} {r} coxswain-system:coxswain-controller-manager" in get("bindings")]:
         print("False NamespaceNotEnabled: no RoleBinding", end="")
     elif [s for s in env["NAMED"].split() if f"{ns}/{s}" not in get("labels")]:
         print("False SecretNotOptedIn: a named Secret has no label", end="")
@@ -148,7 +155,24 @@ test/e2e/p2e-e2e.sh|fail|NS=p2e-e2e loop=p2e-x|p2e-e2e|p2e-x|git-credentials
 hack/sample-run.sh|die|NS=samples LOOP=gocli-task1 GIT_CRED_SECRET=samples-git-cred MODEL_SECRET=vllm-no-auth|samples|gocli-task1|samples-git-cred vllm-no-auth
 test/e2e/t118-e2e.sh|die|NS=t118-e2e LOOP=todo-t118|t118-e2e|todo-t118|model-endpoint-key
 test/e2e/t119-e2e.sh|die|NS=t119-e2e LOOP=t119|t119-e2e|t119|model-key
+hack/agent-matrix-lab.sh|fatal|K="kubectl --context test-ctx" NS=samples SECRET=agent-matrix-model lp=m-runner CHG_RB= CHG_LABEL=|samples|m-runner|samples-git-cred agent-matrix-model
 EOF
+
+echo "=== agent-matrix-lab leaves an opt-in that it did not make ==="
+# Its cleanup deletes the RoleBinding if CHG_RB is set, and takes the label off
+# samples-git-cred if CHG_LABEL is set. The lab run itself installs the
+# ClusterRole of install.yaml, so a lab from the Helm chart has both names. A
+# roleRef cannot be changed, so the run must keep the role of a RoleBinding that exists.
+lab_state() { # <what the namespace has before the run: a line for the state file, or nothing>
+  harness hack/agent-matrix-lab.sh fatal 'K="kubectl --context test-ctx" NS=samples SECRET=agent-matrix-model lp=m-runner CHG_RB= CHG_LABEL='
+  { [ -z "$1" ] || printf '%s\n' "$1"; cat "$T/block.sh"; echo 'echo "CHG_RB=[$CHG_RB] CHG_LABEL=[$CHG_LABEL]"'; } > "$T/lab.sh"
+  run ok "$YAML_ROLE $HELM_ROLE" "samples/samples-git-cred samples/agent-matrix-model" "samples-git-cred agent-matrix-model" "$T/lab.sh"
+}
+lab_state ""
+[ "$RC" = 0 ] && says '^CHG_RB=\[1\] CHG_LABEL=\[1\]$' && pass "a new opt-in is marked for the cleanup" || fail "a new opt-in is marked for the cleanup (rc=$RC)"
+lab_state "echo 'samples $HELM_ROLE coxswain-system:coxswain-controller-manager' > \"\$STATE/bindings\"; echo samples/samples-git-cred > \"\$STATE/labels\""
+[ "$RC" = 0 ] && says '^CHG_RB=\[\] CHG_LABEL=\[\]$' && pass "an opt-in that was there is not marked for the cleanup" || fail "an opt-in that was there is not marked for the cleanup (rc=$RC)"
+[ "$(lines bindings)" = "samples $HELM_ROLE coxswain-system:coxswain-controller-manager" ] && pass "the RoleBinding keeps its ClusterRole $HELM_ROLE" || fail "bindings: $(lines bindings)"
 
 echo "=== t118 and t119 look for the ClusterRole before they change the operator ==="
 for s in t118 t119; do
@@ -160,11 +184,11 @@ done
 
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
-# evil-agent-e2e and agent-matrix-lab have their own; alpha installs a release that is older than D102.
+# evil-agent-e2e has its own; alpha installs a release that is older than D102.
 for f in test/e2e/*.sh hack/*.sh; do
   grep -qE '^[^#]*(endpointSecretRef|gitCredentialSecret|\.loop\.yaml)' "$f" || continue
   case "$f" in
-    test/e2e/evil-agent-e2e.sh | test/e2e/evil-agent-e2e-selftest.sh | hack/agent-matrix-lab.sh | hack/agent-matrix-lab-test.sh | test/e2e/alpha-e2e.sh | hack/secret-opt-in.sh | hack/secret-opt-in-test.sh) continue ;;
+    test/e2e/evil-agent-e2e.sh | test/e2e/evil-agent-e2e-selftest.sh | hack/agent-matrix-lab-test.sh | test/e2e/alpha-e2e.sh | hack/secret-opt-in.sh | hack/secret-opt-in-test.sh) continue ;;
   esac
   grep -qF 'hack/secret-opt-in.sh"' "$f" && pass "$f" || fail "$f creates a Loop that names a Secret, but does not use hack/secret-opt-in.sh"
 done

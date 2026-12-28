@@ -303,7 +303,7 @@ func TestLearnSummaryCompactsWideTree(t *testing.T) {
 			Count:  1,
 		})
 	}
-	compacted := compactLearnFileRecords(recs, "l1")
+	compacted, _ := compactLearnFileRecords(recs, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1 (the wide go-build tree collapses to one dir entry); got targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -350,7 +350,7 @@ func TestLearnSummaryCompactKeepsCounts(t *testing.T) {
 		Time: "2026-11-13T10:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor,
 		Action: "Audit", Target: "/etc/passwd", Detail: "operation=File, pod=l1-sandbox", Count: 50,
 	}}
-	compacted := compactLearnFileRecords(one, "l1")
+	compacted, _ := compactLearnFileRecords(one, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1; targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -370,7 +370,7 @@ func TestLearnSummaryCompactKeepsCounts(t *testing.T) {
 		{Time: "2026-11-13T11:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor, Action: "Audit",
 			Target: "/scratch/.cache/go-build/ab/cd", Detail: "operation=File, pod=l1-sandbox", Count: 1},
 	}
-	compacted = compactLearnFileRecords(pair, "l1")
+	compacted, _ = compactLearnFileRecords(pair, "l1")
 	if len(compacted) != 1 {
 		t.Fatalf("compaction kept %d records, want 1 (the stored dir entry and the path under it collapse together); targets: %v", len(compacted), targetsOf(compacted))
 	}
@@ -472,7 +472,7 @@ func TestLearnSummaryCompactTimeIsPerEntry(t *testing.T) {
 		{Time: "2026-11-14T11:00:00Z", Loop: "l1", Source: alerts.SourceKubeArmor,
 			Action: "Audit", Target: "/a/bc", Detail: "operation=File, pod=l1-sandbox", Count: 1},
 	}
-	compacted := compactLearnFileRecords(recs, "l1")
+	compacted, _ := compactLearnFileRecords(recs, "l1")
 	times := map[string]string{}
 	for _, r := range compacted {
 		times[r.Target] = r.Time
@@ -518,9 +518,9 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 				panicked <- p
 			}
 		}()
-		merged := compactLearnFileRecords(recs, "l1")
+		merged, entryOf := compactLearnFileRecords(recs, "l1")
 		half := len(recs) / 2
-		setLearnFileCounts(merged, recs[:half], recs[half:])
+		setLearnFileCounts(merged, entryOf, recs[:half], recs[half:])
 		done <- merged
 	}()
 	select {
@@ -579,7 +579,7 @@ func TestLearnSummarySaveAllocatesLittle(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
+	merged, _ := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
 	kept, dropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	runtime.ReadMemStats(&after)
 

@@ -195,8 +195,8 @@ func (r *LoopReconciler) mergeIntoLearnSummaryCM(ctx context.Context, loop *coxv
 		return err
 	}
 	existingDropped := existingDroppedField(existingCM)
-	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
-	setLearnFileCounts(merged, existing, recs)
+	merged, entryOf := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
+	setLearnFileCounts(merged, entryOf, existing, recs)
 	boundRecs, boundDropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	// The relay refused other records than the ones that do not fit here, so the
 	// two counts add up. Each save counts the same records again, so the saved
@@ -311,7 +311,9 @@ func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
 // entry that policy.CompactFileEntries gives for each target. Process and egress records pass through
 // unchanged. If the records carry no File records, the input is returned
 // as-is.
-func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Record {
+//
+// It also returns the entry of each File target.
+func compactLearnFileRecords(recs []alerts.Record, loopName string) (out []alerts.Record, entryOf map[string]string) {
 	targets := make(map[string]int, len(recs))
 	// latestRaw[target] is the latest Time of the original records with that
 	// target, so the Time of a collapsed entry is the latest of the originals
@@ -333,7 +335,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 		}
 	}
 	if fileRecs == 0 {
-		return recs
+		return recs, nil
 	}
 	compacted, entryOf := policy.CompactFileEntries(targets)
 	latest := map[string]string{}
@@ -342,7 +344,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 			latest[entry] = t
 		}
 	}
-	out := make([]alerts.Record, 0, len(recs)-fileRecs+len(compacted))
+	out = make([]alerts.Record, 0, len(recs)-fileRecs+len(compacted))
 	// In the order of the targets, because the sort below is slow for records in
 	// a random order (T-164).
 	for _, target := range slices.Sorted(maps.Keys(compacted)) {
@@ -364,7 +366,7 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 		out = append(out, rec)
 	}
 	sortByLearnKey(out)
-	return out
+	return out, entryOf
 }
 
 // isLearnFile reports whether the record is a kubearmor operation=File record.
@@ -375,8 +377,9 @@ func isLearnFile(rec *alerts.Record) bool {
 // setLearnFileCounts sets the count of each File record in merged to the larger
 // of the ConfigMap's count and the relay's count for that entry. The relay's
 // counts are cumulative, so their sum with a directory entry of an earlier save
-// would count the same records again at every save (T-156).
-func setLearnFileCounts(merged, existing, recs []alerts.Record) {
+// would count the same records again at every save (T-156). entryOf is the entry
+// of each File target, from compactLearnFileRecords.
+func setLearnFileCounts(merged []alerts.Record, entryOf map[string]string, existing, recs []alerts.Record) {
 	entries := map[string]*alerts.Record{}
 	for i := range merged {
 		if isLearnFile(&merged[i]) {
@@ -387,17 +390,6 @@ func setLearnFileCounts(merged, existing, recs []alerts.Record) {
 	if len(entries) == 0 {
 		return
 	}
-	// The same targets as in compactLearnFileRecords, so they have the same
-	// entries.
-	targets := make(map[string]int, len(existing)+len(recs))
-	for _, side := range [][]alerts.Record{existing, recs} {
-		for i := range side {
-			if isLearnFile(&side[i]) {
-				targets[side[i].Target] = 1
-			}
-		}
-	}
-	_, entryOf := policy.CompactFileEntries(targets)
 	for _, side := range [][]alerts.Record{existing, recs} {
 		sums := make(map[string]int64, len(entries))
 		for i := range side {

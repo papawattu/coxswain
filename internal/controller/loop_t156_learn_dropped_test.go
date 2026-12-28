@@ -146,8 +146,8 @@ func TestLearnSummaryFileCountsDoNotGrow(t *testing.T) {
 	var saved []alerts.Record
 	save := func(recs ...alerts.Record) int64 {
 		t.Helper()
-		merged := compactLearnFileRecords(mergeLearnRecords(saved, recs), "l1")
-		setLearnFileCounts(merged, saved, recs)
+		merged, entryOf := compactLearnFileRecords(mergeLearnRecords(saved, recs), "l1")
+		setLearnFileCounts(merged, entryOf, saved, recs)
 		if len(merged) != 1 || merged[0].Target != "/busy/" {
 			t.Fatalf("targets = %v, want only /busy/", targetsOf(merged))
 		}

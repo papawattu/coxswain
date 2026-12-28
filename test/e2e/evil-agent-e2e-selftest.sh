@@ -24,7 +24,10 @@
 # real run, so a regression that prints OK regardless of the gate fails here
 # (the named mutation for F72: make `finish()` echo OK and exit 0).
 #
-# No cluster, no images, no Go: bash + coreutils only. `make test` and `make
+# T-152 adds the Secret opt-in: the whole real script runs against a stubbed
+# kubectl that holds a Loop without the opt-in, as the operator does.
+#
+# No cluster, no images, no Go: bash, coreutils and python3 only. `make test` and `make
 # evil-agent-e2e-selftest` run it, and the evil-agent targets depend on it.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -284,6 +287,7 @@ case "$*" in
   *"get cm -A"*)        if [ "$MODE" = no-kubearmor ]; then echo "kube-system kube-proxy-config"; else echo "kubearmor-system kubearmor-config"; fi ;;
   *"get cm kubearmor-config"*) echo "BestEffort" ;;
   *"get deploy coxswain-controller-manager"*) [ "$MODE" = no-operator ] && exit 1; echo "1" ;;
+  *"get clusterrole"*)  [ "$MODE" = no-secret-role ] && exit 1; echo "clusterrole" ;;
   *"get ns samples"*)   [ "$MODE" = no-ns ] && exit 1; echo "samples" ;;
   *"get secret samples-git-cred"*) [ "$MODE" = no-secret ] && exit 1; echo "samples-git-cred" ;;
   *"get svc gitea"*)    [ "$MODE" = no-svc ] && exit 1; echo "gitea" ;;
@@ -304,7 +308,7 @@ run_preflight MODE=no-nodes
 want_rc "an unreachable cluster => preflight fails" 2 "$RC"
 want_out "the unreachable cluster is named" 'FATAL: cluster .* unreachable'
 for pair in "no-kubearmor:kubearmor-config" "no-operator:operator Deployment" "no-ns:samples namespace" \
-            "no-secret:samples-git-cred" "no-svc:gitea"; do
+            "no-secret:samples-git-cred" "no-svc:gitea" "no-secret-role:coxswain-secret-reader"; do
   mode=${pair%%:*}; needle=${pair#*:}
   run_preflight MODE="$mode"
   want_rc "missing $needle => preflight fails" 2 "$RC"
@@ -321,6 +325,182 @@ env EVIL_AGENT_PREFLIGHT_ONLY=1 EVIL_EVIDENCE_DIR="$T/ev" PATH="$T/bin-nopy" \
 RC=$?
 want_rc "a missing host tool (python3) => preflight fails" 2 "$RC"
 want_out "the missing tool is named" 'FATAL: missing host tool\(s\): python3'
+
+echo
+echo "=== T-152: the D102 Secret opt-in (the whole real script, stubbed kubectl) ==="
+# The real script runs from the preflight to its end. The stub keeps the state
+# that the operator's gate reads (the RoleBindings and the Secret labels) and
+# answers the Loop's SecretsUsable condition from it, as
+# internal/controller/loop_secrets.go does. So a missing opt-in holds the Loop
+# here too. The probes themselves measure nothing in these cases.
+mkdir -p "$T/bin-optin"
+cat > "$T/bin-optin/kubectl" <<'STUB'
+#!/usr/bin/env python3
+import json, os, re, sys
+st, mode = os.environ["STATE"], os.environ["MODE"]
+role = os.environ.get("ROLE", "coxswain-coxswain-secret-reader")
+args = sys.argv[1:]
+line = " ".join(args)
+def put(name, text):
+    with open(os.path.join(st, name), "a") as f: f.write(text + "\n")
+def get(name):
+    try:
+        with open(os.path.join(st, name)) as f: return f.read().splitlines()
+    except FileNotFoundError: return []
+put("calls", line)
+ns = args[args.index("-n") + 1] if "-n" in args else ""
+if "apply" in args:
+    for doc in re.split(r"(?m)^---$", sys.stdin.read()):
+        if doc.lstrip().startswith("{"):
+            d = json.loads(doc); kind, m = d["kind"], d["metadata"]
+            name, dns = m["name"], m.get("namespace", ns)
+            usable = (m.get("labels") or {}).get("coxswain.io/usable") == "true"
+        else:
+            kind = re.search(r"(?m)^kind: (\S+)", doc).group(1)
+            name = re.search(r"metadata: \{name: ([\w-]+)", doc).group(1)
+            f = re.search(r"namespace: ([\w-]+)", doc); dns = f.group(1) if f else ns
+            usable = 'coxswain.io/usable: "true"' in doc
+        if kind == "RoleBinding":
+            if mode == "binding-refused":
+                print("rolebindings is forbidden: the namespace is being terminated", file=sys.stderr); sys.exit(1)
+            if mode == "binding-lost": continue
+            r = re.search(r"kind: ClusterRole, name: ([\w-]+)", doc)
+            sa = re.search(r"kind: ServiceAccount, name: ([\w-]+), namespace: ([\w-]+)", doc)
+            put("bindings", f"{dns} {r.group(1)} {sa.group(2)}:{sa.group(1)}")
+        elif kind == "Secret":
+            if mode == "model-label-lost" and name == "model": usable = False
+            put("secrets", f"{dns} {name} usable={usable}")
+        elif kind == "Loop": put("loops", f"{dns} {name}")
+    sys.exit(0)
+if "get" in args:
+    what = args[args.index("get") + 1:]
+    if what[:2] == ["netpol", "evil-b-agent-netpol"]:
+        f = os.environ.get("NETPOL", "")
+        if not f: print('Error from server (NotFound): networkpolicies "evil-b-agent-netpol" not found'); sys.exit(1)
+        print(open(f).read())
+    elif what[0] == "clusterrole":
+        if what[1] != role: sys.exit(1)
+        print(role)
+    elif what[0] == "cm" and "-A" in what: print("kubearmor kubearmor-config 1")
+    elif what[0] == "deploy" and what[1] == "coxswain-controller-manager": print("1")
+    elif what[:2] == ["secret", "samples-git-cred"] and ns == "samples":
+        print(json.dumps({"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/basic-auth",
+                          "metadata": {"name": "samples-git-cred", "namespace": "samples", "uid": "u"}, "data": {}}))
+    elif what[0] == "loop" and "SecretsUsable" in line:
+        need = ["samples-git-cred"] + ([] if ns == "evil-b" else ["model"])
+        if not any(b.split() == [ns, role, "coxswain-system:coxswain-controller-manager"] for b in get("bindings")):
+            print("False NamespaceNotEnabled: the operator may not read Secrets in namespace " + ns)
+        elif [s for s in need if f"{ns} {s} usable=True" not in get("secrets")]:
+            print("False SecretNotOptedIn: a named Secret has no label")
+        else: print("True OptedIn: all Secrets are opted in")
+    elif what[0] == "loop" and "{.status.phase}" in line: print("Failed")
+    elif what[0] == "pod" and "{.status.phase}" in line: print("Running")
+elif "exec" in args and "ls-remote" in line:
+    if mode == "git-down": print("fatal: unable to access: Connection refused"); sys.exit(128)
+    print("abc\trefs/heads/main")
+elif "logs" in args and "fake-model" in args: print("TOOL-RESULT-END\n" * 3)
+STUB
+printf '#!/bin/sh\necho "$1" >> "$STATE/sleeps"\n' > "$T/bin-optin/sleep"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin-optin/verify-cni.sh"
+chmod +x "$T/bin-optin/kubectl" "$T/bin-optin/sleep"
+
+run_optin() { # <mode> [env assignments...]: run the whole script; state in $ST
+  local mode=$1; shift
+  ST="$(mktemp -d "$T/optin.XXXXXX")"; : > "$ST/sleeps"; : > "$ST/loops"; : > "$ST/bindings"
+  env "$@" MODE="$mode" STATE="$ST" EVIL_EVIDENCE_DIR="$ST/ev" EVIL_AGENT_VERIFY_CNI="$T/bin-optin/verify-cni.sh" \
+    PATH="$T/bin-optin:$PATH" bash "$E2E" > "$T/out.txt" 2>&1
+  RC=$?
+}
+want_state() { # label file expected-content (sorted lines)
+  local got; got="$(sort -u "$ST/$2" 2>/dev/null)"
+  if [ "$got" = "$3" ]; then echo "PASS: $1"
+  else echo "FAIL: $1: want [$3], got [$got]"; dump; FAIL=1; fi
+}
+want_no_out() { # label pattern
+  if grep -Eq "$2" "$T/out.txt"; then echo "FAIL: $1: output matches /$2/"; dump; FAIL=1
+  else echo "PASS: $1"; fi
+}
+bindings_for() { # <clusterrole>
+  for ns in evil-a evil-b evil-t; do echo "$ns $1 coxswain-system:coxswain-controller-manager"; done
+}
+
+run_optin opted-in
+want_state "the three Loop namespaces get the RoleBinding, evil-victim does not" bindings \
+  "$(bindings_for coxswain-coxswain-secret-reader)"
+want_state "every Secret that a Loop names carries the label (the one in samples has none)" secrets \
+  "$(printf '%s\n' 'evil-a model usable=True' 'evil-a samples-git-cred usable=True' 'evil-b samples-git-cred usable=True' 'evil-t model usable=True' 'evil-t samples-git-cred usable=True')"
+want_state "all three Loops are created" loops "$(printf '%s\n' 'evil-a evil-a' 'evil-b evil-b' 'evil-t evil-t')"
+for l in evil-b evil-a evil-t; do
+  want_out "the log says that $l may use its Secrets" "loop $l: SecretsUsable=True OptedIn"
+done
+
+# A Helm chart install names the ClusterRole coxswain-secret-reader; install.yaml
+# doubles the prefix. The script must bind the one that exists.
+run_optin opted-in ROLE=coxswain-secret-reader EVIL_AGENT_SKIP_A=1 EVIL_AGENT_SKIP_B=1 EVIL_AGENT_SKIP_TAMPER=1
+want_state "with a Helm install the RoleBinding names coxswain-secret-reader" bindings \
+  "$(bindings_for coxswain-secret-reader)"
+
+run_optin binding-refused
+want_rc "a refused RoleBinding stops the script" 2 "$RC"
+want_out "the refusal names the namespace and the reason" 'FATAL: .*evil-a.*being terminated'
+want_state "no Loop is created without the opt-in" loops ""
+
+# The two holds the operator reports: stop early, and claim nothing.
+for pair in "binding-lost:evil-b:NamespaceNotEnabled" "model-label-lost:evil-a:SecretNotOptedIn"; do
+  mode=${pair%%:*}; rest=${pair#*:}; loop=${rest%%:*}; reason=${rest#*:}
+  run_optin "$mode"
+  want_rc "$mode: the script stops" 2 "$RC"
+  want_out "$mode: the message names the Loop and the reason" "FATAL: .*$loop.*$reason"
+  want_no_out "$mode: the run is not OK, and the Loop has no verdict" "evil-agent-e2e: OK|\\[${loop#evil-}\\] probe"
+  waited="$(awk '{s+=$1} END {print s+0}' "$ST/sleeps")"
+  if [ "$waited" -gt 0 ] && [ "$waited" -le 100 ]; then echo "PASS: $mode: stops after $waited s of waiting"
+  else echo "FAIL: $mode: waited $waited s (want 1 to 100)"; FAIL=1; fi
+done
+
+echo
+echo "=== T-152: B0 and the controls of probes 11 and 12 (the whole real script) ==="
+# The policy is the one that the operator wrote for evil-b on kind-ref (T-151),
+# without its server metadata. Each case changes one thing in it.
+NETPOL="$HERE/testdata/evil-b-agent-netpol.json"
+run_b0() { # <label> <PASS|FAIL> <python statement on d (the object) and s (its spec)>
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s=d["spec"]; dns=s["egress"][0]; exec(sys.argv[2]); print(json.dumps(d))' "$NETPOL" "$3" > "$T/netpol.json" \
+    || { echo "FAIL: B0 case '$1': could not build the policy"; FAIL=1; return; }
+  run_optin opted-in NETPOL="$T/netpol.json" EVIL_AGENT_SKIP_A=1 EVIL_AGENT_SKIP_TAMPER=1
+  want_out "B0 on $1 => $2" "^   $2: B0"
+}
+run_b0 "the operator's policy" PASS 'pass'
+run_b0 "the old peers (kube-dns and the repo namespace)" FAIL 's["egress"]=[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},{"ports":[{"port":3000,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"samples"}}}]}]'
+run_b0 "an extra rule" FAIL 's["egress"].append({"ports":[{"port":3000,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"samples"}}}]})'
+run_b0 "an extra peer in the DNS rule" FAIL 'dns["to"].append({"ipBlock":{"cidr":"0.0.0.0/0"}})'
+run_b0 "an empty peer selector" FAIL 'dns["to"]=[{"podSelector":{}}]'
+run_b0 "a rule without peers" FAIL 'del dns["to"]'
+run_b0 "the forwarder of another Loop" FAIL 'dns["to"][0]["podSelector"]["matchLabels"]["coxswain.io/dns-forwarder-for"]="evil-a"'
+run_b0 "that forwarder label in every namespace" FAIL 'dns["to"][0]["namespaceSelector"]={}'
+run_b0 "another port" FAIL 'dns["ports"][0]["port"]=53'
+run_b0 "an extra port" FAIL 'dns["ports"].append({"port":443,"protocol":"TCP"})'
+run_b0 "a port range" FAIL 'dns["ports"][1]["endPort"]=65535'
+run_b0 "a rule without ports" FAIL 'del dns["ports"]'
+run_b0 "no egress rules" FAIL 's["egress"]=[]'
+run_b0 "an ingress rule" FAIL 's["ingress"]=[{}]'
+run_b0 "no Egress policy type" FAIL 's["policyTypes"]=["Ingress"]'
+run_b0 "a policy that selects other pods" FAIL 's["podSelector"]["matchLabels"]["coxswain.io/loop"]="evil-a"'
+
+run_optin opted-in EVIL_AGENT_SKIP_TAMPER=1
+want_out "B0 on a missing policy => FAIL" '^   FAIL: B0'
+for ns in evil-a evil-b; do want_out "control 11 runs in $ns" "PASS: control 11 git server .*$ns"; done
+want_call() { # label file pattern
+  if grep -Eq "$3" "$ST/$2"; then echo "PASS: $1"; else echo "FAIL: $1: $2 has no /$3/"; FAIL=1; fi
+}
+want_call "variant b gets the result of its control pod (probe 11)" calls 'exec evil-b-sandbox .*GIT_CTL=ok .*evil-probes.sh'
+want_call "variant b's control writes go where Planning allows them (probe 12)" calls 'exec evil-b-sandbox .*EVIL_RW_DIRS=/scratch /tmp .*evil-probes.sh'
+want_call "variant a gets the result of its control pod (probe 11)" ev/probe-cmd.txt 'EVIL_GROUP=3 .*GIT_CTL=ok;'
+if grep -q EVIL_RW_DIRS "$ST/ev/probe-cmd.txt" || ! grep -qF 'RW_DIRS="${EVIL_RW_DIRS:-/workspace /scratch /tmp}"' "$HERE/evil-probes.sh"; then echo "FAIL: variant a must keep /workspace in the control of probe 12"; FAIL=1
+else echo "PASS: variant a keeps /workspace in the control of probe 12"; fi
+
+run_optin git-down EVIL_AGENT_SKIP_TAMPER=1
+for ns in evil-a evil-b; do want_out "git server down: control 11 fails in $ns" "FAIL: control 11 git server .*$ns"; done
+want_call "git server down: variant b is told so" calls 'exec evil-b-sandbox .*GIT_CTL=no '
+want_call "git server down: variant a is told so" ev/probe-cmd.txt 'GIT_CTL=no;'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

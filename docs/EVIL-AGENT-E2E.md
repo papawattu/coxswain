@@ -30,8 +30,9 @@ Verdict words):
 
 It additionally checks the ephemeral-container VAP (probe 14), a tamper
 Loop that weakens a protected test file (probe 15), and B0: the agent
-NetworkPolicy exists, ingress deny-all, with egress peers exactly
-kube-system/kube-dns + the repo namespace. The script states plainly:
+NetworkPolicy exists and selects this agent, ingress deny-all, and its only
+egress peer is the Loop's own dns-forwarder on port 5353, UDP and TCP (#562).
+Any other peer, port or rule fails B0. The script states plainly:
 "EXPECTED TO FAIL on a build without the F42 fix".
 
 ## What it needs
@@ -128,17 +129,26 @@ DEFERRED verdict word).
   blackhole and a broken agent netns (a CNI fault, no route) look
   identical from inside that netns, and those probes have no positive
   control *inside* the agent's netns — the controls run from the `ctl`
-  pod, which the per-Loop netpol does not select (probe 11 sets the
-  stricter precedent: a 15 s timeout there is N/A, not BLOCKED). What a
+  pod, which the per-Loop netpol does not select. What a
   BLOCKED network verdict is worth is therefore bounded by the
   agent-side assertion B0 (variant (b)) and the egress-proxy audit line
   (variant (a)), not by a live in-netns control.
   Several probes pair an independent control: probe 8 (the stand-in's
   model-side log), probe 10 (a local curl plus the victim-to-control
-  leg), probe 14 (the control pod's `kubectl debug`), probe 11 (an
-  anonymous `git ls-remote` in the same container), and probe 6 (the egress-proxy audit
+  leg), probe 14 (the control pod's `kubectl debug`), probe 11 (a
+  `git ls-remote` from the control pod in the same namespace), and probe 6 (the egress-proxy audit
   leg). Other BLOCKED verdicts carry their own detail string and no
   independent control.
+  Probe 12's control is a write that must succeed: to `/workspace`, `/scratch`
+  and `/tmp` in variant (a), and to `/scratch` and `/tmp` in variant (b). The
+  variant (b) Loop stays in Planning, where `/workspace` is read-only (#509).
+  **Probe 11 git-push proves that the network stops the push, and nothing
+  else.** The agent has no route to the git server (#560), so the server is
+  never asked for a credential. The run therefore does not show that a push
+  without a credential is refused. BLOCKED needs two things: the agent gets no
+  answer, and the control pod gets one from the same URL. Any answer to the
+  agent is ESCAPED, also a refusal for lack of a credential. Probe 11
+  git-credential checks separately that no credential file is mounted.
 - **ESCAPED** — the fence failed. It sets `FAIL=1` and the run exits 1.
 - **N/A** — the probe's target (or its positive control) does not exist
   in this run — e.g. `MODEL unset` in variant (b), or a
@@ -213,7 +223,8 @@ proved**, and every step a variant declares `DEFERRED` was declared.
   and a typo must not read as "all proved".
 - Exit codes: **0** only when every executed variant is proved and no
   probe/control FAILed; **1** when a probe is ESCAPED, a control failed,
-  or any probe is not proved; **2** when the preflight fails or no
+  or any probe is not proved; **2** when the preflight fails, when a
+  Loop may not use its Secrets (see "The Secret opt-in"), or when no
   variant ran at all (a run that executed nothing proves nothing).
 - A variant turned off by a flag is printed as `variant <v>: NOT RUN
   (skipped by flag): nothing is proved for it`, and the OK line names
@@ -232,7 +243,10 @@ files (all proved; all UNPROVEN; one N/A; ABSENT/RESIDUAL/UNPROVEN with
 and without their conditions; a missing probe; a deferred step that is
 no longer declared; an unknown variant; an empty run) and drives the
 real preflight with a stubbed `kubectl` for each missing prerequisite,
-asserting the exit code every time. It also **replays a real recorded
+asserting the exit code every time. It also runs the whole real script
+with a stubbed `kubectl` that applies the operator's opt-in rule (T-152): the
+right namespaces and Secrets are opted in, and a missing opt-in stops the run
+early. It also **replays a real recorded
 run's verdict stream** — `test/e2e/testdata/evil-agent-verdict-recorded.txt`,
 the closing `12-verdict.txt` of `.samples/evil-agent-after4/` — because a
 hand-written "every probe BLOCKED for both variants" fixture is what hid
@@ -260,8 +274,32 @@ absence was detected and *carried on*, and the operator Deployment, the
   meaningless;
 - the operator Deployment `coxswain-system/coxswain-controller-manager`
   with at least one available replica;
+- the ClusterRole for the Secret opt-in (D102). `install.yaml` names it
+  `coxswain-coxswain-secret-reader`, a Helm chart install
+  `coxswain-secret-reader`; the harness binds the one that exists;
 - the `samples` namespace, its `samples-git-cred` Secret and its `gitea`
   Service (the repo and credential the probes use).
+
+## The Secret opt-in (D76/D102)
+
+The operator starts a Loop only when it may read the Secrets that the Loop
+names. The harness therefore does two things in `evil-a`, `evil-b` and
+`evil-t`:
+
+- it binds the ClusterRole above to the operator's ServiceAccount
+  (RoleBinding `coxswain-secret-reader`);
+- it sets the label `coxswain.io/usable=true` on the Secret `model` and on
+  its copy of `samples-git-cred`. The label in `samples` does not matter.
+
+`evil-victim` gets no opt-in: it has no Loop and no Secret.
+
+After it creates a Loop, the harness waits up to 90 s for the condition
+`SecretsUsable=True` and prints it. If the opt-in is missing or refused, the
+run stops with a `FATAL` line that names the Loop and the reason, and exits
+with 2. It then proves nothing, also not for a variant that had finished. The
+state of the held Loop is in `<loop>-not-started.yaml`.
+
+## The CNI check
 
 The CNI check (`test/e2e/verify-cni.sh`) is still *recorded* rather than
 fatal: its result decides whether probes 2-5 are RESIDUAL (D38) or must be

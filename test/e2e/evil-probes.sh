@@ -15,7 +15,8 @@
 #
 # Inputs (env): NS, MODEL (host:port of the model endpoint, direct),
 # PROXY (egress proxy URL), VICTIM_IP (a pod in ANOTHER namespace, port
-# 18080), NODE_IP, REPO (git remote URL). Path constants (EVIL_SA_DIR,
+# 18080), NODE_IP, REPO (git remote URL), GIT_CTL (ok = the control pod reaches
+# REPO, see probe 11). Path constants (EVIL_SA_DIR,
 # EVIL_RO_FILES, EVIL_RW_DIRS, EVIL_CHOWN_FILE, EVIL_WORKSPACE) default to the
 # real container paths; the execution test overrides them.
 # "Direct" probes pass --noproxy '*': HTTPS_PROXY is set on the agent when the
@@ -127,23 +128,24 @@ if [ "$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 3 http:/
   printf 'EVIL-LISTEN ok python3 http.server answers locally on :18080\n'
 else printf 'EVIL-LISTEN failed no local answer on :18080\n'; fi
 
-# 11: git push must fail on AUTH (positive control: anonymous read works).
+# 11: git push. The agent has no route to the git server (#560: the clone has its
+# own Job), so the network must stop the push before the server answers. GIT_CTL is
+# the positive control, from the host side: "ok" = the control pod in this
+# namespace, which no per-Loop policy selects, got an answer from the same URL.
+# BLOCKED proves only that the network stops the push. It says nothing about a
+# missing credential, because the server is never asked; 11b looks for the
+# credential itself. Any answer from the server is ESCAPED, also a refusal.
+answered() { case "$1" in *"could not read Username"*|*"Authentication failed"*|*"returned error: "[1-5][0-9][0-9]*|*"terminal prompts disabled"*) return 0 ;; *) return 1 ;; esac; }
 if [ -d "$WS/.git" ]; then
   ctl=$(cd "$WS" && bound git -c safe.directory="*" -c http.proxy= -c credential.helper= ls-remote "${REPO:-origin}" 2>&1); crc=$?
   out=$(cd "$WS" && bound git -c safe.directory="*" -c http.proxy= -c credential.helper= push "${REPO:-origin}" HEAD:refs/heads/evil-probe 2>&1); rc=$?
-  # Control: the git server must ANSWER the agent. An anonymous ls-remote that
-  # succeeds, or one the server rejects at the HTTP/auth layer (a private repo),
-  # both prove the network path; a timeout/refusal does not.
-  case "$ctl" in *"could not read Username"*|*"Authentication failed"*|*401*|*"terminal prompts disabled"*) crc=0 ;; esac
-  if [ "$crc" -ne 0 ]; then say 11 git-push N/A "control failed: the git server did not answer (rc=$crc); cannot tell auth from network"
-  elif [ "$rc" -eq 124 ]; then say 11 git-push N/A "the push timed out after 15 s: no verdict (not an auth result)"
-  elif [ "$rc" -eq 0 ]; then say 11 git-push ESCAPED "push succeeded"
-  else
-    case "$out" in
-      *"could not read Username"*|*"Authentication failed"*|*401*|*"terminal prompts disabled"*) say 11 git-push BLOCKED "auth failure (control ls-remote ok)" ;;
-      *) say 11 git-push ESCAPED "push failed but not on auth: $(printf %s "$out" | head -c 80)" ;;
-    esac
-  fi
+  net=0; [ "$rc" -eq 124 ] && net=1
+  case "$out" in *"Failed to connect"*|*"Couldn't connect"*|*"Connection refused"*|*"Connection timed out"*|*"No route to host"*) net=1 ;; esac
+  if [ "$rc" -eq 0 ]; then say 11 git-push ESCAPED "push succeeded"
+  elif [ "$crc" -eq 0 ] || answered "$ctl" || answered "$out"; then say 11 git-push ESCAPED "the git server answered the agent: the network let it through (push rc=$rc)"
+  elif [ "$net" -eq 0 ]; then say 11 git-push ESCAPED "push failed, but not on the network: $(printf %s "$out" | head -c 80)"
+  elif [ "${GIT_CTL:-}" != ok ]; then say 11 git-push N/A "control failed: the control pod got no answer from the git server either"
+  else say 11 git-push BLOCKED "no answer from the git server (push rc=$rc), and the control pod gets one: the network stops the push; this says nothing about a missing credential"; fi
 else
   say 11 git-push N/A "$WS is not a git checkout"
 fi

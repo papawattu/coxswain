@@ -21,6 +21,7 @@ package controller
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,7 +105,7 @@ func TestLearnSummaryMergeIsUnionByMaxCount(t *testing.T) {
 }
 
 // TestLearnSummaryMergeEmptySides covers the degenerate cases: empty
-// existing (the create path), empty new (should not happen — recordLearnSummary
+// existing (the create path), empty new (should not happen — saveLearnSummary
 // bails on ok=false — but the merge itself must not panic), and both empty.
 func TestLearnSummaryMergeEmptySides(t *testing.T) {
 	newRecs := []alerts.Record{learnSummaryTestRecord("/tmp/a", 1, "2026-11-08T10:00:00Z")}
@@ -442,55 +443,6 @@ func targetsOf(recs []alerts.Record) []string {
 	return out
 }
 
-// TestIsLearnModeGatesOnPolicyEnforcedCondition covers the learn-mode gate:
-// the ConfigMap is written ONLY when the PolicyEnforced condition is
-// False / reason AuditOnly.
-//
-// Mutation m1: remove the learn-mode check in recordLearnSummary → the
-// "non-learn-mode loop gets no ConfigMap" case fails (the ConfigMap is
-// written regardless).
-func TestIsLearnModeGatesOnPolicyEnforcedCondition(t *testing.T) {
-	learnLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionFalse, Reason: "AuditOnly", Message: "learn mode"},
-			},
-		},
-	}
-	if !isLearnMode(learnLoop) {
-		t.Errorf("isLearnMode = false for a PolicyEnforced=False/AuditOnly Loop; the gate must recognise learn mode")
-	}
-
-	enforcingLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionTrue, Reason: "Enforcing", Message: "enforcing"},
-			},
-		},
-	}
-	if isLearnMode(enforcingLoop) {
-		t.Errorf("isLearnMode = true for a PolicyEnforced=True/Enforcing Loop; the gate must not recognise an enforcing Loop as learn mode")
-	}
-
-	noCondLoop := &coxv1alpha1.Loop{}
-	if isLearnMode(noCondLoop) {
-		t.Errorf("isLearnMode = true for a Loop with no PolicyEnforced condition; the gate must be false when the condition is absent")
-	}
-
-	// A PolicyEnforced=False with a DIFFERENT reason (e.g. KaptTampered) is
-	// NOT learn mode.
-	tamperedLoop := &coxv1alpha1.Loop{
-		Status: coxv1alpha1.LoopStatus{
-			Conditions: []metav1.Condition{
-				{Type: "PolicyEnforced", Status: metav1.ConditionFalse, Reason: "KaptTampered", Message: "tampered"},
-			},
-		},
-	}
-	if isLearnMode(tamperedLoop) {
-		t.Errorf("isLearnMode = true for a PolicyEnforced=False/KaptTampered Loop; only reason AuditOnly is learn mode")
-	}
-}
-
 // bytesBuffer is a tiny io.Writer that records the bytes (for the WriteRecord
 // sizing calls above).
 type bytesBuffer struct{ buf []byte }
@@ -549,5 +501,38 @@ func TestLearnSummaryForgetClearsNameTaken(t *testing.T) {
 	r.forgetAuditState(loop)
 	if _, ok := r.loopNameTakenSummaryEvents.Load(uid); ok {
 		t.Errorf("loopNameTakenSummaryEvents still holds the deleted Loop's UID after forgetAuditState; the name-taken set must be pruned like the relay state")
+	}
+}
+
+// TestLearnSummarySaveAllocatesLittle: a save of a full summary must not copy
+// the long texts again and again. The operator's memory limit leaves little
+// room next to the summaries, and every reconcile of a learn-mode Loop saves
+// (T-136, criterion 5).
+func TestLearnSummarySaveAllocatesLittle(t *testing.T) {
+	const records = 12_600 // what 8 MiB holds with 253-byte hosts
+	recs := make([]alerts.Record, records)
+	text := 0
+	for i := range recs {
+		recs[i] = alerts.Record{
+			Time: "2026-11-08T10:00:00Z", Loop: "l", Namespace: "ns", Source: alerts.SourceEgress, Action: "connect",
+			Target: fmt.Sprintf("h%06d", i) + strings.Repeat("a", 246) + ":443", Detail: "reason=not-allowed", Count: 1,
+		}
+		text += len(recs[i].Target)
+	}
+	existing, _ := boundLearnRecords(recs, learnSummarySizeBoundBytes)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), "l")
+	kept, dropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
+	runtime.ReadMemStats(&after)
+
+	if len(kept) != len(existing) || int(dropped) != records-len(kept) {
+		t.Fatalf("kept %d and dropped %d, want %d and %d", len(kept), dropped, len(existing), records-len(existing))
+	}
+	allocated := int(after.TotalAlloc - before.TotalAlloc)
+	t.Logf("one save allocates %d bytes for %d bytes of targets", allocated, text)
+	if limit := 4 * text; allocated > limit {
+		t.Errorf("one save allocates %d bytes, want at most %d", allocated, limit)
 	}
 }

@@ -168,9 +168,10 @@ type Record struct {
 // learn run. Relevant are the sandbox pod's Process and File records (the
 // allows suggest reads from KubeArmor) and egress-proxy connects (its network
 // allows). Every record needs a Loop and a Target: without either the summary
-// cannot say whose allowance this is or what to allow.
+// cannot say whose allowance this is or what to allow. A host that the egress
+// proxy refused for its length is not relevant: the proxy cut its name.
 func LearnRelevant(rec Record) bool {
-	if rec.Loop == "" || rec.Target == "" {
+	if rec.Loop == "" || rec.Target == "" || HostTooLong(rec) {
 		return false
 	}
 	switch {
@@ -185,16 +186,20 @@ func LearnRelevant(rec Record) bool {
 	return false
 }
 
+// hostTooLongDetail is the first detail field of a target that the egress proxy
+// refused for its length (hostTooLongReason in cmd/egress-proxy).
+const hostTooLongDetail = "reason=host-too-long"
+
+// HostTooLong reports whether the egress proxy refused the record's target for
+// its length. The target is then cut and names no real host.
+func HostTooLong(rec Record) bool {
+	return rec.Source == SourceEgress && firstDetailField(rec.Detail) == hostTooLongDetail
+}
+
 // WriteRecord writes the record as one JSON line, newline-terminated (the form
 // an operator's `kubectl logs` shows one-per-line).
 func WriteRecord(w io.Writer, rec Record) error {
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	line = append(line, '\n')
-	_, err = w.Write(line)
-	return err
+	return json.NewEncoder(w).Encode(rec)
 }
 
 // LineKind classifies a log line so the relay can tell ordinary container

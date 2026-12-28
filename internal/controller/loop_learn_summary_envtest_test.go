@@ -19,7 +19,7 @@
 // the delete-path Forget) — the relay's own in-memory summary is specified
 // in internal/alerts (D119 step 1).
 //
-// Mutation m1: remove the learn-mode check in recordLearnSummary → the
+// Mutation m1: remove the learn-mode check in settleLearnSummary → the
 // "non-learn-mode Loop gets no ConfigMap" spec fails (the ConfigMap is
 // written for an enforcing Loop).
 // Mutation m2: skip the Update when the ConfigMap exists → the "the SAME
@@ -71,29 +71,21 @@ var _ = Describe("D119 step 2: the learn summary is persisted to an owned Config
 		return l2ReconcilerWithRecorder(audit, record.NewFakeRecorder(64))
 	}
 
-	l2LearnLoop := func(ns, name string) types.UID {
-		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+	// l2Loop creates a Loop with one policy. The policy decides the mode
+	// (T-136): learn mode when it is auditOnly.
+	l2Loop := func(ns, name string, auditOnly bool) types.UID {
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.AgentPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec:       s5aLoopSpec(),
+			Spec:       coxv1alpha1.AgentPolicySpec{Exec: []string{"/bin/sh"}, AuditOnly: auditOnly},
 		})).To(Succeed())
-		// Set the PolicyEnforced condition to False / reason AuditOnly (the
-		// learn-mode signal). The suite does not render this condition
-		// itself (the real reconciler sets it via
-		// applyEffectivePolicyAndConditions, which needs an Enforcer); the
-		// spec sets it directly so the gate (isLearnMode) sees learn mode.
-		loop := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
-		loop.Status.Conditions = []metav1.Condition{
-			{
-				Type:               string(PolicyEnforcedCondition),
-				Status:             metav1.ConditionFalse,
-				Reason:             "AuditOnly",
-				Message:            "learn mode (P6b)",
-				LastTransitionTime: metav1.Now(),
-			},
-		}
-		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		loop := &coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: s5aLoopSpec()}
+		loop.Spec.PolicyRefs = []string{name}
+		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
 		return loop.UID
+	}
+
+	l2LearnLoop := func(ns, name string) types.UID {
+		return l2Loop(ns, name, true)
 	}
 
 	l2GetCM := func(ns, name string) *corev1.ConfigMap {
@@ -148,16 +140,6 @@ var _ = Describe("D119 step 2: the learn summary is persisted to an owned Config
 		Expect(cm.Data[learnSummaryDroppedKey]).To(Equal("0"))
 
 		// The SAME Loop, a new record: an update, not a create-only write (I43).
-		// Re-set the learn-mode condition (the first reconcile's
-		// applyEffectivePolicyAndConditions overwrote it to
-		// False/EngineUnavailable — no Enforcer is wired in envtest).
-		loop2 := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop2)).To(Succeed())
-		loop2.Status.Conditions = []metav1.Condition{{
-			Type: string(PolicyEnforcedCondition), Status: metav1.ConditionFalse,
-			Reason: "AuditOnly", Message: "learn mode (P6b)", LastTransitionTime: metav1.Now(),
-		}}
-		Expect(k8sClient.Status().Update(ctx, loop2)).To(Succeed())
 		audit.SetLearnSummary(uid, []alerts.Record{
 			l2Record(1, "2026-11-08T10:00:00Z"),
 			l2Record(2, "2026-11-08T10:05:00Z"),
@@ -180,26 +162,13 @@ var _ = Describe("D119 step 2: the learn summary is persisted to an owned Config
 
 		name := "l2nolearn"
 		audit := newF62Audit()
-		uid := l2LearnLoop(ns, name)
-		// Flip the condition to an ENFORCING Loop (not learn mode).
-		loop := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
-		loop.Status.Conditions = []metav1.Condition{
-			{
-				Type:               string(PolicyEnforcedCondition),
-				Status:             metav1.ConditionTrue,
-				Reason:             "Enforcing",
-				Message:            "enforcing",
-				LastTransitionTime: metav1.Now(),
-			},
-		}
-		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		uid := l2Loop(ns, name, false)
 		r := l2Reconciler(audit)
 
 		audit.SetLearnSummary(uid, []alerts.Record{l2Record(1, "2026-11-08T10:00:00Z")}, 0)
 		s5aReconcile(r, ns, name)
 
-		// The ConfigMap must NOT exist: the gate (isLearnMode) is False.
+		// The ConfigMap must NOT exist: the Loop's policy is not auditOnly.
 		Expect(l2GetCM(ns, learnSummaryCMName(name))).To(BeNil(),
 			"a non-learn-mode Loop must not get a learn-summary ConfigMap (mutation m1: removing the gate writes one)")
 	})
@@ -289,13 +258,6 @@ var _ = Describe("D119 step 2: the learn summary is persisted to an owned Config
 
 		// At most once per Loop: a second reconcile does not re-emit.
 		drainRecorderEvents(rec)
-		loop2 := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop2)).To(Succeed())
-		loop2.Status.Conditions = []metav1.Condition{{
-			Type: string(PolicyEnforcedCondition), Status: metav1.ConditionFalse,
-			Reason: "AuditOnly", Message: "learn mode (P6b)", LastTransitionTime: metav1.Now(),
-		}}
-		Expect(k8sClient.Status().Update(ctx, loop2)).To(Succeed())
 		s5aReconcile(r, ns, name)
 		n := countRecorderEvents(rec, "LearnSummaryNameTaken")
 		Expect(n).To(Equal(0),

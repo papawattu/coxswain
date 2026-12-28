@@ -332,6 +332,10 @@ type LoopReconciler struct {
 	// Event stays visible via kubectl and the log line fires every reconcile).
 	loopNameTakenSummaryEvents sync.Map
 
+	// learnStates holds one learnState per Loop UID (T-136): the mode from the
+	// resolved policy, and how far a finished Loop's summary is settled.
+	learnStates sync.Map
+
 	// RESTMapper is the manager's dynamic RESTMapper (SetupWithManager wires
 	// mgr.GetRESTMapper()). It is the source of truth for "is the CRD for
 	// this type installed?" (I88): the VolumeSnapshot watch is registered
@@ -1023,16 +1027,18 @@ func deliverySettledForPinnedCommit(loop *coxv1alpha1.Loop) bool {
 // be requeued on the hold's timer forever (seen on kind after the first T-71
 // rollout). For a quiescent terminal Loop the hold tears the pods down and
 // drops the timer; a failed delete is retried on the work timer. Any other
-// Loop gets the hold's own result.
+// Loop gets the hold's own result. The learn summary is settled here too, so
+// that a held finished Loop gives its share back (T-136).
 func (r *LoopReconciler) terminalHoldResult(ctx context.Context, loop *coxv1alpha1.Loop, res ctrl.Result) ctrl.Result {
 	if !terminalQuiescent(loop) {
+		res.RequeueAfter = r.settleLearnSummary(ctx, loop, res.RequeueAfter)
 		return res
 	}
 	if err := r.teardownTerminalPods(ctx, loop); err != nil {
 		logf.FromContext(ctx).Error(err, "Could not delete the finished Loop's proxy pods; retrying", "loop", loop.Name)
 		return ctrl.Result{RequeueAfter: workRequeue}
 	}
-	return ctrl.Result{}
+	return ctrl.Result{RequeueAfter: r.settleLearnSummary(ctx, loop, 0)}
 }
 
 // teardownTerminalPods deletes the model proxy, egress proxy, DNS forwarder
@@ -1158,11 +1164,6 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	r.syncBaseCommitAtEntry(ctx, &loop)
 
 	b2Deleting := !loop.DeletionTimestamp.IsZero()
-	// D119 step 2: capture the learn-mode flag BEFORE applyEffectivePolicyAndConditions
-	// overwrites the PolicyEnforced condition (the condition is set by the
-	// effective-policy step, which runs later; the learn-mode gate reads the
-	// condition as it was on the API server when the Loop was re-fetched).
-	learnMode := isLearnMode(&loop)
 	// B1 (finalizer): every live Loop carries the checkpoint finalizer (added
 	// on the first reconcile; idempotent). It is what keeps the Loop alive
 	// long enough to GC its snapshots when the Loop is deleted (CleaningUp).
@@ -1430,13 +1431,6 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// block never fails or pauses the Loop (Q5).
 	r.recordBlockedActions(&loop, &changed)
 
-	// D119 step 2: persist the learn-mode Loop's summary to an owned
-	// ConfigMap. No return value: Reconcile is at its gocyclo budget.
-	// The learnMode flag was captured before applyEffectivePolicyAndConditions
-	// overwrote the PolicyEnforced condition (the condition as it was on the
-	// API server when the Loop was re-fetched).
-	r.recordLearnSummary(ctx, &loop, learnMode)
-
 	// S3a (GAP 1): record status.baseCommit from the workspace clone. The init
 	// container's termination message (read via the operator's own APIReader
 	// path — NOT a cached client, NOT a kubelet ReadFile) carries the resolved
@@ -1463,6 +1457,12 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// wall-clock rule) and whether the budget was mutated (the changed flag).
 	budgetRequeue, budgetChanged := r.applyBudgetStep(ctx, &loop)
 	changed = changed || budgetChanged
+
+	// D119 step 2: save the learn-mode Loop's summary to an owned ConfigMap,
+	// and free the records of a finished Loop (T-136). It runs after the last
+	// step that can finish the Loop. Its timer joins the budget timer, which a
+	// quiescent terminal Loop keeps (reconcileFinal).
+	budgetRequeue = r.settleLearnSummary(ctx, &loop, budgetRequeue)
 
 	// D77 (R30): the budget-hold gate (maxCost + a stale reading -> hold). It
 	// runs AFTER the proxy ensure (above) and AFTER applyBudgetStep's read
@@ -7006,6 +7006,7 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 	if err != nil {
 		return false, err
 	}
+	r.noteLearnMode(loop, effective.AuditOnly)
 	// fix/watch-kubearmorpolicy (owner D55 2026-10-12): the Kapt spec-hash
 	// gate must be ORDER-INDEPENDENT (read-before-write), like the C6b and
 	// D41c gates. Capture the enforcement observation (the live Kapt's spec

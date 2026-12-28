@@ -56,3 +56,6 @@ patches:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
+        # T-136: the same value as in config/manager.
+        - name: GOMEMLIMIT
+          value: 60MiB

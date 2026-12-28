@@ -246,9 +246,8 @@ the learn summary is the default input) comes back with no records for the
 Loop.
 
 **Cause:** the `<loop>-learn-summary` ConfigMap is written only for a
-**learn-mode** Loop — every policy it references `auditOnly: true`
-(`PolicyEnforced=False`, audit-only) — and only once its sandbox has produced
-records. An enforcing Loop, or a learn-mode Loop that has not done anything
+**learn-mode** Loop — every policy it references `auditOnly: true` — and only
+once its sandbox has produced records. An enforcing Loop, or a learn-mode Loop that has not done anything
 recordable yet, has none.
 
 **What to do:**
@@ -268,6 +267,49 @@ does not own; the operator leaves it alone and will not record the summary):
 3. Otherwise run the Loop in learn mode until its sandbox produces activity,
    then retry. A captured operator log works too: `kubectl cox policy suggest
    <loop> -n <ns> -f <file|->`.
+
+## The learn summary is incomplete
+
+**What you see:** one or more of these:
+
+- The operator logs `Learn summary reached a limit; new records of this Loop are
+  dropped`. The line names the Loop and the limit, and appears once per Loop.
+- `kubectl cox policy suggest <loop>` warns that the learn summary is incomplete.
+- `suggest` fails with `the learn summary of Loop <ns>/<loop> is incomplete: the
+  operator had no room for its records`.
+
+**Cause:** the operator limits the memory of the learn summaries (the limits are
+in [OPERATOR.md](OPERATOR.md#learn-mode-auditonly-policies-p6b)). The `limit` in
+the log line says which one was reached:
+
+- `20000 records for one Loop` or `8 MiB for one Loop`: this Loop used very many
+  different files, commands or hosts, or very long ones.
+- `24 MiB for all Loops together`: the learn-mode Loops together left no room. This
+  Loop may have few records or none.
+
+**What to do:**
+
+1. For the limit of all Loops, run fewer learn-mode Loops at a time. A finished
+   Loop gives its memory back after 60 seconds, and a deleted Loop at once. Then
+   run the Loop again.
+2. For the limit of one Loop, look at what it did: the operator's log has every
+   record. Many different hosts or paths in a short time are not normal work.
+3. Review the candidate policy with care. Allows can be missing.
+
+## A request is refused with `host-too-long`
+
+**What you see:** the agent gets `403 host too long`, and the egress proxy's audit
+line has `reason=host-too-long`. Its target ends in `...[cut]` when it was longer
+than 300 bytes.
+
+**Cause:** the host is longer than 253 bytes, or the host and port together are
+longer than 259 bytes. No DNS name is that long, so the request cannot work. An
+allowlist entry does not change that.
+
+**What to do:** nothing, when the agent made a mistake. Many such lines from one
+Loop can mean that the agent tries to fill the operator's log or memory. The
+requests count as blocked in `status.policy.blockedCount`, and `suggest` leaves
+them out.
 
 ## `suggest` refuses the learn summary: `is not owned by Loop …; refusing to use it`
 

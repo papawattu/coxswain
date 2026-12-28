@@ -19,6 +19,7 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -68,7 +69,7 @@ func newPolicySuggestCommand() *cobra.Command {
 					defer func() { _ = f.Close() }()
 					in = f
 				}
-				return suggestPolicy(in, cmd.OutOrStdout(), args[0], namespaceOf(), name)
+				return suggestPolicy(in, cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], namespaceOf(), name)
 			}
 			// Default: read the learn-summary ConfigMap (D119 = (b)).
 			if currentDeps.LearnSummary == nil {
@@ -79,9 +80,13 @@ func newPolicySuggestCommand() *cobra.Command {
 				return err
 			}
 			if dropped > 0 {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the learn summary dropped %d record(s) at its bound; the candidate may be missing allows\n", dropped)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the learn summary is incomplete: it dropped %d record(s) at its bound; the candidate may be missing allows\n", dropped)
 			}
-			return suggestPolicy(strings.NewReader(records), cmd.OutOrStdout(), args[0], namespaceOf(), name)
+			err = suggestPolicy(strings.NewReader(records), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], namespaceOf(), name)
+			if dropped > 0 && errors.Is(err, errNoAuditRecords) {
+				return fmt.Errorf("the learn summary of Loop %s/%s is incomplete: the operator had no room for its records and dropped %d; the agent did use things that a policy must allow, so run the Loop again when fewer learn-mode Loops are active", namespaceOf(), args[0], dropped)
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "read the audit lines from this operator log instead of the learn summary (- for stdin)")
@@ -89,10 +94,16 @@ func newPolicySuggestCommand() *cobra.Command {
 	return cmd
 }
 
+// errNoAuditRecords is suggestPolicy's error for an input without any record of
+// the Loop's agent.
+var errNoAuditRecords = errors.New("no audit records")
+
 // suggestPolicy reads JSON lines, keeps the ones that decode as audit records,
-// and writes the rendered candidate (P6b-2, D109).
-func suggestPolicy(in io.Reader, out io.Writer, loop, ns, name string) error {
+// and writes the rendered candidate (P6b-2, D109). Notes for the user go to
+// errOut, so that out holds only the policy.
+func suggestPolicy(in io.Reader, out, errOut io.Writer, loop, ns, name string) error {
 	var recs []alerts.Record
+	longHosts := 0
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -100,14 +111,20 @@ func suggestPolicy(in io.Reader, out io.Writer, loop, ns, name string) error {
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
 			continue
 		}
+		if r.Loop == loop && r.Namespace == ns && alerts.HostTooLong(r) {
+			longHosts++ // SuggestFromRecords skips it
+		}
 		recs = append(recs, r)
 	}
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("read audit lines: %w", err)
 	}
 	s := policy.SuggestFromRecords(recs, loop, ns)
+	if longHosts > 0 {
+		_, _ = fmt.Fprintf(errOut, "warning: skipped %d record(s) of hosts that the egress proxy refused as too long (host-too-long); they cannot be allowed\n", longHosts)
+	}
 	if len(s.Exec)+len(s.Files)+len(s.Network)+len(s.ExecOverflow)+len(s.FilesOverflow)+len(s.NetworkOverflow)+len(s.ExecRejected) == 0 {
-		return fmt.Errorf("no audit records for Loop %s/%s's agent in the input; if it came from kubectl logs, lines before the operator's last log rotation are not included", ns, loop)
+		return fmt.Errorf("%w for Loop %s/%s's agent in the input; if it came from kubectl logs, lines before the operator's last log rotation are not included", errNoAuditRecords, ns, loop)
 	}
 	_, err := io.WriteString(out, policy.RenderSuggestion(s, name, ns))
 	return err

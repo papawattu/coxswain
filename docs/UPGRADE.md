@@ -1,5 +1,22 @@
 # Upgrade notes
 
+## The operator's memory for learn summaries is limited (T-136)
+
+Up to v0.3.10 the operator limited a Loop's learn summary to 20,000 records, but
+not in bytes, and it kept one for every Loop. An agent that requests many very
+long hosts could make the summary larger than the manager's memory limit. A
+summary now holds at most 8 MiB, and all of them together at most 24 MiB. The
+limits are in `docs/OPERATOR.md` under "Learn mode".
+
+- **Upgrade the egress proxy image too.** The new proxy refuses hosts longer than
+  253 bytes and cuts long values in its log. The limits in the operator also
+  hold with an older proxy.
+- **`GOMEMLIMIT`:** `install.yaml` and the Helm chart now set `GOMEMLIMIT=60MiB`
+  on the manager. If you replace the chart's `manager.env` list, add it. If you
+  raise the memory limit, raise it too.
+- **Upgrade the `cox` CLI too.** An older CLI says "no audit records" for a Loop
+  that got no room in the summary.
+
 ## A fork needs a checkpoint that Coxswain took (T-143)
 
 A fork from a snapshot without the source Loop's label worked before. It is now

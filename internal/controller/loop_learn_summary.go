@@ -27,7 +27,11 @@ package controller
 //     to it).
 //
 // The ConfigMap is updated (not re-created) on every reconcile for a
-// learn-mode Loop. The merge is idempotent: existing records are keyed by
+// learn-mode Loop. The resolved policy decides the mode (every referenced
+// policy is auditOnly), not the PolicyEnforced condition: the condition also
+// changes when the engine has a problem. A finished Loop's records are saved
+// once more after learnSettleDelay and then freed, because all Loops share one
+// memory limit (docs/specs/learn-summary-size.md). The merge is idempotent: existing records are keyed by
 // the same alerts.LearnKey, and the count for each key is max(existing,
 // new) — the relay's Count is cumulative, so a new reconcile that sees the
 // same record with a higher Count wins.
@@ -41,6 +45,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,79 +77,153 @@ const learnSummaryDroppedKey = "dropped"
 // the etcd default 1 MiB per-object cap not to be a realistic concern.
 const learnSummarySizeBoundBytes = 900 * 1024
 
-// recordLearnSummary is the D119 step 2 reconcile step: read the relay's
-// in-memory summary for the Loop, merge it into the owned ConfigMap (union
-// by key, max counts), apply the size bound, and persist. It is a no-op
-// when the relay is not installed or the Loop is not in learn mode
-// (PolicyEnforced=False / reason AuditOnly). It NEVER fails the reconcile:
-// on any error it logs and emits a Warning Event LearnSummaryWriteFailed so
-// the failure is visible (the AGENTS test norm: a fallback surfaces its
-// failure, R26 I90).
-func (r *LoopReconciler) recordLearnSummary(ctx context.Context, loop *coxv1alpha1.Loop, learnMode bool) {
+const (
+	// learnSettleDelay is how long a finished Loop still collects, so that late
+	// log lines can arrive.
+	learnSettleDelay = 60 * time.Second
+	// learnSaveRetry is when a finished Loop's failed save is tried again.
+	// Nothing else reconciles a finished Loop.
+	learnSaveRetry = 60 * time.Second
+)
+
+// learnState is what the operator knows about one Loop's learn summary. It is
+// in memory only: after a restart the policy is resolved again, and a finished
+// Loop waits learnSettleDelay again.
+type learnState struct {
+	// learning is true when the resolved policy says learn mode.
+	learning bool
+	// finishedAt is when the operator first saw the Loop in a terminal phase.
+	finishedAt time.Time
+	// released is true when the finished Loop's records are saved and freed.
+	released bool
+}
+
+// noteLearnMode records the mode that the resolved policy gives the Loop, and
+// tells the relay whether to keep a summary for it. A Loop that is retried
+// collects again.
+func (r *LoopReconciler) noteLearnMode(loop *coxv1alpha1.Loop, auditOnly bool) {
 	if r.Audit == nil {
 		return
 	}
-	if !learnMode {
-		return
+	state := learnState{learning: auditOnly}
+	if prev, ok := r.learnStates.Load(loop.UID); ok && auditOnly && isTerminalPhase(loop.Status.Phase) {
+		state = prev.(learnState)
+		state.learning = true
 	}
+	r.learnStates.Store(loop.UID, state)
+	mode := alerts.LearnStopped
+	if state.learning && !state.released {
+		mode = alerts.LearnCollect
+	}
+	r.Audit.SetLearnMode(loop.UID, mode)
+}
+
+// settleLearnSummary is the D119 step 2 reconcile step: it saves a learn-mode
+// Loop's summary, and frees the records of a finished Loop after
+// learnSettleDelay. It returns the earlier of requeue and its own timer (0
+// means no timer). It is a no-op until the policy has been resolved once.
+func (r *LoopReconciler) settleLearnSummary(ctx context.Context, loop *coxv1alpha1.Loop, requeue time.Duration) time.Duration {
+	v, ok := r.learnStates.Load(loop.UID)
+	if !ok {
+		return requeue
+	}
+	state := v.(learnState)
+	if !state.learning || state.released {
+		return requeue
+	}
+	saved := r.saveLearnSummary(ctx, loop)
+	if !isTerminalPhase(loop.Status.Phase) {
+		return requeue
+	}
+	now := r.operatorNow().Time
+	if state.finishedAt.IsZero() {
+		state.finishedAt = now
+		r.learnStates.Store(loop.UID, state)
+	}
+	if wait := state.finishedAt.Add(learnSettleDelay).Sub(now); wait > 0 {
+		return earlierRequeue(requeue, wait)
+	}
+	if !saved {
+		return earlierRequeue(requeue, learnSaveRetry)
+	}
+	state.released = true
+	r.learnStates.Store(loop.UID, state)
+	r.Audit.SetLearnMode(loop.UID, alerts.LearnStopped)
+	return requeue
+}
+
+// earlierRequeue returns the shorter of two requeue times, where 0 means none.
+func earlierRequeue(a, b time.Duration) time.Duration {
+	if a == 0 || b == 0 {
+		return max(a, b)
+	}
+	return min(a, b)
+}
+
+// saveLearnSummary reads the relay's in-memory summary for the Loop, merges it
+// into the owned ConfigMap (union by key, max counts), applies the size bound,
+// and persists it. It NEVER fails the reconcile: on any error it logs and emits
+// a Warning Event LearnSummaryWriteFailed so the failure is visible (the AGENTS
+// test norm: a fallback surfaces its failure, R26 I90).
+//
+// It returns false when the records are not saved and a later try can work.
+func (r *LoopReconciler) saveLearnSummary(ctx context.Context, loop *coxv1alpha1.Loop) bool {
 	recs, newDropped, ok := r.Audit.LearnSummary(loop.UID)
 	if !ok {
 		// No learns-relevant records observed yet: write nothing.
-		return
+		return true
 	}
 	cmName := learnSummaryCMName(loop.Name)
 	if r.learnSummaryNameTaken(ctx, loop, cmName) {
 		// A foreign object owns the name: keep not writing and surface it
 		// (at most one Event per Loop, plus a log) instead of degrading
 		// silently (R26 I90: a fallback surfaces its failure).
-		return
+		return true
 	}
-	existingCM, existing := r.readExistingLearnSummary(ctx, loop, cmName)
+	if err := r.mergeIntoLearnSummaryCM(ctx, loop, cmName, recs, newDropped); err != nil {
+		logf.FromContext(ctx).Error(err, "LearnSummary write failed", "loop", loop.Name, "configmap", cmName)
+		r.emitLearnSummaryEvent(loop, err)
+		return false
+	}
+	return true
+}
+
+// mergeIntoLearnSummaryCM writes the union of the ConfigMap's records and recs.
+func (r *LoopReconciler) mergeIntoLearnSummaryCM(ctx context.Context, loop *coxv1alpha1.Loop, cmName string, recs []alerts.Record, newDropped int64) error {
+	existingCM, existing, err := r.readExistingLearnSummary(ctx, loop, cmName)
+	if err != nil {
+		return err
+	}
 	existingDropped := existingDroppedField(existingCM)
 	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
 	boundRecs, boundDropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
 	dropped := maxDroppedInt64(existingDropped, maxDroppedInt64(newDropped, boundDropped))
-	data := map[string]string{
+	return r.upsertLearnSummaryCM(ctx, loop, cmName, map[string]string{
 		learnSummaryRecordsKey: renderLearnRecordsJSONL(boundRecs),
 		learnSummaryDroppedKey: strconv.FormatInt(dropped, 10),
-	}
-	if err := r.upsertLearnSummaryCM(ctx, loop, cmName, data); err != nil {
-		logf.FromContext(ctx).Error(err, "LearnSummary write failed", "loop", loop.Name, "configmap", cmName)
-		r.emitLearnSummaryEvent(loop, err)
-		// Never fail the reconcile (the ConfigMap is best-effort; the
-		// relay's in-memory summary is re-read on the next reconcile).
-	}
-}
-
-// isLearnMode reports whether the Loop's PolicyEnforced condition is
-// False / reason AuditOnly (the P6b learn mode the condition is set to in
-// applyEffectivePolicyAndConditions).
-func isLearnMode(loop *coxv1alpha1.Loop) bool {
-	for i := range loop.Status.Conditions {
-		c := &loop.Status.Conditions[i]
-		if c.Type == string(PolicyEnforcedCondition) {
-			return c.Status == metav1.ConditionFalse && c.Reason == "AuditOnly"
-		}
-	}
-	return false
+	})
 }
 
 // readExistingLearnSummary returns the existing ConfigMap's records (parsed
 // and key-sorted) or nil when the ConfigMap is absent or is a foreign object
 // (the same name, not owned by the Loop — the operator never absorbs a
 // foreign object's records; the upsert step re-checks ownership before
-// writing).
-func (r *LoopReconciler) readExistingLearnSummary(ctx context.Context, loop *coxv1alpha1.Loop, name string) (*corev1.ConfigMap, []alerts.Record) {
+// writing). A failed read is an error: to write without the existing records
+// would lose them.
+func (r *LoopReconciler) readExistingLearnSummary(ctx context.Context, loop *coxv1alpha1.Loop, name string) (*corev1.ConfigMap, []alerts.Record, error) {
 	cm := &corev1.ConfigMap{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: name}, cm); err != nil {
-		return nil, nil
+		if apierrors.IsNotFound(err) {
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("read learn-summary ConfigMap %s/%s: %w", loop.Namespace, name, err)
 	}
 	if !metav1.IsControlledBy(cm, loop) {
 		// A foreign object of the same name: treat as absent so the merge
 		// does not absorb the foreign object's records.
-		return nil, nil
+		return nil, nil, nil
 	}
-	return cm, parseLearnRecords(cm.Data[learnSummaryRecordsKey])
+	return cm, parseLearnRecords(cm.Data[learnSummaryRecordsKey]), nil
 }
 
 // existingDroppedField reads the dropped field from a (possibly nil) existing
@@ -186,9 +265,7 @@ func parseLearnRecords(body string) []alerts.Record {
 
 // sortByLearnKey sorts records by alerts.LearnKey (stable for equal keys).
 func sortByLearnKey(recs []alerts.Record) {
-	slices.SortStableFunc(recs, func(a, b alerts.Record) int {
-		return strings.Compare(alerts.LearnKey(a), alerts.LearnKey(b))
-	})
+	slices.SortStableFunc(recs, func(a, b alerts.Record) int { return alerts.CompareLearn(&a, &b) })
 }
 
 // mergeLearnRecords returns the union of existing and new records, keyed by
@@ -197,29 +274,19 @@ func sortByLearnKey(recs []alerts.Record) {
 // is chronological for the same layout). A key present in only one side is
 // copied verbatim. The result is sorted by key.
 func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
-	m := map[string]alerts.Record{}
-	for _, rec := range existing {
-		m[alerts.LearnKey(rec)] = rec
-	}
-	for _, rec := range new_ {
-		prev, ok := m[alerts.LearnKey(rec)]
-		if !ok {
-			m[alerts.LearnKey(rec)] = rec
+	all := slices.Concat(existing, new_)
+	sortByLearnKey(all) // stable: an existing record comes before its new version
+	out := all[:0]
+	for i := range all {
+		rec := &all[i]
+		if len(out) == 0 || alerts.CompareLearn(&out[len(out)-1], rec) != 0 {
+			out = append(out, *rec)
 			continue
 		}
-		if rec.Count > prev.Count {
-			prev.Count = rec.Count
-		}
-		if rec.Time > prev.Time {
-			prev.Time = rec.Time
-		}
-		m[alerts.LearnKey(rec)] = prev
+		prev := &out[len(out)-1]
+		prev.Count = max(prev.Count, rec.Count)
+		prev.Time = max(prev.Time, rec.Time)
 	}
-	out := make([]alerts.Record, 0, len(m))
-	for _, rec := range m {
-		out = append(out, rec)
-	}
-	sortByLearnKey(out)
 	return out
 }
 
@@ -322,8 +389,9 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 	}
 	sizes := make([]int, 0, len(recs))
 	total := 0
+	var buf bytes.Buffer
 	for _, rec := range recs {
-		var buf bytes.Buffer
+		buf.Reset()
 		if err := alerts.WriteRecord(&buf, rec); err != nil {
 			sizes = append(sizes, 0)
 			continue
@@ -337,7 +405,6 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 	type cand struct {
 		idx  int
 		cnt  int64
-		key  string
 		size int
 		rank int
 	}
@@ -356,7 +423,7 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 		if rec.Source == alerts.SourceEgress {
 			rank = 2
 		}
-		cands = append(cands, cand{idx: i, cnt: cnt, key: alerts.LearnKey(rec), size: sizes[i], rank: rank})
+		cands = append(cands, cand{idx: i, cnt: cnt, size: sizes[i], rank: rank})
 	}
 	slices.SortFunc(cands, func(a, b cand) int {
 		if a.rank != b.rank {
@@ -368,9 +435,9 @@ func boundLearnRecords(recs []alerts.Record, bound int) ([]alerts.Record, int64)
 			}
 			return 1
 		}
-		return strings.Compare(a.key, b.key)
+		return alerts.CompareLearn(&recs[a.idx], &recs[b.idx])
 	})
-	dropSet := map[int]bool{}
+	dropSet := make([]bool, len(recs))
 	dropped := int64(0)
 	for _, c := range cands {
 		if total <= bound {
@@ -511,8 +578,11 @@ func maxDroppedInt64(a, b int64) int64 {
 // budget, so the call site is a bare line.
 func (r *LoopReconciler) forgetAuditState(loop *coxv1alpha1.Loop) {
 	r.loopNameTakenSummaryEvents.Delete(loop.UID)
+	r.learnStates.Delete(loop.UID)
 	if r.Audit == nil {
 		return
 	}
 	r.Audit.Forget(loop.UID)
+	// Late log lines must not start a summary that nothing frees.
+	r.Audit.SetLearnMode(loop.UID, alerts.LearnDeleted)
 }

@@ -184,6 +184,44 @@ for s in t118 t119; do
   [ -n "$role" ] && [ -n "$swap" ] && [ "$role" -lt "$swap" ] && pass "$s: line ${role} is before line $swap" || fail "$s: role check at line ${role:-none}, first change at line ${swap:-none}"
 done
 
+echo "=== i42 and d41 give the model proxy its key ==="
+# The model proxy reads the key "model-key" of the Secret that endpointSecretRef
+# names, and exits without it. Then the sandbox never starts.
+while IFS='|' read -r f vars; do
+  { echo "$vars TMPDIR='$T'"; awk '/^cat > "\$TMPDIR\/(model|tool)-secret.yaml"/{p=1} p{print} p&&/^EOF$/{exit}' "$f"; } > "$T/secret.sh"
+  rm -f "$T/model-secret.yaml" "$T/tool-secret.yaml"
+  bash "$T/secret.sh" > "$T/out" 2>&1
+  key=$(sed -n 's/^  model-key: //p' "$T"/*-secret.yaml 2>/dev/null | base64 -d 2>/dev/null)
+  [ -n "$key" ] && pass "$f: the Secret has a model-key" || fail "$f: the Secret has no model-key"
+done <<'EOF'
+test/e2e/i42-e2e.sh|NS=i42-e2e LOOP=i42-loop
+test/e2e/d41-e2e.sh|NS=d41-e2e TOOL_SECRET_NAME=d41-tool-cred TEST_TOKEN=t
+EOF
+
+echo "=== d41 connects every kind node to its upstream network, and takes each one off again ==="
+printf '#!/bin/sh\n[ -z "$NO_NODES" ] || exit 1\nprintf "n1\\nn2\\nn3\\n"\n' > "$T/bin/kind"
+printf '#!/bin/sh\necho "$*" >> "$DLOG"\ncase "$*" in "inspect -f "*) echo "{\\"kind\\":{}}" ;; esac\n' > "$T/bin/docker"
+chmod +x "$T/bin/kind" "$T/bin/docker"
+d41_nodes() { # <what runs after the trap>: the real setup, cleanup and connect lines
+  {
+    echo 'set -uo pipefail; CLUSTER=c NS=d41-e2e TMP_OVERLAY=""; K() { :; }'
+    awk '/^UPSTREAM_NET=/{p=1} p{print} /^trap cleanup EXIT/{exit}' test/e2e/d41-e2e.sh
+    [ "$1" != connect ] || awk '/^for n in \$NODES; do$/{p=1} p{print} p&&/^done$/{exit}' test/e2e/d41-e2e.sh
+    echo 'echo REACHED'
+  } > "$T/d41.sh"
+  : > "$T/docker.log"
+  DLOG="$T/docker.log" NO_NODES="${2:-}" PATH="$T/bin:$PATH" bash "$T/d41.sh" > "$T/out" 2>&1
+  RC=$?
+}
+d41_nodes connect
+for v in connect "disconnect -f"; do
+  [ "$(grep -c "^network $v d41-upstream-net n[123]$" "$T/docker.log")" = 3 ] && pass "network $v: all three nodes" || fail "network $v: $(grep "^network $v" "$T/docker.log" | tr '\n' ';')"
+done
+d41_nodes early
+[ "$RC" = 0 ] && ! says 'unbound variable' && pass "a stop before the network exists still cleans up" || fail "a stop before the network exists still cleans up (rc=$RC)"
+d41_nodes early 1
+[ "$RC" = 2 ] && says 'FATAL: no kind nodes' && ! says '^REACHED$' && pass "no kind nodes: it stops" || fail "no kind nodes: it stops (rc=$RC)"
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

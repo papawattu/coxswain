@@ -121,6 +121,10 @@ TOOL_IMG="${TOOL_PROXY_IMAGE:-coxswain-tool-proxy:standin}"
 # (which permits ONLY /usr/local/bin/tool-proxy) permits the labeled fence pod
 # to run it. It is NOT the real tool-proxy.
 PROBE_IMG="coxswain-tool-proxy:probe"
+# The operator's default model and egress proxy images: without them the sandbox
+# stays Suspended.
+PROXY_IMG="coxswain-proxy:metering"
+EGRESS_IMG="coxswain-egress-proxy:standin"
 BUSYBOX_IMG="busybox:1.36"
 AGENT_IMG="golang:1.26"
 UPSTREAM_IMG="python:3-alpine"
@@ -167,6 +171,11 @@ echo "=== D41e kind acceptance (context=$CTX cluster=$CLUSTER ns=$NS loop=$LOOP)
 echo "commit: $COMMIT  controller image: $IMG  tool-proxy image: $TOOL_IMG"
 
 TMP_OVERLAY=""
+UPSTREAM_NET="d41-upstream-net"
+UPSTREAM_CONT="d41-upstream-cont"
+# A pod can run on any node, so every node needs the upstream network.
+NODES="$(kind get nodes --name "$CLUSTER")"
+[ -n "$NODES" ] || { echo "FATAL: no kind nodes for cluster $CLUSTER"; exit 2; }
 cleanup() {
   if [ -n "$TMP_OVERLAY" ]; then
     rm -rf "$TMP_OVERLAY" 2>/dev/null || true
@@ -174,7 +183,7 @@ cleanup() {
   echo "--- cleaning up tool upstream (docker container + bridge) ---"
   K -n "$NS" delete pod d41-probe --ignore-not-found --wait=false 2>/dev/null || true
   docker rm -f "$UPSTREAM_CONT" >/dev/null 2>&1 || true
-  docker network disconnect -f "$UPSTREAM_NET" "$NODE_CONTAINER" 2>/dev/null || true
+  for n in $NODES; do docker network disconnect -f "$UPSTREAM_NET" "$n" 2>/dev/null || true; done
   docker network rm "$UPSTREAM_NET" >/dev/null 2>&1 || true
   echo "   (upstream container $UPSTREAM_CONT + bridge $UPSTREAM_NET removed)"
   # Verify the cleanup: no $UPSTREAM_NET network, and the kind node lists
@@ -185,12 +194,14 @@ cleanup() {
   else
     echo "   (cleanup verified: $UPSTREAM_NET is gone)"
   fi
-  NODE_NETS=$(docker inspect -f '{{json .NetworkSettings.Networks}}' "$NODE_CONTAINER" 2>/dev/null)
-  if [ "$NODE_NETS" = "null" ] || ! echo "$NODE_NETS" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if list(d.keys())==['kind'] else 1)" 2>/dev/null; then
-    echo "   WARNING: the kind node $NODE_CONTAINER lists unexpected networks: $NODE_NETS" >&2
-  else
-    echo "   (cleanup verified: the kind node lists only 'kind')"
-  fi
+  for n in $NODES; do
+    NODE_NETS=$(docker inspect -f '{{json .NetworkSettings.Networks}}' "$n" 2>/dev/null)
+    if [ "$NODE_NETS" = "null" ] || ! echo "$NODE_NETS" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if list(d.keys())==['kind'] else 1)" 2>/dev/null; then
+      echo "   WARNING: the kind node $n lists unexpected networks: $NODE_NETS" >&2
+    else
+      echo "   (cleanup verified: the kind node $n lists only 'kind')"
+    fi
+  done
 }
 trap cleanup EXIT
 echo "run log: $RUN_LOG"
@@ -234,13 +245,17 @@ else
   echo "   building tool-proxy image $TOOL_IMG ..."
   (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$TOOL_IMG" -f cmd/tool-proxy/Dockerfile .) || { echo "FATAL: tool-proxy build failed"; exit 2; }
 fi
+echo "   building model proxy image $PROXY_IMG ..."
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) || { echo "FATAL: model proxy build failed"; exit 2; }
+echo "   building egress proxy image $EGRESS_IMG ..."
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress proxy build failed"; exit 2; }
 echo "   building 4c connect-probe image $PROBE_IMG ..."
 (cd "$REPO_ROOT/test/e2e/probe" && docker build -q -t "$PROBE_IMG" .) || { echo "FATAL: probe build failed"; exit 2; }
 IMG_DIGEST="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null)"
 TOOL_DIGEST="$(docker image inspect "$TOOL_IMG" --format '{{.Id}}' 2>/dev/null)"
 echo "   controller image digest: $IMG_DIGEST"
   echo "   tool-proxy image digest: $TOOL_DIGEST"
-for img in "$IMG" "$TOOL_IMG" "$PROBE_IMG" "$BUSYBOX_IMG"; do
+for img in "$IMG" "$TOOL_IMG" "$PROXY_IMG" "$EGRESS_IMG" "$PROBE_IMG" "$BUSYBOX_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || { echo "FATAL: kind load $img failed"; exit 2; }
 done
@@ -310,28 +325,28 @@ K get ns "$NS" >/dev/null 2>&1 || K create ns "$NS" >/dev/null
 # No private/LAN address can be used (they are all carved out), so the
 # upstream lives on a temporary DEDICATED docker bridge in the RFC 2544
 # benchmarking range 198.18.0.0/15 (in no carve-out, never routed to a
-# real host). The kind control-plane container is attached to this bridge,
+# real host). Every kind node container is attached to this bridge,
 # and a dedicated upstream container (hostNetwork-equivalent: it runs the
 # python listener and is reachable at its bridge IP from the kind cluster)
 # serves :80. The bridge + containers are torn down in the EXIT trap.
-UPSTREAM_NET="d41-upstream-net"
 UPSTREAM_SUBNET="198.18.0.0/24"
 # Create the docker bridge (idempotent: disconnect the kind node from a prior
 # one first, then remove it — a network rm FAILS while the kind node is still
 # attached, so the disconnect must precede the rm).
 if docker network inspect "$UPSTREAM_NET" >/dev/null 2>&1; then
-  docker network disconnect -f "$UPSTREAM_NET" "$NODE_CONTAINER" 2>/dev/null || true
+  for n in $NODES; do docker network disconnect -f "$UPSTREAM_NET" "$n" 2>/dev/null || true; done
   docker network rm "$UPSTREAM_NET" >/dev/null 2>&1 || true
 fi
 docker network create --subnet "$UPSTREAM_SUBNET" "$UPSTREAM_NET" >/dev/null   || { echo "FATAL: could not create the docker bridge $UPSTREAM_NET ($UPSTREAM_SUBNET)"; exit 2; }
 echo "   created docker bridge $UPSTREAM_NET ($UPSTREAM_SUBNET, RFC 2544 — in no carve-out)"
-# Attach the kind control-plane container to the bridge so a pod on the kind
-# cluster can reach the upstream container's bridge IP.
-docker network connect "$UPSTREAM_NET" "$NODE_CONTAINER" 2>/dev/null   || { echo "FATAL: could not attach $NODE_CONTAINER to $UPSTREAM_NET"; exit 2; }
+# Attach every kind node to the bridge so a pod on any of them can reach the
+# upstream container's bridge IP.
+for n in $NODES; do
+  docker network connect "$UPSTREAM_NET" "$n" 2>/dev/null || { echo "FATAL: could not attach $n to $UPSTREAM_NET"; exit 2; }
+done
 # A dedicated upstream container on the bridge (the python:3-alpine listener
 # on :80). It is the "hostNetwork-equivalent": a pod on the kind cluster
-# reaches it at the bridge IP via the attached control-plane container.
-UPSTREAM_CONT="d41-upstream-cont"
+# reaches it at the bridge IP via its own node.
 docker rm -f "$UPSTREAM_CONT" >/dev/null 2>&1 || true
 # Run the upstream container (python:3-alpine) on the bridge with a sleep
 # entrypoint (the listener is docker cp'd in after start and nohup'd).
@@ -373,7 +388,7 @@ if ! docker exec "$UPSTREAM_CONT" python3 -c "import urllib.request; urllib.requ
 fi
 echo "   upstream listener answering (container-side check)"
 # Verify from the HOST that the bridge IP is reachable (the pod will reach it
-# via the attached control-plane container).
+# via the bridge that its node is attached to).
 if ! docker exec "$NODE_CONTAINER" python3 -c "import urllib.request; urllib.request.urlopen('http://${UPSTREAM_NODE_IP}:80/ok', timeout=3).read()" 2>/dev/null; then
   echo "FATAL: the upstream listener is not reachable at ${UPSTREAM_NODE_IP}:80 from the kind control-plane container (the bridge is not routable to the cluster)"
   exit 2
@@ -421,6 +436,7 @@ metadata:
 type: Opaque
 data:
   token: $(echo -n "$TEST_TOKEN" | base64 -w0)
+  model-key: $(echo -n "k" | base64 -w0)
 EOF
 K apply -f "$TMPDIR/tool-secret.yaml" >/dev/null
 # opt-in: begin (T-154)

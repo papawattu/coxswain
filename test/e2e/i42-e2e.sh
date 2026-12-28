@@ -77,7 +77,7 @@ fi
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 IMG="coxswain-controller:${IMG_TAG}"
-PROXY_IMG="coxswain-proxy:standin"
+PROXY_IMG="coxswain-proxy:metering"   # the operator's default model proxy image
 EGRESS_IMG="coxswain-egress-proxy:standin"
 AGENT_IMG="golang:1.26"
 BUSYBOX_IMG="busybox:1.36"
@@ -154,7 +154,7 @@ echo "--- STEP 1: build + load images ---"
 echo "   building controller image $IMG ..."
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
 echo "   building $PROXY_IMG ..."
-(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
 echo "   building $EGRESS_IMG ..."
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
 IMG_DIGEST="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null)"
@@ -356,6 +356,7 @@ type: Opaque
 data:
   MODEL_BASE_URL: $(echo -n "http://model-endpoint.${NS}.svc.cluster.local:8000" | base64 -w0)
   MODEL_API_KEY: $(echo -n "k" | base64 -w0)
+  model-key: $(echo -n "k" | base64 -w0)
 EOF
 K apply -f "$TMPDIR/model-secret.yaml" >/dev/null
 # opt-in: begin (T-154)

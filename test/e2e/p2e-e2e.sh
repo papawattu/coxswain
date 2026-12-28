@@ -152,6 +152,14 @@ K create ns "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
 K -n "$GITEA_NS" exec deploy/gitea -- sh -c '
   set -e
   rm -rf /tmp/p2e; mkdir -p /tmp/p2e; cd /tmp/p2e
+  # Gitea refuses a push to a repo that does not exist (T-154). 409: it exists already.
+  CODE=$(curl -s -o create.json -w "%{http_code}" -u samples:samples-git-password \
+    -X POST "http://gitea.samples.svc:3000/api/v1/user/repos" \
+    -H "Content-Type: application/json" --data "{\"name\":\"p2e-verify\",\"auto_init\":false,\"private\":false}")
+  case "$CODE" in
+    201|409) ;;
+    *) echo "Gitea API create failed: http $CODE $(head -c 300 create.json 2>/dev/null)"; exit 1 ;;
+  esac
   git clone -q http://samples:samples-git-password@gitea.samples.svc:3000/samples/p2e-verify.git repo 2>/dev/null || \
     { mkdir repo; cd repo; git init -q -b initial; git remote add origin http://samples:samples-git-password@gitea.samples.svc:3000/samples/p2e-verify.git; cd /tmp/p2e; }
   cd repo; git config user.email p2e@example.com; git config user.name p2e
@@ -163,7 +171,7 @@ K -n "$GITEA_NS" exec deploy/gitea -- sh -c '
   if ! git diff --cached --quiet; then git commit -q -m "p2e base"; fi
   git push -q -f origin initial
   echo "BASE_COMMIT=$(git rev-parse HEAD)"
-' > "$LOG_DIR/base-commit.txt" 2>&1 || fail "could not seed the Gitea repo"
+' > "$LOG_DIR/base-commit.txt" 2>&1 || fail "could not seed the Gitea repo: $(cat "$LOG_DIR/base-commit.txt")"
 BASE_COMMIT="$(grep -oE 'BASE_COMMIT=[0-9a-f]+' "$LOG_DIR/base-commit.txt" | cut -d= -f2 | tail -1)"
 [ -n "$BASE_COMMIT" ] || fail "could not read the base commit: $(cat "$LOG_DIR/base-commit.txt")"
 echo "   base commit: $BASE_COMMIT"

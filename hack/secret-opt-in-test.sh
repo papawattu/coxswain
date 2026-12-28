@@ -282,6 +282,35 @@ says '^- --memory-writer-image=op:1$' && says '^- --runner-image=run:1$' && says
 p2_deploy --other
 says 'FATAL: .*--runner-image' && ! says '^REACHED$' && pass "p2: an overlay without the runner argument stops the script" || fail "p2: an overlay without the runner argument stops the script"
 
+echo "=== p2e makes its Gitea repo ==="
+# Gitea refuses a push to a repo that does not exist. Real git, a bare repo for Gitea, a stubbed curl.
+mkdir -p "$T/seedbin" "$T/gitea"
+cat > "$T/seedbin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in *"-X POST http://gitea.samples.svc:3000/api/v1/user/repos"*'"name":"p2e-verify"'*) ;; *) printf 422; exit 0 ;; esac
+[ -z "$API_CODE" ] || { printf %s "$API_CODE"; exit 0; }
+[ ! -d "$T/gitea/p2e-verify.git" ] || { printf 409; exit 0; }
+git init -q --bare "$T/gitea/p2e-verify.git" && printf 201
+EOF
+chmod +x "$T/seedbin/curl"
+p2e_seed() { # <answer of the API, or nothing>
+  {
+    echo "GITEA_NS=samples LOG_DIR='$T'"
+    echo 'fail() { echo "FATAL: $*"; exit 2; }; K() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }'
+    awk '/^K -n "\$GITEA_NS" exec/{p=1} p{print} /^echo "   base commit: /{exit}' test/e2e/p2e-e2e.sh | sed "s#/tmp/#$T/#g"
+  } > "$T/seed.sh"
+  env "T=$T" "API_CODE=$1" "PATH=$T/seedbin:$PATH" GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.$T/gitea/.insteadOf" \
+    "GIT_CONFIG_VALUE_0=http://samples:samples-git-password@gitea.samples.svc:3000/samples/" bash "$T/seed.sh" > "$T/out" 2>&1
+  RC=$?
+}
+p2e_seed 500
+[ "$RC" = 2 ] && says 'FATAL: .*http 500' && pass "p2e: a refused repo stops the script with the reason" || fail "p2e: a refused repo stops the script with the reason (rc=$RC)"
+for what in "a new repo" "a repo that exists"; do
+  p2e_seed ""
+  sha=$(git -C "$T/gitea/p2e-verify.git" rev-parse initial 2>/dev/null)
+  [ "$RC" = 0 ] && [ -n "$sha" ] && says "base commit: $sha$" && pass "p2e: $what gets the base commit" || fail "p2e: $what gets the base commit (rc=$RC)"
+done
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

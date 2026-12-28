@@ -681,6 +681,9 @@ flag (when given) replaces the fork's goal (`spec.goal`); a fork WITHOUT
 - The operator restores the fork's OWN workspace PVC from the source's
   checkpoint snapshot at the fork's start (the controller's `spec.forkOf`
   handling).
+- `--iteration` is required and takes 0 or more. Iteration 0 is the checkpoint
+  of the first verify. A Loop that passes at the first attempt has only that one,
+  so fork it with `--iteration 0`.
 - The source's snapshot for that iteration must exist (an entry in the
   source's `status.checkpoints`) and be ReadyToUse. Not ready: the Restore
   condition is `False` (reason `RestoreSourceNotReady`) and the operator

@@ -62,7 +62,9 @@ func newForkCommand() *cobra.Command {
 
 The new Loop (the fork) inherits the source Loop's spec (goal, agent,
 verify, delivery, loop, checkpoints) and is seeded from the source Loop's
-checkpoint at the given iteration. The fork runs a normal one-shot Loop
+checkpoint at the given iteration (--iteration, required). Iteration 0 is
+the checkpoint of the first verify, and the only one of a Loop that passes
+at the first attempt. The fork runs a normal one-shot Loop
 (own branch, own deliver, own PR) — it does NOT re-task the source Loop
 (ADR-0003: forks, not re-tasks).
 
@@ -98,7 +100,10 @@ Optional overrides:
 		},
 	}
 	cmd.Flags().StringVar(&sourceLoop, "loop", "", "the SOURCE Loop's name (the Loop whose checkpoint the fork seeds from)")
-	cmd.Flags().IntVar(&iteration, "iteration", 0, "the checkpoint's iteration (the source Loop's status.checkpoints entry; a positive integer)")
+	cmd.Flags().IntVar(&iteration, "iteration", 0, "the checkpoint's iteration (the source Loop's status.checkpoints entry; required; 0 is the first verify's checkpoint)")
+	// Required, because the default 0 is a real checkpoint: without this a
+	// missing flag would fork iteration 0.
+	_ = cmd.MarkFlagRequired("iteration")
 	cmd.Flags().StringArrayVar(&checks, "check", nil, "the fork's acceptance checks (repeatable; when given, replaces spec.verify.acceptanceChecks; a fork WITHOUT --check inherits the source's acceptance checks)")
 	cmd.Flags().StringVar(&goal, "goal", "", "the fork's goal (when given, replaces spec.goal; a fork WITHOUT --goal inherits the source's goal)")
 	return cmd
@@ -121,8 +126,8 @@ func forkLoop(ctx context.Context, dc Deps, ns, forkName, sourceLoop string, ite
 	if sourceLoop == "" {
 		return fmt.Errorf("--loop is required (the SOURCE Loop's name)")
 	}
-	if iteration < 1 {
-		return fmt.Errorf("--iteration must be a positive integer (the checkpoint's iteration)")
+	if iteration < 0 {
+		return fmt.Errorf("--iteration must be 0 or more (the checkpoint's iteration), got %d", iteration)
 	}
 	if dc.Loops == nil {
 		return fmt.Errorf("cli: no Loop client (the real client-go impl is not wired)")

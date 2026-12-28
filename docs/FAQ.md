@@ -50,8 +50,10 @@ the source's spec (goal, agent, verify, delivery, loop, checkpoints) and
 running its own branch, deliver, and PR. Use `kubectl cox fork my-fork
 --loop <source> --iteration 2`, with optional `--check` (replaces the
 acceptance checks) and `--goal` (replaces the goal); without those flags the
-fork inherits them. The source's checkpoint for that iteration must exist and
-be ReadyToUse; the operator defers the restore while the snapshot is not ready
+fork inherits them. A Loop that passed at the first attempt has only the
+checkpoint of iteration 0, so use `--iteration 0` for it. The source's
+checkpoint for that iteration must exist and be ReadyToUse; the operator
+defers the restore while the snapshot is not ready
 (`RestoreSourceNotReady`) and rejects the fork when it is absent
 (`RestoreSourceMissing`), when the snapshot does not carry the source Loop's
 label (`RestoreSourceUntrusted`) — or when the cluster has no VolumeSnapshot

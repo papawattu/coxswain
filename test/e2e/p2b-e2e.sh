@@ -279,7 +279,10 @@ fi
 # 4c. The metering proxy DIALS SUCCESS: drive the agent-shaped request to the
 #     proxy (the runner POSTs $COX_MODEL_BASE_URL/v1/chat/completions; the proxy
 #     service:8080). An in-cluster curl pod (the agent's network position) does
-#     the POST.
+#     the POST. An agent pod gets its DNS from the Loop's own forwarder, and the
+#     netpol blocks the cluster DNS, so the pod has the DNS settings of the sandbox.
+DNS_IP=$(K -n "$NS" get svc "$LOOP-dns" -o jsonpath='{.spec.clusterIP}' 2>/dev/null)
+echo "   the Loop's DNS forwarder: ${DNS_IP:-<none>}"
 K apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -288,6 +291,11 @@ metadata:
   namespace: $NS
   labels: {app.kubernetes.io/component: agent, coxswain.io/loop: $LOOP}
 spec:
+  dnsPolicy: None
+  dnsConfig:
+    nameservers: ["$DNS_IP"]
+    searches: [$NS.svc.cluster.local, svc.cluster.local, cluster.local]
+    options: [{name: ndots, value: "1"}]
   containers:
   - name: curler
     image: $CURL_IMG
@@ -297,7 +305,7 @@ EOF
 K -n "$NS" wait --for=condition=Ready pod/p2b-curler --timeout=120s 2>/dev/null || true
 sleep 2
 HTTP_CODE=$(K -n "$NS" exec p2b-curler -- python -c "
-import urllib.request,json,socket
+import urllib.request,json,socket,sys
 socket.setdefaulttimeout(10)
 req=urllib.request.Request('http://$LOOP-proxy:8080/v1/chat/completions',
   data=json.dumps({'model':'fake','messages':[{'role':'user','content':'hi'}]}).encode(),
@@ -310,8 +318,10 @@ except urllib.error.HTTPError as e:
     open('/tmp/resp.json','wb').write(e.read())
     print(e.code)
 except Exception as e:
+    print(e, file=sys.stderr)
     print(0)
-" 2>/dev/null || echo "000")
+" 2>"$LOG_DIR/curler.err" || echo "000")
+[ ! -s "$LOG_DIR/curler.err" ] || sed 's/^/   curler: /' "$LOG_DIR/curler.err"
 K -n "$NS" exec p2b-curler -- cat /tmp/resp.json 2>/dev/null > "$LOG_DIR/agent-resp.json" || true
 echo "   agent request via proxy -> HTTP $HTTP_CODE"
 [ "$HTTP_CODE" = "200" ] && ok "dial SUCCESS: agent request via the metering proxy returns 2xx from the fake model" || bad "dial: agent request via the proxy returned HTTP $HTTP_CODE (expected 200)"

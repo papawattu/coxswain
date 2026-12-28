@@ -520,13 +520,12 @@ for i in $(seq 1 60); do
     GATE_SUSPENDED=yes
     break
   fi
+  [ "$TR" = "True" ] && break # too late to see it; the times below show the order
   sleep 2
 done
 echo "   tool proxy pod $TOOL_POD (before Ready) sandbox operatingMode observed: $MODE (gate: $GATE_SUSPENDED)"
 if [ "$GATE_SUSPENDED" = "yes" ]; then
   ok "assertion 5a: before the tool proxy pod is Ready the sandbox is Suspended (D41c gate, live)"
-else
-  bad "assertion 5a: the sandbox was not observed Suspended while the tool proxy pod is not Ready (operatingMode=$MODE tool-proxy-Ready=$TR)"
 fi
 READY=""
 for i in $(seq 1 60); do
@@ -558,6 +557,17 @@ echo "   tool proxy running imageID: $TOOL_IMG_ID"
 
 AGENT_POD=$(K -n "$NS" get pods -l "app.kubernetes.io/component=agent,coxswain.io/loop=$LOOP" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
 [ -z "$AGENT_POD" ] && { bad "no agent pod found (the sandbox never ran)"; }
+if [ "$GATE_SUSPENDED" != "yes" ]; then
+  # The tool proxy can be Ready before the first look. The gate held if the agent
+  # pod is not older than that moment (RFC 3339 times in UTC sort as text).
+  TOOL_READY_AT=$(K -n "$NS" get pod "$TOOL_POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' 2>/dev/null)
+  AGENT_MADE_AT=$(K -n "$NS" get pod "$AGENT_POD" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
+  if [ -n "$TOOL_READY_AT" ] && [ -n "$AGENT_MADE_AT" ] && [[ ! "$AGENT_MADE_AT" < "$TOOL_READY_AT" ]]; then
+    ok "assertion 5a: the agent pod was created at $AGENT_MADE_AT, not before the tool proxy pod was Ready at $TOOL_READY_AT (D41c gate)"
+  else
+    bad "assertion 5a: the agent pod (created '$AGENT_MADE_AT') is older than the Ready time of the tool proxy pod ('$TOOL_READY_AT')"
+  fi
+fi
 
 # ===========================================================================
 # CHECK 1: allowed path → 2xx (from the agent pod, COX_TOOL_GH_URL).

@@ -235,6 +235,34 @@ for s in p2 p2b; do
   says '^  nodeName: node-a$' && says '^  hostNetwork: true$' && says '^calls: 10.0.0.1:1$' && pass "$s: the model pod runs on the node of its endpoint" || fail "$s: the model pod runs on the node of its endpoint"
 done
 
+echo "=== the changed waits and checks of p2b, i42 and d41 ==="
+part() { # <script> <first line, a pattern> <last line, a pattern> <K stub>: run that part of the real script
+  {
+    echo "NS=n LOOP=l TOOL_POD=t AGENT_POD=a CURL_IMG=i GATE_SUSPENDED=''"
+    echo 'ok() { echo "PASS: $*"; }; bad() { echo "BAD: $*"; }'
+    echo "K() { $4; }"
+    awk -v a="$2" -v z="$3" '$0 ~ a{p=1} p{print} p&&$0 ~ z{exit}' "$1"
+  } > "$T/part.sh"
+  rm -f "$T/asked"
+  env "T=$T" "PATH=$T/bin:$PATH" bash "$T/part.sh" > "$T/out" 2>&1
+}
+part test/e2e/p2b-e2e.sh '^DNS_IP=' '^EOF$' 'case "$*" in *"get svc l-dns "*) echo 10.0.0.53 ;; *"apply -f -") cat >&2 ;; esac'
+says '^  dnsPolicy: None$' && says '^    nameservers: \["10.0.0.53"\]$' && pass "p2b: the agent-shaped pod asks the Loop's DNS forwarder" || fail "p2b: the agent-shaped pod asks the Loop's DNS forwarder"
+wait_part() { part test/e2e/i42-e2e.sh '^AGENT_POD=""$' 'no Ready agent pod' "$1"; }
+wait_part 'case "$*" in *"get pods"*) echo x >> "$T/asked"; [ "$(wc -l < "$T/asked")" -lt 3 ] || echo agent-1 ;; esac'
+! says BAD && [ "$(wc -l < "$T/asked")" = 3 ] && pass "i42: it waits until the agent pod is there" || fail "i42: it waits until the agent pod is there"
+wait_part 'case "$*" in *"get pods"*) echo agent-1 ;; *" wait "*) return 1 ;; esac'
+says 'BAD: no Ready agent pod' && pass "i42: an agent pod that is never Ready is a failure" || fail "i42: an agent pod that is never Ready is a failure"
+while IFS='|' read -r what made ready want; do
+  part test/e2e/d41-e2e.sh '^if \[ "\$GATE_SUSPENDED" != "yes" \]' '^fi$' "case \"\$*\" in *creationTimestamp*) echo '$made' ;; *lastTransitionTime*) echo '$ready' ;; esac"
+  says "^$want: assertion 5a" && pass "d41 5a: $what" || fail "d41 5a: $what"
+done <<'EOF'
+an agent pod that is newer than the Ready time passes|2026-12-28T10:00:09Z|2026-12-28T10:00:08Z|PASS
+an agent pod that is older fails|2026-12-28T10:00:07Z|2026-12-28T10:00:08Z|BAD
+an unknown agent time fails||2026-12-28T10:00:08Z|BAD
+an unknown Ready time fails|2026-12-28T10:00:09Z||BAD
+EOF
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

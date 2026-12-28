@@ -263,6 +263,25 @@ an unknown agent time fails||2026-12-28T10:00:08Z|BAD
 an unknown Ready time fails|2026-12-28T10:00:09Z||BAD
 EOF
 
+echo "=== p2 changes only the runner image in the operator's arguments ==="
+# The operator exits without --memory-writer-image, so the arguments of the overlay must stay.
+p2_deploy() { # <the runner argument that the overlay has>
+  {
+    echo "E2E_NS=s CTRL_IMG=op:1 RUNNER_IMG=run:1 TMP_OVERLAY='$T' KUSTOMIZE_BIN=overlay"
+    echo "overlay() { echo '- --memory-writer-image=op:1'; echo '- --allow-unenforced'; echo '- $1'; }"
+    echo 'die() { echo "FATAL: $*"; exit 1; }'
+    echo 'K() { echo "K $*" >&2; case "$*" in "apply -f -") cat >&2 ;; esac; }' # the script drops stdout
+    awk '/build config\/dev/{p=1} /rollout status/{exit} p{print}' test/e2e/p2-e2e.sh
+    echo 'echo REACHED'
+  } > "$T/deploy.sh"
+  bash "$T/deploy.sh" > "$T/out" 2>&1
+}
+p2_deploy --runner-image=coxswain-runner:dev
+says '^- --memory-writer-image=op:1$' && says '^- --runner-image=run:1$' && says '^REACHED$' && pass "p2: the overlay is applied with the runner image of this run" || fail "p2: the overlay is applied with the runner image of this run"
+! says '^K .*patch .*"args"' && pass "p2: no patch replaces the arguments" || fail "p2: no patch replaces the arguments"
+p2_deploy --other
+says 'FATAL: .*--runner-image' && ! says '^REACHED$' && pass "p2: an overlay without the runner argument stops the script" || fail "p2: an overlay without the runner argument stops the script"
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

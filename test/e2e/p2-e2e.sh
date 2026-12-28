@@ -307,11 +307,8 @@ docker image prune -f >/dev/null 2>&1 || echo "   (prune failed; continuing)"
 # RunnerImage; isRunner is true only when spec.agent.image == RunnerImage).
 # The P2h Loops' spec.agent.image is $RUNNER_IMG, so the operator's
 # --runner-image must ALSO be $RUNNER_IMG or the agents run 'sleep infinity'
-# (isRunner false). The dev overlay REPLACES the manager container env (the
-# base manifest carried no env before P2b), so the --runner-image flag is
-# added to the overlay's args patch: the script re-applies the dev overlay
-# with the flag set to $RUNNER_IMG (the operator's own knob; a Loop cannot
-# set it).
+# (isRunner false). Step 1 changes that argument in the rendered overlay (the
+# operator's own knob; a Loop cannot set it).
 
 fi
 # ===========================================================================
@@ -327,19 +324,15 @@ TMP_OVERLAY=$(mktemp -d)
 trap 'rc=$?; rm -rf "$TMP_OVERLAY"; rm -f "$LOCK_FILE"; echo; echo "=== P2h run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 cp -r "$REPO_ROOT/config" "$TMP_OVERLAY/config"
 (cd "$TMP_OVERLAY/config/manager" && "$KUSTOMIZE_BIN" edit set image controller="$CTRL_IMG") || die "kustomize set image failed"
-(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/dev | K apply -f -) || die "controller deploy failed"
+# The P2h Loops' spec.agent.image is $RUNNER_IMG; the operator's --runner-image
+# must be the same, or the agents run 'sleep infinity' (isRunner is true only
+# when spec.agent.image == RunnerImage). Only that argument is changed: the
+# operator exits without the others, for example --memory-writer-image (T-154).
+RENDERED=$(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/dev) || die "kustomize build config/dev failed"
+RENDERED=${RENDERED//--runner-image=coxswain-runner:dev/--runner-image=$RUNNER_IMG}
+[[ "$RENDERED" == *"--runner-image=$RUNNER_IMG"* ]] || die "the dev overlay has no --runner-image=coxswain-runner:dev to change"
+printf '%s\n' "$RENDERED" | K apply -f - || die "controller deploy failed"
 K -n "$E2E_NS" set image deploy/coxswain-controller-manager manager="$CTRL_IMG" >/dev/null || die "set image failed"
-# The P2h Loops' spec.agent.image is $RUNNER_IMG; the dev overlay's
-# --runner-image=coxswain-runner:dev (the operator's RunnerImage) must ALSO be
-# $RUNNER_IMG or the agents run 'sleep infinity' (isRunner is true only when
-# spec.agent.image == RunnerImage). The script adds the flag to the dev
-# overlay's args (the operator's own knob; a Loop cannot set it) and rolls.
-# the dev overlay sets --runner-image as the LAST arg; replace it in place
-# (this kubectl has no `kubectl set args` — `set` only has image/env/
-# resources/selector/serviceaccount/subject): patch the arg list directly.
-PATCH='{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--metrics-bind-address=:8443","--leader-elect","--health-probe-bind-address=:8081","--allow-unenforced","--allow-unenforced-network","--runner-image=coxswain-runner:dev"]}]}}}}'
-PATCH=$(printf '%s' "$PATCH" | sed "s#--runner-image=coxswain-runner:dev#--runner-image=$RUNNER_IMG#")
-K -n "$E2E_NS" patch deploy/coxswain-controller-manager -p "$PATCH" >/dev/null || die "set --runner-image arg failed"
 K -n "$E2E_NS" rollout status deploy/coxswain-controller-manager --timeout=180s || die "controller not ready"
 RUNNING_IMAGEID=""
 for i in $(seq 1 60); do

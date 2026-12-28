@@ -69,7 +69,7 @@ func (p *peekWorkspaceReader) Read(ctx context.Context, loop, path string) (stri
 	// pod never collides with a new one. The container is hardened: non-root,
 	// read-only rootfs, drop all caps, seccomp (runs in restricted namespaces).
 	// It runs as UID 65532 (the coxswain non-root UID the controller uses for
-	// the agent/verify/deliver pods — internal/controller/loop_controller.go
+	// the agent/verify/deliver pods — internal/controller/loop_agent_pod.go
 	// nonRootUID, loop_deliver_job.go deliverNonRootUID) so it can read the
 	// workspace files, which are written by that same UID.
 	manifest := fmt.Sprintf(`apiVersion: v1

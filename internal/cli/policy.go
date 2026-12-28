@@ -80,11 +80,11 @@ func newPolicySuggestCommand() *cobra.Command {
 				return err
 			}
 			if dropped > 0 {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the learn summary is incomplete: it dropped %d record(s) at its bound; the candidate may be missing allows\n", dropped)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the learn summary is incomplete: records were dropped at a limit at least %d time(s); the candidate may be missing allows\n", dropped)
 			}
 			err = suggestPolicy(strings.NewReader(records), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], namespaceOf(), name)
 			if dropped > 0 && errors.Is(err, errNoAuditRecords) {
-				return fmt.Errorf("the learn summary of Loop %s/%s is incomplete: the operator had no room for its records and dropped %d; the agent did use things that a policy must allow, so run the Loop again when fewer learn-mode Loops are active", namespaceOf(), args[0], dropped)
+				return fmt.Errorf("the learn summary of Loop %s/%s is incomplete: the operator had no room for its records and dropped records at least %d time(s); the agent did use things that a policy must allow, so run the Loop again when fewer learn-mode Loops are active", namespaceOf(), args[0], dropped)
 			}
 			return err
 		},

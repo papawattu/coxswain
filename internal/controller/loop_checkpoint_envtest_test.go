@@ -609,9 +609,8 @@ var _ = Describe("B1: workspace checkpoints (PLAN-BETA)", func() {
 		loop := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
 		// Seed the status with 6 hand-built checkpoints (iterations 1..4 are
-		// NOT milestones — a hand-built fixture that exercises the GC path
-		// the operator's writer never produces on its own; iterations 5 and 6
-		// ARE milestones).
+		// NOT milestones, like the checkpoints of failed verifies; iterations 5
+		// and 6 ARE milestones).
 		for i := 1; i <= 6; i++ {
 			at := metav1.Now()
 			loop.Status.Checkpoints = append(loop.Status.Checkpoints, coxv1alpha1.CheckpointStatus{

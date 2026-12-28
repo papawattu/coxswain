@@ -109,7 +109,7 @@ func TestStableFilePathMatchesTheOldRule(t *testing.T) {
 // TestCollapseFileDirsKeepsRelativeTargets (T-164): KubeArmor reports relative
 // paths too, for example for SYS_FCHOWNAT. The old code did not return for one.
 func TestCollapseFileDirsKeepsRelativeTargets(t *testing.T) {
-	in := map[string]int{"x": 1, "pipe:[12345]": 2, "repo.git/objects/1d": 3, "./.coxswain/memory": 4, "..": 5, "..2026": 9, "": 6, "/": 7, "/a": 8}
+	in := map[string]int{"x": 1, "pipe:[12345]": 2, "repo.git/objects/1d": 3, "./.coxswain/memory": 4, "..": 5, "..2026": 9, "a/b/..1/c": 1, "": 6, "/": 7, "/a": 8}
 	for i := range 6 {
 		in[fmt.Sprintf("info/%d", i)] = 1
 		in[fmt.Sprintf("/busy/%d", i)] = 1

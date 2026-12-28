@@ -1,15 +1,20 @@
 # Phase 9: Adoption (D130's second half)
 
-> **Status:** IN PROGRESS (updated 2026-12-27). No "Done when" box is ticked yet.
+> **Status:** IN PROGRESS (updated 2026-12-28). A2 is done. The other "Done when"
+> boxes are open.
 > - **A0:** the first todo-app run (T-113, kind-ref) ended without a PR. The
->   re-run is T-120. It waits for T-119 and the guardrail fixes.
+>   re-run is T-120. The guardrail fixes are merged (#711, #714). T-120 still waits
+>   for the review verdict on T-119.
 > - **A0.1:** the procedure and sample exist (T-110, #686). Defects D1 to D6 are
->   specified in `docs/specs/dogfood-guardrail-defects.md`. The run on the live
->   homelab cluster is still owed.
+>   fixed on main (`docs/specs/dogfood-guardrail-defects.md`), not in a release yet.
+>   The run on the live homelab cluster is still owed.
 > - **A0.2:** the homelab operator runs v0.3.10 since 2026-12-24. Its RBAC proof
 >   (T-125) and the compile probe on that version (T-126) are still owed.
-> - **A2:** ready to start on v0.3.10 (T-106).
-> - **A3:** waits for A2's proof (D159).
+> - **A2:** done on v0.3.10 (T-106, #725). The proof is `docs/QUICKSTART-PROOF.md`:
+>   one run, on amd64, without network enforcement.
+> - **A3:** the draft is `docs/CNCF-LANDSCAPE.md` (T-127, #729). It cannot be
+>   submitted yet: the landscape asks for 300 GitHub stars and a logo, and this repo
+>   has neither. D159 is open.
 >
 > This is the "After Phase 8: adoption"
 > track from `docs/PLAN-PHASE8.md:119-123`, written as its own plan per the
@@ -303,9 +308,9 @@ is recorded in-tree.
       captured in `.samples/dogfood-real-<TS>/`.
 - [ ] A1: `docs/ADOPTION-DEFECTS.md` exists; every P1 defect has a slice
       merged; the defect that spawned the slice is re-run and gone.
-- [ ] A2: a fresh cluster built solely from `docs/QUICKSTART.md` reaches a
+- [x] A2: a fresh cluster built solely from `docs/QUICKSTART.md` reaches a
       completed Loop; transcript in `docs/QUICKSTART-PROOF.md` matches the doc;
-      result added to the canary note.
+      result added to the canary note. (T-106, #725, `2931c4a`)
 - [ ] A3: CNCF landscape entry submitted by the owner; URL recorded in
       `docs/OPERATOR.md`.
 - [ ] No open P1 defects; the dogfood window is closed.

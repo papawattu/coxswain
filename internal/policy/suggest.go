@@ -193,8 +193,12 @@ func execAllowable(p string) bool {
 //     internal/controller/loop_memory_writer_job.go): the lesson files are
 //     named by a content hash, so /memory/<hash>.txt becomes /memory/.
 //
-// Any other path is returned unchanged.
+// Any other path is returned unchanged, also a relative one: its directory is
+// not known (T-164).
 func stableFilePath(p string) string {
+	if !path.IsAbs(p) {
+		return p
+	}
 	const dots = "/.."
 	for from := 0; ; {
 		i := strings.Index(p[from:], dots)

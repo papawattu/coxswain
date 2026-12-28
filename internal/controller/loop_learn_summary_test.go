@@ -489,12 +489,12 @@ func TestLearnSummaryCompactTimeIsPerEntry(t *testing.T) {
 }
 
 // TestLearnSummaryCompactEndsForAnyTarget (T-164): the agent chooses the text of
-// a target. The compaction ends without a panic, keeps each count, and a
-// relative target stays one record of its own.
+// a target. The compaction and the count step end without a panic, and a
+// relative target stays one record of its own with its count.
 func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 	targets := []string{
 		"x", "pipe:[12345]", "socket:[1]", "a/b/c", ".", "..", "../a", "./a", "", "/", "//",
-		"/a/../b", "/a//b/", "a\nb", "/a b", "\xff/\xfe", "/\xff/\xfe",
+		"/a/../b", "/a//b/", "a\nb", "/a b", "\xff/\xfe", "/\xff/\xfe", "a/b/..1/c",
 	}
 	rng := rand.New(rand.NewPCG(164, 4))
 	for range 2000 {
@@ -508,7 +508,7 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 	targets = slices.Compact(targets)
 	recs := make([]alerts.Record, 0, len(targets))
 	for _, target := range targets {
-		recs = append(recs, learnSummaryTestRecord(target, 1, "2026-12-28T10:00:00Z"))
+		recs = append(recs, learnSummaryTestRecord(target, 3, "2026-12-28T10:00:00Z"))
 	}
 	done := make(chan []alerts.Record, 1)
 	panicked := make(chan any, 1)
@@ -518,7 +518,10 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 				panicked <- p
 			}
 		}()
-		done <- compactLearnFileRecords(recs, "l1")
+		merged := compactLearnFileRecords(recs, "l1")
+		half := len(recs) / 2
+		setLearnFileCounts(merged, recs[:half], recs[half:])
+		done <- merged
 	}()
 	select {
 	case p := <-panicked:
@@ -526,13 +529,13 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the compaction does not end")
 	case out := <-done:
-		kept := map[string]bool{}
+		kept := map[string]int64{}
 		for _, rec := range out {
-			kept[rec.Target] = true
+			kept[rec.Target] = rec.Count
 		}
 		for _, target := range targets {
-			if !strings.HasPrefix(target, "/") && !kept[target] {
-				t.Errorf("the relative target %q has no record of its own", target)
+			if !strings.HasPrefix(target, "/") && kept[target] != 3 {
+				t.Errorf("the relative target %q has count %d in a record of its own, want 3", target, kept[target])
 			}
 		}
 	}

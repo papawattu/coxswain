@@ -369,3 +369,95 @@ func TestFork_CheckOverride_Mutation(t *testing.T) {
 		t.Errorf("the created Loop (--check)'s spec.verify.preset is %v, want go (the source's preset — the rest of verify is KEPT)", verify["preset"])
 	}
 }
+
+// runForkCommand runs the real `cox fork` command (flag parsing included)
+// against a fake client that holds the source Loop loop1.
+func runForkCommand(t *testing.T, args ...string) (*fakeLoopClient, string, error) {
+	t.Helper()
+	fc := newFakeLoopClient()
+	fc.setLoop(makeLoop("Succeeded", 0))
+	currentDeps = Deps{Loops: fc}
+	t.Cleanup(func() { currentDeps = Deps{} })
+
+	cmd := newForkCommand()
+	out := new(bytes.Buffer)
+	cmd.SetOut(out)
+	cmd.SetErr(out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return fc, out.String(), err
+}
+
+// T-153: iteration 0 is the first verify's checkpoint, and the only one of a
+// Loop that passes at the first attempt. The created Loop must carry
+// spec.forkOf.iteration: 0, because the CRD requires the field.
+func TestFork_IterationZero(t *testing.T) {
+	fc, out, err := runForkCommand(t, "my-fork", "--loop", "loop1", "--iteration", "0")
+	if err != nil {
+		t.Fatalf("cox fork --iteration 0: %v (output: %s)", err, out)
+	}
+	if len(fc.creates) != 1 {
+		t.Fatalf("the fork Loop was applied via Create %d time(s), want exactly 1", len(fc.creates))
+	}
+	// Check the JSON, which is what the API server receives.
+	raw, err := json.Marshal(fc.creates[0])
+	if err != nil {
+		t.Fatalf("marshal the created Loop: %v", err)
+	}
+	var got struct {
+		Spec struct {
+			ForkOf struct {
+				Loop      string `json:"loop"`
+				Iteration *int   `json:"iteration"`
+			} `json:"forkOf"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal the created Loop: %v", err)
+	}
+	if got.Spec.ForkOf.Loop != "loop1" {
+		t.Errorf("spec.forkOf.loop is %q, want loop1", got.Spec.ForkOf.Loop)
+	}
+	switch it := got.Spec.ForkOf.Iteration; {
+	case it == nil:
+		t.Errorf("spec.forkOf.iteration is absent, want 0: %s", raw)
+	case *it != 0:
+		t.Errorf("spec.forkOf.iteration is %d, want 0", *it)
+	}
+}
+
+// T-153: a refused --iteration creates no Loop, and the error says what is
+// wrong. A missing flag must not fork iteration 0, which is the flag's default.
+func TestFork_IterationRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "negative",
+			args: []string{"my-fork", "--loop", "loop1", "--iteration", "-1"},
+			want: []string{"--iteration must be 0 or more", "-1"},
+		},
+		{
+			name: "not given",
+			args: []string{"my-fork", "--loop", "loop1"},
+			want: []string{"required", "iteration"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc, out, err := runForkCommand(t, tc.args...)
+			if err == nil {
+				t.Fatalf("cox fork was accepted, want an error (output: %s)", out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("the error is %q, want it to contain %q", err, w)
+				}
+			}
+			if len(fc.creates) != 0 {
+				t.Errorf("cox fork created %d Loop(s), want 0", len(fc.creates))
+			}
+		})
+	}
+}

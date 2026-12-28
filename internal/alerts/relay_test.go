@@ -1437,7 +1437,7 @@ func TestRelayReattachGapSkipsPreBoundaryOutOfOrder(t *testing.T) {
 // the latch's final state (still Gap, by design).
 //
 // Mutation (T-67 AC4(b)): suppress the degraded call unconditionally (the gap
-// never latches) → the gap outcome line is missing and this FAILS.
+// never latches) → the holder is Healthy after the gap line and this FAILS.
 func TestRelayReattachGapThenResyncAtNextAttach(t *testing.T) {
 	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	t1, t2, t3, t4 := base.Add(time.Second), base.Add(2*time.Second), base.Add(3*time.Second), base.Add(4*time.Second)
@@ -1449,6 +1449,9 @@ func TestRelayReattachGapThenResyncAtNextAttach(t *testing.T) {
 		{lines: []string{a, l}},
 		{lines: []string{c}},
 		{lines: []string{c, d}},
+		// Never closed: held until ctx ends. Without it the source repeats
+		// [c, d], a correct second resync that a late log read counts (T-139).
+		{gate: make(chan struct{})},
 	}}
 	relay := f62NewRelay(src)
 	lg, logBuf := v1LogBuffer()

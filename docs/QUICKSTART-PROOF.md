@@ -119,10 +119,12 @@ Sections 6 to 9 did not run either. None of them is needed for the first Loop:
 | 8, model timeout and tuning | settings for slow models; the first Loop uses the defaults |
 | 9, Calico and KubeArmor VM | a different setup, on its own VM and cluster |
 
-Section 9 probably does not work at `v0.3.10` as written. Its sample,
-`config/samples/loop-d61-proof.yaml`, uses the default preset, and its goal
-creates `go.mod` and a test. So `TamperedVerify` is expected, as in the first run
-below. This was not tested.
+The sample of section 9, `config/samples/loop-d61-proof.yaml`, does not work at
+`v0.3.10`. It uses the default preset, and its goal creates `go.mod` and a test.
+On 2026-12-27 a Loop with its spec ended as `Failed` with the reason
+`TamperedVerify`, as in the first run below. With `preset: none`, which the
+sample on `main` now sets, one Loop succeeded. Both ran on another kind cluster
+with `v0.3.10`, so the setup of section 9 itself is still not tested.
 
 ## Transcript
 

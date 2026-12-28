@@ -169,35 +169,52 @@ func checkpointNameShapeOK(loop *coxv1alpha1.Loop, cp coxv1alpha1.CheckpointStat
 // checkpointName produces for this Loop AND name a VolumeSnapshot labelled
 // for this Loop (newVolumeSnapshotObj sets loopLabelKey).
 //
-// For a trusted entry it also returns the UID of the snapshot it read, so that a
-// delete can be limited to that object (I123). A failed read is logged here,
-// once for every caller; each caller then makes no decision (I49).
-func (r *LoopReconciler) checkpointEntryTrusted(ctx context.Context, loop *coxv1alpha1.Loop, cp coxv1alpha1.CheckpointStatus) (checkpointTrust, types.UID) {
+// For a trusted entry it also returns the snapshot it read, so that a delete can
+// be limited to what was checked (I123); otherwise the snapshot is nil. A failed
+// read is logged here, once for every caller; each caller then makes no decision
+// (I49).
+func (r *LoopReconciler) checkpointEntryTrusted(ctx context.Context, loop *coxv1alpha1.Loop, cp coxv1alpha1.CheckpointStatus) (checkpointTrust, *unstructured.Unstructured) {
 	if !checkpointNameShapeOK(loop, cp) {
-		return checkpointForeign, ""
+		return checkpointForeign, nil
 	}
 	snap := &unstructured.Unstructured{}
 	snap.SetGroupVersionKind(volumeSnapshotGVK)
 	if err := r.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: cp.Name}, snap); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return checkpointGone, ""
+			return checkpointGone, nil
 		}
 		logf.FromContext(ctx).Error(err, "Could not read the checkpoint VolumeSnapshot to check its owner; no decision is made and the read is retried",
 			"snapshot", cp.Name, "loop", loop.Name)
-		return checkpointUnknown, ""
+		return checkpointUnknown, nil
 	}
 	if snap.GetLabels()[loopLabelKey] != loop.Name {
-		return checkpointForeign, ""
+		return checkpointForeign, nil
 	}
-	return checkpointTrusted, snap.GetUID()
+	return checkpointTrusted, snap
 }
 
 // deleteCheckedSnapshot deletes a VolumeSnapshot only while it is still the
-// object with the given UID, the one whose owner was checked. A snapshot that
-// took over the name in between is left alone: the apiserver answers Conflict
-// (I123).
-func (r *LoopReconciler) deleteCheckedSnapshot(ctx context.Context, snap *unstructured.Unstructured, uid types.UID) error {
+// object whose owner was checked (the same UID). A snapshot that took over the
+// name in between is left alone: the apiserver answers Conflict (I123).
+func (r *LoopReconciler) deleteCheckedSnapshot(ctx context.Context, snap *unstructured.Unstructured) error {
+	uid := snap.GetUID()
 	return r.Delete(ctx, snap, client.Preconditions{UID: &uid})
+}
+
+// deleteUnchangedSnapshot deletes a VolumeSnapshot only while it is still the
+// version that was read (the same UID and resourceVersion). A fork can label the
+// snapshot after the read: the apiserver then answers Conflict, and the snapshot
+// stays (T-148).
+func (r *LoopReconciler) deleteUnchangedSnapshot(ctx context.Context, snap *unstructured.Unstructured) error {
+	uid, version := snap.GetUID(), snap.GetResourceVersion()
+	return r.Delete(ctx, snap, client.Preconditions{UID: &uid, ResourceVersion: &version})
+}
+
+// forkRetained reports whether a fork marked the VolumeSnapshot as still needed
+// (markForkRetentionLabel). The value does not matter.
+func forkRetained(snap *unstructured.Unstructured) bool {
+	_, ok := snap.GetLabels()[forkRetainedSnapshotLabelKey]
+	return ok
 }
 
 // newVolumeSnapshotObj returns an unstructured VolumeSnapshot for the Loop's
@@ -728,12 +745,15 @@ func (r *LoopReconciler) checkpointEntriesForCreate(ctx context.Context, loop *c
 // per reconcile and a failed delete is retried next reconcile).
 //
 // The keep-set (B1 retention): a checkpoint is kept when it is a milestone
-// OR it is in the last checkpointRetention entries. In B1 every checkpoint
-// is a milestone, so the keep-set is every checkpoint (nothing is GC'd in
-// B1) — the milestone flag is explicit in the API so B2's restore/fork can
-// distinguish. The GC path (delete + status-entry removal) is exercised by
-// the mutation test and a status with a non-milestone entry (a hand-built
-// fixture, since B1's writer never produces one).
+// OR it is in the last checkpointRetention entries. A checkpoint is a milestone
+// when its verify passed (verifyMilestone). A failed verify also gets a
+// checkpoint, which is not a milestone, so a Loop with several failed verifies
+// has entries to clean up.
+//
+// Outside the keep-set, a snapshot with the fork-of label also stays, with its
+// entry, because a fork still needs it (T-148). That needs no requeue: removing
+// the label is a change to the snapshot, and the VolumeSnapshot watch then
+// reconciles this Loop.
 func (r *LoopReconciler) applyCheckpointRetention(ctx context.Context, loop *coxv1alpha1.Loop) (changed bool, requeue bool) {
 	kept := keepCheckpoints(loop.Status.Checkpoints)
 	if len(kept) == len(loop.Status.Checkpoints) {
@@ -760,7 +780,7 @@ func (r *LoopReconciler) applyCheckpointRetention(ctx context.Context, loop *cox
 		// sees it; this switch stays as the GC's own guard, because
 		// applyCheckpointRetention is also the path a hand-built status list
 		// reaches.)
-		trust, uid := r.checkpointEntryTrusted(ctx, loop, cp)
+		trust, snap := r.checkpointEntryTrusted(ctx, loop, cp)
 		switch trust {
 		case checkpointForeign:
 			// Drop the forged/foreign entry (so it cannot wedge the GC or the
@@ -779,14 +799,16 @@ func (r *LoopReconciler) applyCheckpointRetention(ctx context.Context, loop *cox
 			requeue = true
 			continue
 		}
-		// GC this checkpoint's VolumeSnapshot (the class name is irrelevant
-		// for a delete — it addresses the object by name and UID).
-		snap := newVolumeSnapshotObj(loop, cp.Name, "")
-		if err := r.deleteCheckedSnapshot(ctx, snap, uid); err != nil && !isNotFound(err) {
+		if forkRetained(snap) {
+			rebuilt = append(rebuilt, cp) // a fork still needs this snapshot
+			continue
+		}
+		if err := r.deleteUnchangedSnapshot(ctx, snap); err != nil && !isNotFound(err) {
 			// A delete failure (other than NotFound) is surfaced + requeued
 			// (the GC retries next reconcile; the status entry is kept so
 			// the GC is not lost). That includes a Conflict: the snapshot was
-			// replaced after the check, so the next pass checks the new one.
+			// replaced or changed after the check, for example labelled by a
+			// fork, so the next pass checks it again.
 			logf.FromContext(ctx).Error(err, "checkpoint GC: delete VolumeSnapshot failed; retrying",
 				"snapshot", cp.Name, "loop", loop.Name)
 			rebuilt = append(rebuilt, cp)
@@ -946,10 +968,10 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		// b2ApplyRestoreStep's ready-branch), after which the source's GC is
 		// free to delete the snapshot (the fork's PVC is self-sufficient).
 		// A snapshot WITHOUT the label is deleted (B1 unchanged).
-		if _, ok := item.GetLabels()["coxswain.wattu.com/fork-of"]; ok {
+		if forkRetained(item) {
 			continue // a fork still needs this snapshot: skip it
 		}
-		delErr := r.deleteCheckedSnapshot(ctx, item, item.GetUID())
+		delErr := r.deleteCheckedSnapshot(ctx, item)
 		if apierrors.IsConflict(delErr) {
 			// The snapshot was replaced after the list was read (I123): keep the
 			// finalizer, so that the next pass lists the snapshots again and
@@ -1003,7 +1025,7 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 	// removed).
 	remaining := 0
 	for i := range list.Items {
-		if _, ok := list.Items[i].GetLabels()["coxswain.wattu.com/fork-of"]; !ok {
+		if !forkRetained(&list.Items[i]) {
 			remaining++
 		}
 	}

@@ -22,9 +22,9 @@ package controller
 // The ConfigMap is <loop>-learn-summary in the Loop's namespace. It carries:
 //   - records.jsonl: one alerts.WriteRecord JSON line per distinct record,
 //     sorted by alerts.LearnKey (the relay's own key).
-//   - dropped: the maximum dropped count ever observed (monotonically
-//     non-decreasing; records trimmed at the 900 KiB size bound here add
-//     to it).
+//   - dropped: how many times a record was dropped, at least: the relay's
+//     count at its memory limits plus the records trimmed at the 900 KiB size
+//     bound here. It never decreases.
 //
 // The ConfigMap is updated (not re-created) on every reconcile for a
 // learn-mode Loop. The resolved policy decides the mode (every referenced
@@ -196,8 +196,14 @@ func (r *LoopReconciler) mergeIntoLearnSummaryCM(ctx context.Context, loop *coxv
 	}
 	existingDropped := existingDroppedField(existingCM)
 	merged := compactLearnFileRecords(mergeLearnRecords(existing, recs), loop.Name)
+	setLearnFileCounts(merged, existing, recs)
 	boundRecs, boundDropped := boundLearnRecords(merged, learnSummarySizeBoundBytes)
-	dropped := maxDroppedInt64(existingDropped, maxDroppedInt64(newDropped, boundDropped))
+	// The relay refused other records than the ones that do not fit here, so the
+	// two counts add up. Each save counts the same records again, so the saved
+	// number is not added. After an operator restart or a retry of the Loop the
+	// relay counts from 0 and the larger number stays, so the number is a lower
+	// limit (T-156).
+	dropped := max(existingDropped, newDropped+boundDropped)
 	return r.upsertLearnSummaryCM(ctx, loop, cmName, map[string]string{
 		learnSummaryRecordsKey: renderLearnRecordsJSONL(boundRecs),
 		learnSummaryDroppedKey: strconv.FormatInt(dropped, 10),
@@ -301,10 +307,8 @@ func mergeLearnRecords(existing, new_ []alerts.Record) []alerts.Record {
 // the Count is the SUM of the originals' counts (not the number of originals:
 // the merged input holds the ConfigMap's existing records whose counts are
 // already summed, and counting records would reset them to 1 on every write),
-// and the Time the latest of the originals that compacted into it: a raw
-// target either IS an entry or compacts into the nearest ancestor entry on
-// its path.Dir walk (a compacted entry always ends in "/"), so /a/b never
-// matches the sibling entry /a/bc. Process and egress records pass through
+// and the Time the latest of the originals that compacted into it, by the
+// entry that policy.CompactFileEntries gives for each target. Process and egress records pass through
 // unchanged. If the records carry no File records, the input is returned
 // as-is.
 func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Record {
@@ -361,6 +365,53 @@ func compactLearnFileRecords(recs []alerts.Record, loopName string) []alerts.Rec
 	}
 	sortByLearnKey(out)
 	return out
+}
+
+// isLearnFile reports whether the record is a kubearmor operation=File record.
+func isLearnFile(rec *alerts.Record) bool {
+	return rec.Source == alerts.SourceKubeArmor && strings.HasPrefix(rec.Detail, "operation=File")
+}
+
+// setLearnFileCounts sets the count of each File record in merged to the larger
+// of the ConfigMap's count and the relay's count for that entry. The relay's
+// counts are cumulative, so their sum with a directory entry of an earlier save
+// would count the same records again at every save (T-156).
+func setLearnFileCounts(merged, existing, recs []alerts.Record) {
+	entries := map[string]*alerts.Record{}
+	for i := range merged {
+		if isLearnFile(&merged[i]) {
+			merged[i].Count = 0
+			entries[merged[i].Target] = &merged[i]
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+	// The same targets as in compactLearnFileRecords, so they have the same
+	// entries.
+	targets := make(map[string]int, len(existing)+len(recs))
+	for _, side := range [][]alerts.Record{existing, recs} {
+		for i := range side {
+			if isLearnFile(&side[i]) {
+				targets[side[i].Target] = 1
+			}
+		}
+	}
+	_, entryOf := policy.CompactFileEntries(targets)
+	for _, side := range [][]alerts.Record{existing, recs} {
+		sums := make(map[string]int64, len(entries))
+		for i := range side {
+			if isLearnFile(&side[i]) {
+				// A stored count of 0 means 1.
+				sums[entryOf[side[i].Target]] += max(side[i].Count, 1)
+			}
+		}
+		for target, sum := range sums {
+			if entry, ok := entries[target]; ok {
+				entry.Count = max(entry.Count, sum)
+			}
+		}
+	}
 }
 
 // boundLearnRecords trims the records so the rendered records.jsonl fits the
@@ -551,14 +602,6 @@ func (r *LoopReconciler) emitLearnSummaryEvent(loop *coxv1alpha1.Loop, err error
 	}
 	r.Recorder.Eventf(loop, corev1.EventTypeWarning, "LearnSummaryWriteFailed",
 		"could not persist the learn summary: %v", err)
-}
-
-// maxDroppedInt64 returns the larger of two int64s.
-func maxDroppedInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // forgetAuditState is the D119 step 2 deleting-path step: forget the deleted

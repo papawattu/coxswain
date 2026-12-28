@@ -681,6 +681,9 @@ flag (when given) replaces the fork's goal (`spec.goal`); a fork WITHOUT
 - The operator restores the fork's OWN workspace PVC from the source's
   checkpoint snapshot at the fork's start (the controller's `spec.forkOf`
   handling).
+- `--iteration` is required and takes 0 or more. Iteration 0 is the checkpoint
+  of the first verify. A Loop that passes at the first attempt has only that one,
+  so fork it with `--iteration 0`.
 - The source's snapshot for that iteration must exist (an entry in the
   source's `status.checkpoints`) and be ReadyToUse. Not ready: the Restore
   condition is `False` (reason `RestoreSourceNotReady`) and the operator
@@ -1112,14 +1115,18 @@ ssh <vm> "
 ### Step 8: Run a Loop and verify both gates
 
 ```bash
-# config/samples/loop-d61-proof.yaml is the Loop this section's evidence was
-# taken from: spec.agent.modelEndpoint is the VM's vLLM, spec.workspace.repo is
-# the sandbox repo, and the two Secrets it names are the ones Step 7 creates.
+# In config/samples/loop-d61-proof.yaml, spec.agent.modelEndpoint is the VM's
+# vLLM, spec.workspace.repo is the sandbox repo, and the two Secrets it names
+# are the ones Step 7 creates.
 # If you are not the maintainer: change spec.workspace.repo to a repo your
 # git-cred token can push to, and spec.agent.endpointSecretRef /
 # spec.agent.modelEndpoint to your model backend BEFORE applying; the last two
 # are immutable, so a Loop created with the wrong endpoint must be deleted and
-# re-created. The file's exact values are the ones §9's evidence run used.
+# re-created. This section's evidence run used the same spec without the
+# `preset: none` line. With today's default preset the sample fails with
+# TamperedVerify; the comment in the file says what `preset: none` gives up.
+# If the Loop succeeds, it closes the open PRs of earlier Loops with the same
+# name in that repo.
 scp config/samples/loop-d61-proof.yaml <vm>:/tmp/loop-d61-proof.yaml
 ssh <vm> "
   kubectl --context kind-coxswain-ref apply -f /tmp/loop-d61-proof.yaml

@@ -1,6 +1,9 @@
 # The learn summary needs a size limit, and long hosts must not reach it
 
-**Status:** ready to build. P1. It must merge before the next release.
+**Status:** accepted, not in a release yet. P1. Slice A (decisions 1, 2 and 6): T-141,
+#731, `135fce4`. Slice B (the rest): T-136, #741, `3ee48b3`. Two things are left: one
+missing spec (T-162), and the release notes and the v0.3.10 notice of criterion 14.
+**Amended:** 2026-12-28, after the T-136 rehearsal. See "Amendment".
 **Origin:** the reviewer's bug report of 2026-12-27.
 **Related:** `docs/specs/t128-index-cap.md` limits a different store in the same
 relay. Build this one after it, because both change `internal/alerts/relay.go`.
@@ -60,7 +63,7 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
 3. **The relay does not trust the source.** KubeArmor records and records from an
    older proxy can also be long. The limits in decisions 4 to 6 apply to every
    record.
-4. **The summary has a limit in bytes.** It is 8 MiB for one Loop and 32 MiB for all
+4. **The summary has a limit in bytes.** It is 8 MiB for one Loop and 24 MiB for all
    Loops together. The limit of 20,000 records stays. A new record that would pass
    any limit is dropped and counted in `dropped`, as today. A record that is
    already in the summary still gets its count and time updated.
@@ -70,7 +73,9 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
    has been resolved once, and records are kept in that time. When the policy says
    that a Loop is not in learn mode, the operator frees the records and stops
    collecting. If the Loop moves to learn mode later, collecting starts then. Saving to
-   the ConfigMap follows the same rule.
+   the ConfigMap follows the same rule. There is one exception: a learn-mode Loop
+   with no records but with drops gets a ConfigMap that says so. A Loop with no records
+   and no drops still gets none. Records that are already saved stay.
 6. **A condition message shows at most 512 bytes of a target.** It cuts between
    characters and ends with `...[cut]`. The operator's audit line keeps the target it
    received.
@@ -83,10 +88,31 @@ Nobody has reproduced an operator kill or a failed status update on a cluster.
    empty summary, which is merged into the ConfigMap as today.
 8. **A refused long host never enters the summary.** The relay counts a
    `host-too-long` record as blocked but does not keep it. Otherwise
-   `cox policy suggest` would offer the cut name as a network allow.
+   `cox policy suggest` would offer the cut name as a network allow. `suggest -f` also
+   skips these records in a file, and says how many it skipped. That text does not go to
+   the output that holds the policy.
 
-The byte limits are my choice, not a measurement. If criterion 5 cannot be met with
-them, send me the numbers and I will change them.
+The limit for one Loop is my choice, not a measurement. The total comes from the
+rehearsal, see "Amendment". If criterion 5 cannot be met, send me the numbers. Do not
+lower a limit without asking.
+
+## Amendment (2026-12-28)
+
+The first text had a total of 32 MiB. builder-1 rehearsed criterion 5 on kind. The
+limit for the peak is 110 MiB.
+
+| Total | `GOMEMLIMIT` | Peak resident memory of the manager |
+|---|---|---|
+| 32 MiB | 70MiB | 119.8 MiB |
+| 32 MiB | 58MiB | 116.8 MiB |
+| 32 MiB, with a save that copies less | 60MiB | 110.2 MiB |
+| 24 MiB, scratch commit `ece46da` | 60MiB | 104.1, 104.3 and 104.7 MiB |
+
+So the total is now 24 MiB. That is room for three full summaries at the same time. These
+runs are a rehearsal.
+
+The proof is three runs on the final commit `d86f15a`, with 24 MiB and 60MiB. The peaks
+were 104.5, 104.3 and 104.8 MiB, with no restart. Evidence: `.samples/t136/`.
 
 ## Acceptance criteria
 
@@ -101,20 +127,26 @@ them, send me the numbers and I will change them.
 3. **One Loop is limited.** 20,000 distinct records with 4 KiB targets go to one Loop.
    Its summary stays at or below 8 MiB. `dropped` equals the number refused.
 4. **All Loops are limited.** Ten Loops each receive records up to their own limit. The
-   total stays at or below 32 MiB. When one Loop is deleted, its share is free again
+   total stays at or below 24 MiB. When one Loop is deleted, its share is free again
    for the others.
 5. **The operator survives a full summary.** On kind, four Loops in learn mode each send
    at least 20,000 CONNECT requests with distinct 253-byte hosts, which fills the total
    limit. The Loops reconcile while it is full, because a reconcile copies and merges the
    summary. The manager keeps its 128Mi limit and does not restart. Its peak resident
    memory, for the whole process, is at most 110 MiB. The evidence gives the command and
-   its output. The builder may set `GOMEMLIMIT` to meet this.
+   its output. The proof is three runs on the final commit, each with a new manager pod
+   and each at or below 110 MiB. `GOMEMLIMIT` is set in `install.yaml` and in the Helm
+   chart, with a comment that says why. `docs/OPERATOR.md` says that whoever changes the
+   memory limit must change it too.
 6. **Size means memory.** The byte count includes the key and every text field of the
    record. The PR compares the count with the measured heap for 40-byte and 4 KiB
    targets.
 7. **Ordinary learning is unchanged.** 20,000 records with 40-byte targets are handled
    as today, or the PR gives the number dropped and asks me. The existing learn
-   summary specs pass unchanged.
+   summary specs keep their assertions. Only the setup of the envtest specs may change, so
+   that the Loop references an auditOnly or an enforcing policy. The specs in
+   `internal/alerts` pass unchanged. `TestIsLearnModeGatesOnPolicyEnforcedCondition` may
+   go together with `isLearnMode`; mutation (g) then fails a named new spec.
 8. **No learn record is lost at the start or in an engine problem.** Records that arrive
    before the policy is resolved are in the `<loop>-learn-summary` ConfigMap later. A
    learn-mode Loop whose condition goes `AuditOnly`, `EngineUnavailable`, `AuditOnly`
@@ -143,13 +175,17 @@ them, send me the numbers and I will change them.
     explains the log line and `host-too-long`. The next release notes name the defect,
     and the v0.3.10 page gets the notice that the release rules ask for (D136). The
     notice goes up when the release with the fix is published.
-15. **A finished Loop frees its share.** Four learn-mode Loops with full summaries
-    finish. After their records are saved, a fifth Loop can use its full 8 MiB. Specs
+15. **A finished Loop frees its share.** Three learn-mode Loops with full summaries
+    finish. After their records are saved, a fourth Loop can use its full 8 MiB. Specs
     also cover a failed save, which keeps the records until a later save works, and a
     ConfigMap name that another object owns.
 16. **A refused long host is not suggested.** A `host-too-long` record raises the blocked
     count and is not in the summary. The spec covers a long host and a short host with a
-    300-byte port.
+    300-byte port. Another spec covers `suggest -f`, and fails without the skip.
+17. **A Loop that got no room says so.** One spec covers a learn-mode Loop whose records
+    were all dropped: its ConfigMap has no records and a dropped count above zero, and
+    `cox policy suggest` says that the summary is incomplete, not that nothing is needed.
+    Another spec shows that records that were already saved stay.
 
 ## Out of scope
 

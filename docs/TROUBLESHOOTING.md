@@ -16,9 +16,11 @@ exhausted. By default the runner uses a 120-second per-request timeout
 (`spec.loop.modelTimeoutSeconds` overrides it) with 3 retries
 and exponential backoff (2s, 4s, 8s) — `defaultModelTimeout` /
 `defaultModelRetries` / `defaultModelRetryBackoff` in `runner/runner.go`
-(fixed in PR #135, squash commit e5af830). A non-timeout error (HTTP 500,
-connection refused) is **not** retried: the server responded, so the error
-is definitive. When all attempts fail, the runner surfaces `ModelUnavailable`
+(fixed in PR #135, squash commit e5af830). The runner also retries a request
+that never reached the server: a DNS failure, or a connection that could not be
+opened (refused, no route). It does **not** retry an HTTP error such as 500, or a
+connection that broke after the request was sent
+(`isRetryableModelError` in `runner/runner.go`). When all attempts fail, the runner surfaces `ModelUnavailable`
 in its claim and exits blocked; the operator maps the claim to the
 `ModelAvailable=False` condition (reason `ModelUnavailable`) so the state is
 visible — `applyModelAvailableCondition` in
@@ -75,9 +77,12 @@ is deliberately no client-level timeout: a client-level timeout would race
 the per-request context and could cut a long request.
 
 What happens after a timeout: a timeout (context deadline exceeded) is
-retried up to 3 more times with exponential backoff (2s, 4s, 8s). A
-non-timeout error (HTTP 500, connection refused) is **not** retried: the
-server responded, so the error is definitive. When all attempts fail, the
+retried up to 3 more times with exponential backoff (2s, 4s, 8s). A DNS failure
+and a connection that could not be opened (refused, no route) are retried in the
+same way, because the request never reached the server. An HTTP error such as 500
+is **not** retried: the server answered. A connection that broke after the request
+was sent is not retried either, because the server may have done the work
+already. When all attempts fail, the
 runner exits blocked with a claim carrying `ModelUnavailable: <cause>`;
 the operator maps the claim to the `ModelAvailable=False` condition
 (reason `ModelUnavailable`, set in `applyModelAvailableCondition`,
@@ -274,7 +279,9 @@ does not own; the operator leaves it alone and will not record the summary):
 
 - The operator logs `Learn summary reached a limit; new records of this Loop are
   dropped`. The line names the Loop and the limit, and appears once per Loop.
-- `kubectl cox policy suggest <loop>` warns that the learn summary is incomplete.
+- `kubectl cox policy suggest <loop>` warns that the learn summary is incomplete,
+  and that records were dropped `at least N time(s)`. The number counts drops, not
+  different records.
 - `suggest` fails with `the learn summary of Loop <ns>/<loop> is incomplete: the
   operator had no room for its records`.
 
@@ -576,6 +583,11 @@ memory. The default limit is 512 MiB.
 - Make the command use less memory. For a Go build, `go build -p 1` compiles one
   package at a time.
 
+**If the Loop sets `spec.agent.image`** to an image that is not the operator's
+`--runner-image`, `--runner-limits` does not apply to it, although the message
+names that flag. The limit of such a Loop stays at 512 MiB. Make the command use
+less memory, or run the Loop with the reference runner or a listed harness.
+
 **If the message gives another reason,** such as `(reason Error, exit 1)`, the
 kubelet did not record a memory kill. Exit code 137 alone does not show one: it
 means that something sent SIGKILL. Read the agent container's log.
@@ -586,6 +598,12 @@ means that something sent SIGKILL. Read the agent container's log.
 operator is healthy, but the egress/model proxy shows little or no model
 traffic. (This is the #124 investigation; the finding it produced is I89
 above.)
+
+**First rule out one long shell command.** It looks the same: the runner waits for
+the command to end before it calls the model again. With the default time limit
+this lasts up to 5 minutes for each command, or up to
+`spec.loop.shellTimeoutSeconds` when that is set. See
+[the time limit entry](#the-agents-command-was-stopped-at-the-time-limit).
 
 **Documented diagnosis (PR #124, merged 4653e9a — "Investigate: A3 e2e
 stall in Implementing (vLLM backends, environmental)"):**
@@ -790,13 +808,36 @@ that pod is Ready.
 **What to do:** `kubectl get pod <loop>-egress-proxy` and its logs. Once it is
 Ready the gate releases.
 
+### The message says `has not started (waiting: …)`
+
+**What you see:** the `AgentFailed` condition, a `SandboxRetry` or
+`SandboxFailed` Event, or the `Failed` condition says `the sandbox pod's <name>
+container has not started (waiting: <reason>)`, followed by the kubelet's message.
+
+**What it means:** the container never ran, so there is no exit code and no
+container log. The reason is one of two:
+
+- `CreateContainerConfigError`: the kubelet cannot build the container's
+  configuration, for example because a Secret or a key in it is missing. The
+  kubelet tries again by itself, so the operator waits 60 seconds before it counts
+  this as a failure. See
+  [the entry for this reason](#agentfailedtrue--createcontainerconfigerror--a-sandbox-container-cannot-be-configured).
+- `InvalidImageName`: the image name cannot be parsed. This counts at once.
+
+The operator recreates the sandbox twice. After the third failure the Loop is
+`Failed` with reason `SandboxFailed`.
+
+**What to do:** fix what the kubelet's message names. If the Loop is already
+`Failed`, then run `kubectl cox retry <loop>`.
+
 ### `AgentFailed=True` with reason `FailedMount` — the sandbox pod cannot mount its volumes (F48b)
 
 **What you see:** the sandbox pod stays `Pending` with its container
 `ContainerCreating` (exactly what a slow image pull looks like), and the Loop
 then carries `AgentFailed=True` with the kubelet's reason (`FailedMount`,
-`FailedAttachVolume` or `FailedMapVolume`) and its message, one `SandboxRetry`
-Event per attempt, and — after three attempts — `Failed` with reason
+`FailedAttachVolume` or `FailedMapVolume`) and its message. The first two failed
+attempts give one `SandboxRetry` Event each. The third gives a `SandboxFailed`
+Event instead, and the Loop is `Failed` with reason
 `SandboxFailed`. `cox describe` renders the message, which quotes the kubelet
 ("MountVolume.SetUp failed for volume \"git-cred\" : secret \"git-cred\" not found").
 
@@ -838,8 +879,9 @@ the read keeps failing) the mount case is not bounded until it works.
 
 **What you see:** the Loop has `AgentFailed=True` with reason
 `CreateContainerConfigError` and the kubelet's message, for example
-`secret "x" not found`. Each attempt gives one `SandboxRetry` Event. After three
-attempts the Loop is `Failed` with reason `SandboxFailed`.
+`secret "x" not found`. The first two failed attempts give one `SandboxRetry`
+Event each. The third gives a `SandboxFailed` Event instead, and the Loop is
+`Failed` with reason `SandboxFailed`.
 
 **What it means:** the kubelet cannot build the container's configuration. The
 kubelet tries again by itself, so the operator waits 60 seconds. This time starts
@@ -1183,6 +1225,26 @@ memory pressure, and raise the limit there (or give the verify Job room on a
 namespace/node with more). The agent did not tamper. An OOM-killed **check**
 is a different case and has a per-Loop knob — see `A check was OOM-killed`
 below.
+
+### The PR says `no tamper evidence (fail-closed reading)`
+
+**What you see:** the description of a delivered PR has the line
+`Tamper check: no tamper evidence (fail-closed reading)`.
+
+**What it means:** the operator has no exit code of the tamper check for the
+commit in this PR. Either no code was recorded, or the record names another
+commit. The operator then does not write `clean`. The line does not say that a
+protected file changed: in that case it is `exit <code> (a protected path
+changed)`.
+
+**What to do:** compare the two commits and look for `tamperExitCode`:
+
+```sh
+kubectl -n <ns> get loop <loop> -o jsonpath='{.status.currentVerify.verifiedCommit}{"\n"}{.status.verify}{"\n"}'
+```
+
+Before you merge, check yourself in the PR's diff that no protected file changed
+(the check files, and the paths in `spec.verify.protectedPaths`).
 
 ### A check was OOM-killed (F58)
 

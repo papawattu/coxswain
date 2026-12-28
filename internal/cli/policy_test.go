@@ -229,7 +229,7 @@ func TestSuggestPolicyLearnSummaryDropped(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatalf("Execute() error: %v\n%s", err, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "dropped 3 record(s)") {
+	if !strings.Contains(errBuf.String(), "dropped at a limit at least 3 time(s)") {
 		t.Errorf("stderr lacks the dropped warning:\n%s", errBuf.String())
 	}
 }
@@ -250,7 +250,7 @@ func TestSuggestPolicyLearnSummaryWithoutRoom(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Execute() = nil, want an error; output:\n%s", out.String())
 	}
-	for _, want := range []string{"ns/l1 is incomplete", "dropped 7"} {
+	for _, want := range []string{"ns/l1 is incomplete", "dropped records at least 7 time(s)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error lacks %q: %v", want, err)
 		}

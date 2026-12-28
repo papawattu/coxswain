@@ -135,8 +135,8 @@ func mustJSON(v any) []byte {
 // learn-summary ConfigMap (<loop>-learn-summary) the operator keeps for a
 // learn-mode Loop (D119 = (b), R51 I236) with the dynamic client. The
 // records.jsonl data key holds one alerts.Record JSON line per distinct
-// allow; the dropped key holds the decimal count of records refused at the
-// bound.
+// allow; the dropped key holds how many times, at least, a record was dropped at a
+// limit.
 type learnSummaryReader struct {
 	ns string
 	c  dynamic.Interface

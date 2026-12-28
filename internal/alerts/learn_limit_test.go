@@ -360,7 +360,7 @@ func TestRelayLogsALearnLimitOnce(t *testing.T) {
 // TestCompareLearnFollowsLearnKey: the order without key strings is the order
 // of the keys, so a saved summary keeps its order.
 func TestCompareLearnFollowsLearnKey(t *testing.T) {
-	var recs []Record
+	recs := make([]Record, 0, 2*3*4*4)
 	for _, source := range []string{SourceEgress, SourceKubeArmor} {
 		for _, action := range []string{"", "connect", "connect2"} {
 			for _, detail := range []string{"", "operation=File", "operation=File, pod=p", "operation=Process, pod=p"} {

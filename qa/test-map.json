@@ -48,6 +48,7 @@
   "agent-matrix-lab-test",
   "image-provenance-test",
   "evil-agent-e2e-selftest",
+  "secret-opt-in-test",
   "chart-drift-test",
   "standard-agent-runtime-test"
  ],
@@ -575,6 +576,23 @@
    "flaky_rate": 0.0,
    "protects": "F72: the evil-agent e2e verdict gate + preflight (synthetic verdicts, stubbed kubectl)",
    "make": "make evil-agent-e2e-selftest"
+  },
+  {
+   "name": "secret-opt-in-test",
+   "kind": "guard",
+   "paths": [
+    "hack/secret-opt-in*.sh",
+    "hack/sample-run.sh",
+    "test/e2e/*.sh",
+    "examples/gocli/tasks/*.loop.yaml"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 20.0,
+   "flaky_rate": 0.0,
+   "protects": "T-154: the e2e scripts and sample-run make the D102 Secret opt-in and stop without it (the real blocks, stubbed kubectl)",
+   "make": "make secret-opt-in-test"
   },
   {
    "name": "chart-drift-test",

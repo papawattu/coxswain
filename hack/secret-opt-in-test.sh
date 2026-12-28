@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# T-154: the execution test of hack/secret-opt-in.sh and of the blocks that use
+# it in the e2e scripts and hack/sample-run.sh.
+#
+# Each block between "# opt-in: begin" and "# opt-in: end" is cut out of the
+# real script and run with that script's own stop function and EXIT trap, against
+# a stubbed kubectl. The stub keeps the RoleBindings and the Secret labels and
+# answers the Loop's SecretsUsable condition from them, as
+# internal/controller/loop_secrets.go does. No cluster.
+#
+# shellcheck disable=SC2015  # "test && pass || fail": pass always succeeds
+# shellcheck disable=SC2016  # the literal $ in the stub and in a pattern is the point
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT" || exit 1
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+N=0 FAILS=0
+pass() { N=$((N + 1)); echo "PASS: $*"; }
+fail() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL: $*"; sed 's/^/    | /' "$T/out"; }
+
+mkdir -p "$T/bin"
+cat > "$T/bin/kubectl.py" <<'STUB'
+# MODE: ok | no-role | api-down | binding-refused | binding-lost
+# ROLE: the ClusterRole that the cluster has. SECRETS: "ns/name ..." that exist.
+# NAMED: the Secrets that the Loop names.
+import os, re, sys
+env, args = os.environ, sys.argv[1:]
+st, mode, role = env["STATE"], env["MODE"], env["ROLE"]
+def put(name, text):
+    with open(f"{st}/{name}", "a") as f: f.write(text + "\n")
+def get(name):
+    try: return open(f"{st}/{name}").read().splitlines()
+    except FileNotFoundError: return []
+def die(msg): print(msg, file=sys.stderr); sys.exit(1)
+if args[:2] != ["--context", "test-ctx"]: die("stub: a call without the script's context: " + " ".join(args))
+args = args[2:]
+ns = ""
+if args[0] == "-n": ns, args = args[1], args[2:]
+if mode == "api-down": die("The connection to the server was refused")
+if args[:2] == ["get", "clusterrole"]:
+    if mode == "no-role" or args[2] != role: die(f'Error from server (NotFound): clusterroles "{args[2]}" not found')
+    print("clusterrole/" + args[2])
+elif args[0] == "apply":
+    doc = sys.stdin.read()
+    if mode == "binding-refused": die("The RoleBinding is invalid: roleRef: cannot change roleRef")
+    if mode != "binding-lost":
+        r = re.search(r"kind: ClusterRole, name: ([\w-]+)", doc).group(1)
+        n = re.search(r"kind: RoleBinding\nmetadata: \{name: [\w-]+, namespace: ([\w-]+)\}", doc).group(1)
+        s = re.search(r"kind: ServiceAccount, name: ([\w-]+), namespace: ([\w-]+)", doc)
+        put("bindings", f"{n} {r} {s.group(2)}:{s.group(1)}")
+elif args[:2] == ["label", "secret"]:
+    if f"{ns}/{args[2]}" not in env["SECRETS"].split(): die(f'Error from server (NotFound): secrets "{args[2]}" not found')
+    if args[3] != "coxswain.io/usable=true": die("stub: wrong label " + args[3])
+    put("labels", f"{ns}/{args[2]}")
+elif args[:2] == ["get", "loop"] and "SecretsUsable" in " ".join(args):
+    put("asked", f"{ns}/{args[2]}")
+    if f"{ns} {role} coxswain-system:coxswain-controller-manager" not in get("bindings"):
+        print("False NamespaceNotEnabled: no RoleBinding", end="")
+    elif [s for s in env["NAMED"].split() if f"{ns}/{s}" not in get("labels")]:
+        print("False SecretNotOptedIn: a named Secret has no label", end="")
+    else: print("True OptedIn: all Secrets are opted in", end="")
+else: die("stub: unexpected call: " + " ".join(args))
+STUB
+# A held Loop is asked for 90 times: that answer comes without python, for speed.
+cat > "$T/bin/kubectl" <<'STUB'
+#!/bin/sh
+case "$MODE $*" in "binding-lost --context test-ctx -n "*" get loop "*SecretsUsable*) printf 'False NamespaceNotEnabled: no RoleBinding'; exit 0 ;; esac
+exec python3 "$(dirname "$0")/kubectl.py" "$@"
+STUB
+printf '#!/bin/sh\n' > "$T/bin/sleep"
+chmod +x "$T/bin/kubectl" "$T/bin/sleep"
+
+# run <mode> <role> <secrets> <named> <file>: run a file against a new state.
+run() {
+  STATE=$(mktemp -d "$T/state.XXXX")
+  STATE="$STATE" MODE="$1" ROLE="$2" SECRETS="$3" NAMED="$4" PATH="$T/bin:$PATH" bash "$5" > "$T/out" 2>&1
+  RC=$?
+}
+lines() { sort -u "$STATE/$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+says() { grep -qE -- "$1" "$T/out"; }
+YAML_ROLE=coxswain-coxswain-secret-reader # an install from install.yaml
+HELM_ROLE=coxswain-secret-reader          # a Helm chart install
+
+echo "=== the helper ==="
+got=$(bash -c '. hack/secret-opt-in.sh; loop_manifest_secrets "$@"' _ examples/gocli/tasks/1.loop.yaml test/e2e/a2-sandbox-after-write.loop.yaml 2>"$T/out" | tr '\n' ' ')
+[ "$got" = "samples-git-cred vllm-no-auth " ] && pass "loop_manifest_secrets reads the real manifests" || fail "loop_manifest_secrets gave: $got"
+printf 'CTX=test-ctx; . hack/secret-opt-in.sh; secret_opt_in ns1; echo "rc=$?"\n' > "$T/noname.sh"
+run ok "$YAML_ROLE" "" "" "$T/noname.sh"
+says 'FATAL: .*no Secret name' && says '^rc=2$' && pass "an opt-in without a Secret name is refused" || fail "an opt-in without a Secret name is refused"
+
+# block <script>: its opt-in blocks, the ones that wait for the Loop last (p2 and
+# p2e wait in a function, which can stand above the setup).
+block() {
+  awk '/# opt-in: begin/{p=1; b=""; next}
+       /# opt-in: end/{p=0; if (b ~ /secrets_usable/) wait=wait b; else printf "%s", b}
+       p{b=b $0 "\n"} END{printf "%s", wait}' "$1"
+}
+# harness <script> <stop function or ""> <variables>
+harness() {
+  {
+    echo "ROOT='$ROOT' REPO='$ROOT' REPO_ROOT='$ROOT' CTX=test-ctx EVIDENCE='$T' EV='$T' LOG=run.log LOCK_FILE='$T/lock' TMP_OVERLAY='' TMPDIR='$T/none' FAILED=0"
+    echo "$3"
+    echo 'log() { echo "log: $*"; }; record() { echo "$*"; }; restore() { [ $? = 0 ] || exit 1; }; cleanup() { :; }; gitea_stop() { :; }; kube() { :; }'
+    grep -E '^set -[euo]' "$1" | head -1
+    [ -z "$2" ] || grep -E "^$2\(\) *\{.*\}" "$1" || echo "echo 'no one-line $2() in $1'; exit 99"
+    grep -E "^trap .* EXIT" "$1" | tail -1
+    block "$1"
+    echo 'echo REACHED'
+  } > "$T/block.sh"
+}
+
+# script | stop function | variables | namespace | Loop | Secrets that the Loop names
+while IFS='|' read -r script stop vars ns loop named; do
+  echo "=== $script ==="
+  harness "$script" "$stop" "$vars"
+  have=""
+  for s in $named; do have="$have $ns/$s"; done
+  for role in "$YAML_ROLE" "$HELM_ROLE"; do
+    run ok "$role" "$have $ns/other" "$named" "$T/block.sh"
+    [ "$RC" = 0 ] && says '^REACHED$' && pass "$script goes on with $role" || fail "$script goes on with $role (rc=$RC)"
+    [ "$(lines bindings)" = "$ns $role coxswain-system:coxswain-controller-manager" ] && pass "it binds $role in $ns only" || fail "bindings: $(lines bindings)"
+  done
+  [ "$(lines labels)" = "$(echo "$have" | xargs -n1 | sort | xargs)" ] && pass "it labels only the Secrets that the Loop names" || fail "labels: $(lines labels)"
+  [ "$(lines asked)" = "$ns/$loop" ] && pass "it asks for the condition of $ns/$loop" || fail "asked: $(lines asked)"
+  says "SecretsUsable=True OptedIn" && pass "it prints the condition" || fail "it prints the condition"
+  first=${named%% *}
+  while IFS='|' read -r what mode secrets needle; do
+    run "$mode" "$YAML_ROLE" "$secrets" "$named" "$T/block.sh"
+    [ "$RC" -ne 0 ] && ! says '^REACHED$' && says "FATAL: .*$needle" && ! says 'PASS' && pass "$what: it stops, not with exit 0" || fail "$what: rc=$RC, want a stop that says '$needle'"
+  done <<EOF
+no ClusterRole|no-role|$have|neither ClusterRole
+the API server does not answer|api-down|$have|connection to the server was refused
+the RoleBinding is refused|binding-refused|$have|cannot change roleRef
+the Secret $first is missing|ok|$ns/other|"$first" not found
+the operator still holds the Loop|binding-lost|$have|NamespaceNotEnabled
+EOF
+done <<'EOF'
+test/e2e/a2-restart-e2e.sh|die|NS=samples name=a2-x LOOP_SRC=examples/gocli/tasks/1.loop.yaml AFTER_WRITE_SRC=test/e2e/a2-sandbox-after-write.loop.yaml|samples|a2-x|samples-git-cred vllm-no-auth
+test/e2e/a3-cli-e2e.sh|fail|NS=samples LOOP_NAME=a3-x LOOP_SRC=examples/gocli/tasks/1.loop.yaml|samples|a3-x|samples-git-cred vllm-no-auth
+test/e2e/beta-e2e.sh|die|NS=beta-e2e MODEL_SECRET=beta-model-creds name=b6-x|beta-e2e|b6-x|beta-model-creds git-cred
+test/e2e/d41-e2e.sh||NS=d41-e2e LOOP=d41-loop TOOL_SECRET_NAME=d41-tool-cred|d41-e2e|d41-loop|d41-tool-cred
+test/e2e/i42-e2e.sh||NS=i42-e2e LOOP=i42-loop|i42-e2e|i42-loop|i42-loop-model
+test/e2e/p2-e2e.sh|die|NS=p2h-e2e loop=p2h-x|p2h-e2e|p2h-x|git-credentials p2h-model-creds
+test/e2e/p2b-e2e.sh||NS=p2b-e2e LOOP=p2b-loop|p2b-e2e|p2b-loop|p2b-model-creds
+test/e2e/p2e-e2e.sh|fail|NS=p2e-e2e loop=p2e-x|p2e-e2e|p2e-x|git-credentials
+hack/sample-run.sh|die|NS=samples LOOP=gocli-task1 GIT_CRED_SECRET=samples-git-cred MODEL_SECRET=vllm-no-auth|samples|gocli-task1|samples-git-cred vllm-no-auth
+test/e2e/t118-e2e.sh|die|NS=t118-e2e LOOP=todo-t118|t118-e2e|todo-t118|model-endpoint-key
+test/e2e/t119-e2e.sh|die|NS=t119-e2e LOOP=t119|t119-e2e|t119|model-key
+EOF
+
+echo "=== t118 and t119 look for the ClusterRole before they change the operator ==="
+for s in t118 t119; do
+  f=test/e2e/$s-e2e.sh; : > "$T/out"
+  role=$(grep -nE '^secret_role ' "$f" | head -1 | cut -d: -f1)
+  swap=$(grep -nE 'set image deploy/|patch (\$DEPLOY|deploy|crd) ' "$f" | grep -v restore | head -1 | cut -d: -f1)
+  [ -n "$role" ] && [ -n "$swap" ] && [ "$role" -lt "$swap" ] && pass "$s: line ${role} is before line $swap" || fail "$s: role check at line ${role:-none}, first change at line ${swap:-none}"
+done
+
+echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
+: > "$T/out"
+# evil-agent-e2e and agent-matrix-lab have their own; alpha installs a release that is older than D102.
+for f in test/e2e/*.sh hack/*.sh; do
+  grep -qE '^[^#]*(endpointSecretRef|gitCredentialSecret|\.loop\.yaml)' "$f" || continue
+  case "$f" in
+    test/e2e/evil-agent-e2e.sh | test/e2e/evil-agent-e2e-selftest.sh | hack/agent-matrix-lab.sh | hack/agent-matrix-lab-test.sh | test/e2e/alpha-e2e.sh | hack/secret-opt-in.sh | hack/secret-opt-in-test.sh) continue ;;
+  esac
+  grep -qF 'hack/secret-opt-in.sh"' "$f" && pass "$f" || fail "$f creates a Loop that names a Secret, but does not use hack/secret-opt-in.sh"
+done
+
+echo
+echo "secret-opt-in-test: $N assertions, $FAILS failed"
+[ "$FAILS" = 0 ]

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -89,7 +90,7 @@ func TestConditionHoldsNoSecretArg(t *testing.T) {
 
 	changed := false
 	(&LoopReconciler{Audit: holder}).recordBlockedActions(loop, &changed)
-	cond := loopCondition(loop, PolicyBlockedCondition)
+	cond := meta.FindStatusCondition(loop.Status.Conditions, PolicyBlockedCondition)
 	if !changed || cond == nil {
 		t.Fatalf("no PolicyBlocked condition (changed=%v)", changed)
 	}

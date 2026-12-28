@@ -1,6 +1,7 @@
 # Spec: a delivery never closes another Loop's pull request
 
-**Status:** in review: T-137, PR #727 (PO, 2026-12-27)
+**Status:** merged: T-137, #727, `2a8b19e`. Not accepted yet: the verdict of the review
+is still missing. (PO, 2026-12-27)
 **Priority:** P1. The next release waits for it.
 **Origin:** found by cox-builder-1 in the T-106 clean run, on the released v0.3.10.
 

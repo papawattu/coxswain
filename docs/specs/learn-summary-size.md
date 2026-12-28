@@ -1,8 +1,8 @@
 # The learn summary needs a size limit, and long hosts must not reach it
 
-**Status:** in progress. P1. It must merge before the next release. Slice A
-(decisions 1, 2 and 6) is accepted: T-141, #731, `135fce4`. Slice B (the rest) is
-T-136.
+**Status:** accepted, not in a release yet. P1. Slice A (decisions 1, 2 and 6): T-141,
+#731, `135fce4`. Slice B (the rest): T-136, #741, `3ee48b3`. Two things are left: one
+missing spec (T-162), and the release notes and the v0.3.10 notice of criterion 14.
 **Amended:** 2026-12-28, after the T-136 rehearsal. See "Amendment".
 **Origin:** the reviewer's bug report of 2026-12-27.
 **Related:** `docs/specs/t128-index-cap.md` limits a different store in the same
@@ -109,7 +109,10 @@ limit for the peak is 110 MiB.
 | 24 MiB, scratch commit `ece46da` | 60MiB | 104.1, 104.3 and 104.7 MiB |
 
 So the total is now 24 MiB. That is room for three full summaries at the same time. These
-runs are a rehearsal; the proof runs on the final commit. Evidence: `.samples/t136/`.
+runs are a rehearsal.
+
+The proof is three runs on the final commit `d86f15a`, with 24 MiB and 60MiB. The peaks
+were 104.5, 104.3 and 104.8 MiB, with no restart. Evidence: `.samples/t136/`.
 
 ## Acceptance criteria
 

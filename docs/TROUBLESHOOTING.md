@@ -508,6 +508,36 @@ well. See
 **If the line is missing and the limit seems to be 60 seconds,** the runner image
 is older than this change. It ignores the field. Upgrade the runner image.
 
+## A Loop fails and the message says `OOMKilled`
+
+**What you see:** the Loop is `Failed` with reason `SandboxFailed`. The message
+and the `SandboxFailed` Warning Event say this:
+
+```
+agent container terminated with a malformed claim (reason OOMKilled, exit 137): claim is empty; the container ran out of memory: raise the agent's memory limit (operator flag --runner-limits memory=<quantity>), or make the command use less memory
+```
+
+If the whole pod failed, the message starts with `sandbox failed without a phase
+claim after 3 attempts` and gives the same reason and advice.
+
+**Cause:** the agent container reached its memory limit and the kernel killed it.
+The runner runs in the same container, so it ended too and left no phase claim.
+A command that the agent started, such as a build, is the usual user of the
+memory. The default limit is 512 MiB.
+
+**What to do:** do one of these, then run `kubectl cox retry <loop>`.
+
+- Raise the limit with the operator flag that the message names. This is
+  `--runner-limits memory=<quantity>` for the reference runner and
+  `--agent-harness <name>=<image>,memory=<quantity>` for any other agent. The
+  flag applies to every Loop that uses that agent.
+- Make the command use less memory. For a Go build, `go build -p 1` compiles one
+  package at a time.
+
+**If the message gives another reason,** such as `(reason Error, exit 1)`, the
+kubelet did not record a memory kill. Exit code 137 alone does not show one: it
+means that something sent SIGKILL. Read the agent container's log.
+
 ## A Loop stuck in Implementing with no model traffic
 
 **What you see:** the phase sits in Implementing for a long time, the

@@ -403,7 +403,7 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 			// ADR-0005 fail-closed: this is NOT a phase completion. Return the
 			// error so the caller logs + requeues; the container stays
 			// Terminated so the retry is cheap and the message is stable.
-			return nil, fmt.Errorf("agent container terminated with a malformed claim: %w", err)
+			return nil, fmt.Errorf(malformedClaimText+": %w", err)
 		}
 		// The termination's identity (I47 follow-up P1, round 2): pod UID +
 		// the agent container + the FinishedAt of the termination the claim was
@@ -428,9 +428,13 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 	return nil, nil
 }
 
-// agentTerminatedForClaim reports whether the sandbox pod's agent container
-// is TERMINATED in its live status (cs.State.Terminated — the same state
-// readPhaseClaimFromTerminationMessage reads when the container is done). The
+// malformedClaimText starts the claim reader's error and the Failed message.
+const malformedClaimText = "agent container terminated with a malformed claim"
+
+// agentTerminatedForClaim returns the agent container's termination when it is
+// TERMINATED in the pod's live status (cs.State.Terminated — the same state
+// readPhaseClaimFromTerminationMessage reads when the container is done) and
+// left no valid claim, and nil otherwise. The
 // gate uses the live state only: a restarted-and-RUNNING agent that still
 // carries a stale empty LastTerminationState (the OOMKill -> restart ->
 // recovering sequence seen on cox-builder-1-t-22-1) is NOT a terminated agent
@@ -439,47 +443,73 @@ func (r *LoopReconciler) readPhaseClaimFromTerminationMessage(ctx context.Contex
 // (the container will not write a new one until the pod is recreated), so a
 // claim read that errors here must fail the Loop closed (T-24) instead of
 // requeueing forever. A pod the read cannot see (no reader, pod absent, a
-// transient API error) is NOT evidence of termination: it returns false and
-// the caller keeps the requeue.
-func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+// transient API error) is NOT evidence of termination: it returns nil and
+// the caller keeps the requeue. So does a termination that carries a valid
+// claim: this is a second read of the pod, and a restarted container can end
+// properly after the first one (T-134). The next pass reads that claim.
+func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv1alpha1.Loop) *corev1.ContainerStateTerminated {
 	reader := r.apiReader
 	if reader == nil {
 		if r.Client == nil {
-			return false
+			return nil
 		}
 		reader = r
 	}
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
-		return false
+		return nil
 	}
 	cs := agentContainerStatus(pod)
-	if cs == nil {
-		return false
+	if cs == nil || cs.State.Terminated == nil {
+		return nil
 	}
-	return cs.State.Terminated != nil
+	if _, err := parsePhaseClaim(cs.State.Terminated.Message); err == nil {
+		return nil
+	}
+	return cs.State.Terminated
+}
+
+// agentMemoryAdvice says what to do about an agent container that the kernel
+// killed for its memory use, or "" for any other termination (T-134). Only the
+// kubelet's reason tells: exit 137 is any SIGKILL.
+func agentMemoryAdvice(loop *coxv1alpha1.Loop, reason string) string {
+	if reason != tamperOOMKilledReason {
+		return ""
+	}
+	flag := "--runner-limits memory=<quantity>"
+	if h := loop.Spec.Agent.Harness; h != "" {
+		flag = "--agent-harness " + h + "=<image>,memory=<quantity>"
+	}
+	return "the container ran out of memory: raise the agent's memory limit (operator flag " + flag +
+		"), or make the command use less memory"
 }
 
 // failClosedTerminatedClaim applies the T-24 fail-closed decision: the Loop
 // is moved to the Failed phase with the SandboxFailed condition naming the
-// claim error (so `kubectl cox retry` applies), the stale AgentFailed
+// kubelet's reason, the exit code and the claim error (so `kubectl cox retry` applies), the stale AgentFailed
 // condition is cleared (the failure is an infrastructure failure, not an
 // agent one), and a Warning Event is recorded. It returns true when the
 // status was mutated (the caller folds this into its `changed` flag). It is a
 // helper extracted from advancePhaseFromClaim to keep that function under the
 // gocyclo 30 limit; the no-requeue terminal return stays in the caller.
-func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, claimErr string) bool {
-	msg := truncate(200, claimErr)
+func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, term *corev1.ContainerStateTerminated, claimErr string) bool {
+	msg := malformedClaimText + " ("
+	if term.Reason != "" {
+		msg += "reason " + term.Reason + ", "
+	}
+	msg += fmt.Sprintf("exit %d): ", term.ExitCode) +
+		truncate(200, strings.TrimPrefix(claimErr, malformedClaimText+": "))
+	if advice := agentMemoryAdvice(loop, term.Reason); advice != "" {
+		msg += "; " + advice
+	}
 	setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
-		sandboxInfraFailedCondition,
-		"agent container terminated with a malformed claim: "+msg)
+		sandboxInfraFailedCondition, msg)
 	clearCondition(loop, sandboxFailedCondition)
 	loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
 	loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseFailed
 	bumpLoopCompletion("failed", "sandbox_infra")
 	if r.Recorder != nil {
-		r.Recorder.Eventf(loop, corev1.EventTypeWarning, sandboxInfraFinalEventReason,
-			"agent container terminated with a malformed claim: %s", msg)
+		r.Recorder.Event(loop, corev1.EventTypeWarning, sandboxInfraFinalEventReason, msg)
 	}
 	return true
 }
@@ -919,8 +949,8 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// stable; the bug seen on cox-builder-1-t-22-1: exit 0 with an empty
 		// claim left the Loop in Implementing, requeueing every few seconds,
 		// no condition, no retry path).
-		if r.agentTerminatedForClaim(ctx, loop) {
-			r.failClosedTerminatedClaim(loop, cerr.Error())
+		if term := r.agentTerminatedForClaim(ctx, loop); term != nil {
+			r.failClosedTerminatedClaim(loop, term, cerr.Error())
 			// T-24: terminal. A Terminated agent's malformed claim is STABLE
 			// (the container will not write a new one until the pod is
 			// recreated), so there is nothing to requeue for — requeueing here
@@ -1322,6 +1352,8 @@ type sandboxFailure struct {
 	// FailedMount/FailedAttachVolume Event, and no container was named (nothing
 	// started), so the message says so.
 	mountFailure bool
+	// advice says what to do about the failure, when the reason tells (T-134).
+	advice string
 }
 
 // The F6 claim-wins check: the agent's own claim (its termination message)
@@ -1816,6 +1848,7 @@ func (r *LoopReconciler) sandboxFailure(ctx context.Context, loop *coxv1alpha1.L
 		exitCode:   term.ExitCode,
 		message:    message,
 		podFailed:  true,
+		advice:     agentMemoryAdvice(loop, reason),
 	}, nil
 }
 
@@ -2017,6 +2050,9 @@ func sandboxFailureMessage(f *sandboxFailure) string {
 		s += ")"
 	} else if f.exitCode != 0 {
 		s += fmt.Sprintf(" (exit %d)", f.exitCode)
+	}
+	if f.advice != "" {
+		s += "; " + f.advice
 	}
 	if f.message != "" {
 		s += ": " + truncate(s4ClaimMaxBytes, f.message)

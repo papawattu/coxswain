@@ -35,8 +35,8 @@
 // eligible — a zero-eligible write is a valid "nothing to write"); exit
 // non-zero on a write failure (the memory PVC is not mounted writable, the
 // disk is full) or a read failure (the lessons file is malformed). A failed
-// write does NOT fail the Loop (ADR-0004): the operator reads the Job's
-// termination phase and records MemoryWriteFailed.
+// write does NOT fail the Loop (docs/PLAN-PHASE5.md, "Who writes the PVC"):
+// the operator reads the Job's termination phase and records MemoryWriteFailed.
 package main
 
 import (

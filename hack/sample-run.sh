@@ -248,6 +248,7 @@ else
 	fi
 fi
 # opt-in: begin (T-154)
+# shellcheck disable=SC1091  # make lint checks the helper as its own file
 . "$ROOT/hack/secret-opt-in.sh"
 secret_opt_in "$NS" "$GIT_CRED_SECRET" "$MODEL_SECRET" || die "Secret opt-in in $NS"
 # opt-in: end

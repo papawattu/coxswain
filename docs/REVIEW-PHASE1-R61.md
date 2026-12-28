@@ -118,7 +118,7 @@ pi3 reported P1=1, P2=3, P3=3. I re-checked each one. Two of its P2s say "verifi
 
   **Acceptance:** an envtest spec: condition True, Loop suspended, pod gone, reconcile; then assert the chosen behaviour. The spec fails on today's code if the choice is "clear".
 
-- [ ] **I280: `--cni-fence-wait-budget`'s startup check has no spec, and v0.3.1's notes understate its kind proof**
+- [x] **I280: `--cni-fence-wait-budget`'s startup check has no spec, and v0.3.1's notes understate its kind proof** (`029f90a` (#730))
 
   **Where:** `cmd/main.go:312-316`; `docs/RELEASE-NOTES-v0.3.1.md:5`.
 

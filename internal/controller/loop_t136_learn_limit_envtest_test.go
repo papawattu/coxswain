@@ -432,6 +432,35 @@ var _ = Describe("T-136: the learn summary follows the policy and a finished Loo
 		Expect(feed.kept(loop)).To(BeZero())
 	})
 
+	// The spec above has no MemoryWriteDone condition, so it takes the other
+	// branch of terminalHoldResult. Mutation: the quiescent branch does not call
+	// settleLearnSummary -> the finished Loop keeps its share.
+	It("frees a finished Loop's records when its policy is deleted after the memory outcome is recorded (T-162)", func() {
+		loop := newLoop("quiet", true)
+		feed.send(loop, "work")
+		reconcileLoop(loop)
+		setPhase(loop, coxv1alpha1.LoopPhaseFailed)
+		reconcileLoop(loop)
+		fresh := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(loop), fresh)).To(Succeed())
+		Expect(memoryOutcomeRecorded(fresh)).To(BeTrue(), "the operator set MemoryWriteDone")
+		Expect(terminalQuiescent(fresh)).To(BeTrue())
+		Expect(feed.kept(loop)).To(Equal(1), "late lines can still arrive")
+
+		Expect(k8sClient.Delete(ctx, &coxv1alpha1.AgentPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "quiet" + policyName, Namespace: ns},
+		})).To(Succeed())
+		feed.send(loop, "late")
+		held := reconcileLoop(loop)
+		now = now.Add(61 * time.Second)
+		last := reconcileLoop(loop)
+		Expect(feed.kept(loop)).To(BeZero(), "the finished Loop gives its share back")
+		Expect(saved(loop)).To(ConsistOf("work", "late"))
+		Expect(held.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", learnSettleDelay)),
+			"nothing else reconciles a held finished Loop again")
+		Expect(last.RequeueAfter).To(BeZero(), "a finished Loop goes quiet (T-71)")
+	})
+
 	It("does not collect the late records of a deleted Loop", func() {
 		loop := newLoop("deleted", true)
 		feed.send(loop, "work")

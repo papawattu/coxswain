@@ -136,6 +136,8 @@ while IFS='|' read -r script stop vars ns loop named; do
     run "$mode" "$YAML_ROLE" "$secrets" "$named" "$T/block.sh"
     [ "$RC" -ne 0 ] && ! says '^REACHED$' && says "FATAL: .*$needle" && ! says 'PASS' && pass "$what: it stops, not with exit 0" || fail "$what: rc=$RC, want a stop that says '$needle'"
     case "$mode" in no-role | api-down) [ -z "$(lines bindings)$(lines labels)" ] && pass "$what: it changes nothing" || fail "$what: bindings '$(lines bindings)', labels '$(lines labels)'" ;; esac
+    # secrets_usable stops the script too, so the stop alone does not show that the script checks the opt-in.
+    case "$mode" in ok | binding-refused) [ -z "$(lines asked)" ] && pass "$what: it stops at the opt-in, before it asks for the condition" || fail "$what: it goes on after the failed opt-in and asks for $(lines asked)" ;; esac
   done <<EOF
 no ClusterRole|no-role|$have|neither ClusterRole
 the API server does not answer|api-down|$have|connection to the server was refused

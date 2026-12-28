@@ -30,23 +30,34 @@ You need a reachable cluster (kubectl in `~/.kube/config` pointing at it).
 For local dev the Makefile creates one: `make kind-up` (kind 1.34,
 agent-sandbox, KubeArmor), so the next two subsections are already done.
 
+**Tools for the kind path** (Linux, amd64): `git`, `make`, `curl`, Docker
+with the buildx plugin (`docker buildx version` must work),
+[kind](https://kind.sigs.k8s.io/) v0.30.0, `kubectl` v1.34 and Go 1.26 or
+later. Go builds the `kubectl cox` CLI (§5).
+
 **The kind path, in order.** `make kind-up`, `hack/github-secret.sh` and
 `config/samples/` all live in the repo, so get it at the release tag first
 (`<release tag>` is the tag whose `install.yaml` you use in §2; the example
-is `v0.3.0`):
+is `v0.3.10`):
 
 1. Get the repo at the release tag:
    ```sh
    git clone https://github.com/papawattu/coxswain.git && cd coxswain
-   git checkout v0.3.0        # your <release tag>
+   git checkout v0.3.10       # your <release tag>
    ```
-2. `make kind-up` (this section).
+2. Create the cluster. `KIND_CLUSTER` is its name; `make kind-up` also makes it
+   the current `kubectl` context:
+   ```sh
+   export KIND_CLUSTER=coxswain-quickstart
+   make kind-up
+   ```
 3. Install the operator (§2).
 4. Patch in `--allow-unenforced-network` (the end of this section, "To add the
    network escape hatch"). kind's default CNI does not enforce NetworkPolicy,
    so without it every Loop is held Suspended. Do it after step 3: it patches
    the Deployment that §2 creates.
-5. Create the Secrets, enable the namespace and opt the Secrets in (§3).
+5. Create the namespace and the Secrets, enable the namespace and opt the
+   Secrets in (§3).
 6. Apply the Loop (§4).
 
 ### agent-sandbox
@@ -139,7 +150,7 @@ kubectl -n coxswain-system rollout status deploy/coxswain-controller-manager
 
 Fetch the release's `install.yaml` and apply it. It installs the controller
 into the `coxswain-system` namespace (the manifest is namespaced + prefixed
-`coxswain-`). From a release tag (pin it; v0.3.10 is the latest release as of 2026-12-24):
+`coxswain-`). From a release tag (pin it; v0.3.10 is the latest release as of 2026-12-24, and the tag that [QUICKSTART-PROOF.md](QUICKSTART-PROOF.md) covers; newer tags are at https://github.com/papawattu/coxswain/releases):
 
 ```sh
 curl -sfL "https://github.com/papawattu/coxswain/releases/download/v0.3.10/install.yaml" \
@@ -182,7 +193,15 @@ fine-grained GitHub token scoped to the sandbox repo, and it must never be
 printed, `cat`'d, or placed on a command line (D55). In GitHub, create a
 fine-grained personal access token with Contents and Pull requests both set
 to Read and write on the repo the Loop will use, then save it to `~/.config/coxswain/github-token` (mode 600).
-Two ways to create the Secret:
+
+Create the Loop's namespace first, if it does not exist yet. The rest of this
+guide writes it as `<namespace>`:
+
+```sh
+kubectl create namespace <namespace>
+```
+
+There are two ways to create the Secret:
 
 **Option A — the helper (preferred).** Put the token in
 `~/.config/coxswain/github-token` (mode `600`; the only credential a script
@@ -203,7 +222,7 @@ opt the Secrets in") after it:
 kubectl create secret generic git-cred -n <namespace> \
   --type=kubernetes.io/basic-auth \
   --from-literal=username=x-access-token \
-  --from-file=password=~/.config/coxswain/github-token \
+  --from-file=password="$HOME/.config/coxswain/github-token" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
@@ -281,7 +300,9 @@ kubectl -n <namespace> label secret model-creds coxswain.io/usable=true
 
 Then save this as `my-loop.yaml`. **Fill the four marked values before
 applying** (the lines marked `# FILL`). `workspace.repo` must be a repo your
-`git-cred` token can push to; the sample in `config/samples/coxswain_v1alpha1_loop.yaml`
+`git-cred` token can push to. Use a new repo for this first Loop: it needs a
+`main` branch with at least one commit (a README is enough) and no Go module,
+because the goal below creates one. The sample in `config/samples/coxswain_v1alpha1_loop.yaml`
 points at the maintainers' repo and sets no model, Secret or delivery, so
 it is held `ModelConfigValid=False reason=NoModelEndpoint` and opens no PR.
 
@@ -292,7 +313,13 @@ metadata:
   name: loop-sample
   namespace: <namespace>              # FILL: the namespace of §3
 spec:
-  goal: "make the failing test pass"
+  goal: |
+    Create a Go module named fib with no external dependencies.
+    Add fib.go with a function Fib(n int) int that returns the nth Fibonacci
+    number (Fib(0)=0, Fib(1)=1).
+    Add fib_test.go with a test that checks Fib(0)=0, Fib(1)=1, Fib(6)=8 and
+    Fib(10)=55.
+    Commit only go.mod, fib.go and fib_test.go.
   workspace:
     repo: "https://github.com/<you>/<your-repo>.git"   # FILL: YOUR repo, not a placeholder
     ref: "main"
@@ -304,15 +331,30 @@ spec:
   delivery:
     mode: PullRequest
   verify:
+    preset: none                      # this Loop creates go.mod and a test (see below)
     acceptanceChecks:
       - "go test ./..."
   loop:
     maxIterations: 3
 ```
 
+**Why `preset: none`.** The default preset, `go`, protects `go.mod`, `go.sum`,
+`testdata` and every `*_test.go` file. A Loop that adds or changes one of them
+ends as `Failed` with the reason `TamperedVerify`. This first Loop must create
+`go.mod` and a test, so it turns the preset off. That also turns off the canary,
+the control test that shows a failing Go test is reported. The agent then writes
+the only test that judges its work. For a repo that already has tests, leave
+`preset` out, so that the agent cannot change them.
+
 ```sh
 kubectl apply -f my-loop.yaml
+kubectl -n <namespace> wait loop/loop-sample --for=jsonpath='{.status.phase}'=Succeeded --timeout=60m
+kubectl -n <namespace> get loop loop-sample
 ```
+
+The wait ends only when the Loop succeeds, or after 60 minutes. A Loop that
+fails does not end it. To see the phase and the conditions that explain it, run
+`kubectl -n <namespace> get loop loop-sample -o yaml` in a second terminal.
 
 `agent.endpointSecretRef` and `agent.modelEndpoint` must be set together and
 are immutable, so a new endpoint means a new Loop.
@@ -485,7 +527,7 @@ finds it as `kubectl cox`:
 
 ```sh
 go build -o kubectl-cox ./cmd/kubectl-cox
-install -m 0755 kubectl-cox ~/.local/bin/kubectl-cox    # any directory on PATH
+install -D -m 0755 kubectl-cox ~/.local/bin/kubectl-cox    # any directory on PATH
 kubectl cox --help
 ```
 
@@ -493,14 +535,27 @@ Without a checkout, `go install` builds the same binary from the module
 (into `$(go env GOBIN)`, default `~/go/bin`, which must be on `PATH`):
 
 ```sh
-go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.0    # your <release tag>
+go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.10    # your <release tag>
 ```
 
 The `cox` CLI (also installed as the `kubectl cox` plugin — `cmd/cox` and
 `cmd/kubectl-cox` share one command tree, `internal/cli`) reads Loop results.
-The subcommands (from `internal/cli`):
+Read the first Loop's result, its history, its plan and the log of the Job that
+opened the PR:
 
 ```sh
+kubectl cox -n <namespace> describe loop-sample
+kubectl cox -n <namespace> history loop-sample
+kubectl cox -n <namespace> plan loop-sample
+kubectl cox -n <namespace> logs loop-sample --component deliver
+```
+
+All the subcommands (from `internal/cli`) are listed below. This is a reference,
+not a block to paste. Add `-n <namespace>` when the Loop is not in your
+kubeconfig context's namespace. The `agent` log is available only while the
+Loop runs, because the operator deletes the sandbox pod at the end:
+
+```text
 kubectl cox describe <loop>     # phase, iteration, conditions, budget, delivery
 kubectl cox history <loop>      # the audit trail (phase + verify-failure history ring)
 kubectl cox logs <loop> --component agent|proxy|verify|deliver  # stream a component's logs (default: agent)

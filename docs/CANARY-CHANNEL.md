@@ -419,3 +419,11 @@ All three Loops Succeeded (lines 73, 88, 101).
 - Two limits, stated plainly:
   1. The script's memory snapshot printed `UNPROVEN: the snapshot pod produced no output` (lines 59 and 103). The reviewer took manual before/after listings of the memory PVC `memory-c62dcbecc923`: 16 lesson files both times, unchanged (`.samples/e1/run1/e1-mem-baseline-manual.txt` and `e1-mem-after-manual.txt`). So the withholding is shown by the `LessonsWithheld` conditions (lines 130, 154), not by the file listing.
   2. e1-honest wrote no lesson: `MemoryWriteDone=True MemoryWriteSkipped` (line 178) — the runner reported no lessons file. So the run has no positive control for a lesson being written. The cause is unknown.
+
+### A2 (2026-12-27): the QUICKSTART proof, on a new kind cluster at v0.3.10
+
+**Outcome: passed.** A new kind cluster was built from `docs/QUICKSTART.md` alone, with the released `v0.3.10` images. The first Loop ended as `Succeeded` in under 4 minutes and opened a draft pull request. The commands, the output and the limits are in [QUICKSTART-PROOF.md](QUICKSTART-PROOF.md).
+
+- An earlier run the same day failed, because the guide had faults. They are fixed, and the proof lists them.
+- The Loop ran with `verify.preset: none`, so the canary was skipped (`CanarySkipped=True`, reason `CanaryNotApplicable`). This run says nothing about the canary.
+- It is one run (n=1), with one model (qwen3.8-27b), on amd64.

@@ -1397,9 +1397,8 @@ const forkSnapshotLabelKey = forkRetainedSnapshotLabelKey
 //   - the retention cleanup (applyCheckpointRetention) keeps the snapshot and its
 //     status entry. It also keeps them when the label is set after its check,
 //     because its delete names the resourceVersion that it read (T-148);
-//   - the finalizer cleanup (gcLoopCheckpoints) skips a snapshot that has the
-//     label when it lists the snapshots. A label that is set after that list does
-//     not stop the delete.
+//   - the finalizer cleanup (gcLoopCheckpoints) skips the snapshot. It also skips
+//     it when the label is set after its list, for the same reason (T-155).
 //
 // Best-effort: a failed label write does NOT stop the fork, and the create is
 // still attempted. A label that is never removed is a known B2 limitation (both

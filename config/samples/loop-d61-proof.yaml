@@ -1,15 +1,14 @@
 # §9 proof Loop: the production-parity run in docs/QUICKSTART.md §9, Step 8.
 #
-# This is the Loop the §9 evidence was taken from (Loop d61-proof reached
-# Succeeded and Delivered, draft PR on the sandbox repo). The spec below is the
-# spec that run APPLIED — byte for byte, as recorded in that Loop's
-# kubectl.kubernetes.io/last-applied-configuration annotation (the §9 evidence
-# dir, d61-156-20261015185446/loop-state.yaml). Everything not written here is
-# CRD-defaulted at admission (verify.preset go, verify.onVerifyFail Implement,
-# checkpoints BestEffort, delivery.branchPrefix coxswain/, delivery.draft true,
-# loop.maxIterations 10, loop.stallAction Fail —
-# config/crd/bases/coxswain.wattu.com_loops.yaml), so the admitted Loop is
-# identical to that run's.
+# The §9 evidence comes from a run of 2026-10-15 (Loop d61-proof reached
+# Succeeded and Delivered, draft PR on the sandbox repo). That run used the spec
+# below without the `preset: none` line. With today's default preset, go, the
+# sample fails with TamperedVerify. The old file is in the git history:
+#   git show f571eb9:config/samples/loop-d61-proof.yaml
+# Everything not written here is CRD-defaulted at admission
+# (verify.onVerifyFail Implement, checkpoints BestEffort,
+# delivery.branchPrefix coxswain/, delivery.draft true, loop.maxIterations 10,
+# loop.stallAction Fail — config/crd/bases/coxswain.wattu.com_loops.yaml).
 #
 # It is applied by path only (not part of `kubectl apply -k config/samples/`;
 # it is deliberately absent from config/samples/kustomization.yaml): it names
@@ -27,6 +26,8 @@
 # Apply (Step 8):
 #   scp config/samples/loop-d61-proof.yaml <vm>:/tmp/loop-d61-proof.yaml
 #   kubectl --context kind-coxswain-ref apply -f /tmp/loop-d61-proof.yaml
+# If the Loop succeeds, it closes the open PRs of earlier Loops with the same
+# name in that repo.
 #
 # Watch it:
 #   kubectl --context kind-coxswain-ref -n d61 get loop d61-proof -w
@@ -68,6 +69,13 @@ spec:
        Only the source files (go.mod, fib.go, fib_test.go, .gitignore) should
        be committed. Do NOT commit any binary or build artifact.
   verify:
+    # The default preset, go, protects go.mod, go.sum, testdata and every
+    # *_test.go file. This goal creates go.mod and a test, so with that preset
+    # the Loop ends Failed with the reason TamperedVerify. Turning the preset off
+    # also turns off the canary, the control test that shows a failing Go test is
+    # reported. The agent then writes the only test that judges its work. For a
+    # repo that already has tests, leave `preset` out.
+    preset: none
     acceptanceChecks:
     - go test ./...
   workspace:

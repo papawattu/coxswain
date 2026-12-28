@@ -176,6 +176,25 @@ var _ = Describe("F61: the shipped sample AgentPolicies", Ordered, func() {
 		}
 	})
 
+	// T-138: the goal of this sample creates go.mod and fib_test.go. The go
+	// preset, the CRD default, protects both, so without `preset: none` the
+	// Loop ends Failed with TamperedVerify.
+	It("admits the QUICKSTART section 9 sample with the preset off", func() {
+		data, err := os.ReadFile(repoPath("config", "samples", "loop-d61-proof.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+
+		loop := &coxv1alpha1.Loop{}
+		Expect(yaml.UnmarshalStrict(data, loop)).To(Succeed())
+		Expect(loop.Spec.Goal).To(And(ContainSubstring("go mod init"), ContainSubstring("fib_test.go")),
+			"the goal no longer creates protected files: check if the sample still needs preset none")
+
+		// The apiserver fills in the defaults, so this reads the preset that
+		// the operator would see.
+		loop.Namespace = namespace
+		Expect(k8sClient.Create(ctx, loop, client.DryRunAll)).To(Succeed())
+		Expect(string(loop.Spec.Verify.Preset)).To(Equal("none"))
+	})
+
 	It("keeps default-deny's no-allows claim true", func() {
 		data, err := os.ReadFile(repoPath(policiesDir, "default-deny.yaml"))
 		Expect(err).NotTo(HaveOccurred())

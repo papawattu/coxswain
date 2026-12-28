@@ -583,6 +583,7 @@
    "paths": [
     "hack/secret-opt-in*.sh",
     "hack/sample-run.sh",
+    "hack/agent-matrix-lab.sh",
     "test/e2e/*.sh",
     "examples/gocli/tasks/*.loop.yaml"
    ],

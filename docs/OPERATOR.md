@@ -1367,7 +1367,8 @@ secret itself.
 - a value that looks like a shell reference, such as `$secret`.
 
 So give a secret to a program in a file or in its environment, not as an
-argument.
+argument. The relay changes only what the operator writes. The log of the
+KubeArmor agent still holds the full command line.
 
 The relay also writes the processes of pods that belong to no Loop. KubeArmor
 reports every pod in a namespace with KubeArmor visibility, and the relay writes

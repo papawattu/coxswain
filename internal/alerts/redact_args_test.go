@@ -16,6 +16,8 @@ package alerts
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +116,47 @@ func TestRedactSecretArgsKeeps(t *testing.T) {
 	// The argument without a value does not hide the next secret.
 	if got, want := RedactCredentials("tool --password --token t1"), "tool --password --token [REDACTED]"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestRedactRealKubeArmorArgLines is T-161 criterion 6. The lines are copied
+// byte for byte from the KubeArmor agent log of the T-161 kind run
+// (.samples/t161/kind/agent-old.jsonl). The secrets were made up for that run,
+// so nothing had to be replaced. KubeArmor joins argv with spaces: line 4 has
+// lost the quotes of a value with a space, and in line 5 sh -c keeps them.
+func TestRedactRealKubeArmorArgLines(t *testing.T) {
+	const madeUp = "madeup-t161-"
+	want := []string{
+		"/bin/echo user create run-old --password [REDACTED] --must-change-password=false --email a@b.example",
+		"/bin/echo user create run-old --password=[REDACTED] --password-file /run/pass",
+		"/bin/echo user create run-old --Client-Secret [REDACTED] --token [REDACTED] --secret-name kept-name",
+		"/bin/echo user create run-old --password [REDACTED] second-word --email a@b.example",
+		"/bin/sh -c /bin/true run-old --api-key '[REDACTED]' --password $PASS; exit 0",
+		"/bin/true run-old --api-key [REDACTED] two --password",
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "kubearmor-secret-args.jsonl"))
+	if err != nil {
+		t.Fatalf("read testdata: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("testdata has %d lines, want %d", len(lines), len(want))
+	}
+	for i, line := range lines {
+		al, ok := ParseLine([]byte(line))
+		if !ok {
+			t.Fatalf("the real line %d did not parse: %s", i+1, line)
+		}
+		if !strings.Contains(al.Target, madeUp) {
+			t.Fatalf("control: line %d must hold the made-up secret before redaction: %q", i+1, al.Target)
+		}
+		red := redactAlert(al)
+		if red.Target != want[i] {
+			t.Errorf("line %d\n got: %q\nwant: %q", i+1, red.Target, want[i])
+		}
+		if strings.Contains(red.Target+red.Detail+red.Action, madeUp) {
+			t.Errorf("line %d still holds the made-up secret: %+v", i+1, red)
+		}
 	}
 }
 

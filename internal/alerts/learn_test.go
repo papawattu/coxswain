@@ -349,7 +349,7 @@ func TestRelayLearnSummaryMatchesTheEmittedLine(t *testing.T) {
 // counts occurrences, and `cox policy suggest` reads them. A line that a resync
 // reads again is the same occurrence, so its Count must stay at one.
 //
-// Mutation: remove the emitted-index check in follow → the out-of-order line's
+// Mutation: remove the index check at the end of replayState.admit → the out-of-order line's
 // Count grows on every re-attach and this fails.
 func TestRelayLearnSummaryCountsAResyncedLineOnce(t *testing.T) {
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)

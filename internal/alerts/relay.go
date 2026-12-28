@@ -17,10 +17,8 @@ package alerts
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -456,6 +454,9 @@ type Relay struct {
 	Retry time.Duration
 	// Log is the relay's logger.
 	Log logr.Logger
+	// now is the clock behind the replay cut-off. nil means time.Now; the specs
+	// set it.
+	now func() time.Time
 
 	// mu guards the engine stream's state, the workload set and the follower
 	// table: every follower goroutine reports on the engine stream, and
@@ -616,25 +617,6 @@ func (r *Relay) pruneFollowers(current map[string]struct{}) {
 	}
 }
 
-// emittedIndex holds the hash of every raw line a follower accepted, with the
-// attach that accepted it first (T-128).
-type emittedIndex map[[sha256.Size]byte]int
-
-// reread reports whether an EARLIER attach accepted this line, and records the
-// line if it is new. An identical line within ONE attach is not a re-read: the
-// proxies stamp their records to the second, so two requests in one second can
-// give identical lines, and both count. The one tie is a new line identical to
-// a line of an earlier attach: it is skipped, which can only undercount.
-func (e emittedIndex) reread(line []byte, attach int) bool {
-	key := sha256.Sum256(line)
-	first, seen := e[key]
-	if !seen {
-		e[key] = attach
-		return false
-	}
-	return first < attach
-}
-
 // follow keeps ONE pod container's stream attached: it reads lines until the
 // stream ends (a rotation, a broken read), re-attaches from the last accepted
 // alert, and retries a follow that could not be opened at all. It returns when
@@ -654,36 +636,26 @@ func (e emittedIndex) reread(line []byte, attach int) bool {
 // (resynced / gap), including a clean EOF.
 // T-128: a re-read never emits a line again that an earlier attach accepted.
 // The resync ends the boundary filter, but the lines after the anchor can be
-// out-of-order lines that were accepted before the stream ended; the emitted
-// index skips them.
+// out-of-order lines that were accepted before the stream ended; replayState
+// recognizes them. T-135 limits how many lines it remembers.
 func (r *Relay) follow(ctx context.Context, peer Peer) {
 	log := r.log().WithValues("pod", peer.Namespace+"/"+peer.Pod, "container", peer.Container)
 	retry := r.Retry
 	if retry <= 0 {
 		retry = defaultFollowRetry
 	}
-	var since *time.Time
-	// sinceAtMax maps the raw lines accepted AT the latest accepted time (the
-	// replay filter skips them on a reattach even at the same instant). It is
-	// reset whenever since moves to a later time. D118.
-	var sinceAtMax map[string]struct{}
-	// anchor is the raw bytes of the last line accepted at the max accepted
-	// time — the same value that drives since/sinceAtMax (D118/I242). ADR-0016:
-	// a re-attach whose re-read still contains this line proves the file kept
-	// the tail from it on, so the re-read covers the whole disconnect window
-	// and the re-attach is a resync, not a gap. It is updated wherever
-	// since/sinceAtMax advance.
-	var anchor string
-	// emitted lives as long as the follower, because a disconnect, and so the
-	// re-read window, has no upper bound (T-128).
-	emitted := emittedIndex{}
-	attach := 0
+	now := r.now
+	if now == nil {
+		now = time.Now
+	}
+	var replay replayState
+	limitLogged := false
 	attached := false
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		rc, err := r.Source.Follow(ctx, peer.Namespace, peer.Pod, peer.Container, since)
+		rc, err := r.Source.Follow(ctx, peer.Namespace, peer.Pod, peer.Container, replay.since)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -700,36 +672,19 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 			continue
 		}
 		attached = true
-		attach++
+		replay.startAttach()
 		r.attachedNow(ctx, peer)
-		// gapPending: this is a RE-attach (since != nil) and the first line
-		// that is not a replay decides whether the window is provable. The rule
-		// (design F62): a first line later than the last accepted alert is a
-		// gap → Unknown, never a smaller number. D118 keeps this rule EXACTLY
-		// as it was: the skip branches below are no-ops (continue) on the
-		// skipped lines, so the first NON-REPLAYED line of a reattach is what
-		// trips it. ADR-0016: a re-attach whose re-read contains the anchor is
-		// provable — the anchor line is skipped without tripping it (resync),
-		// and every re-attach logs one V(1) outcome line (resynced / gap),
-		// including a clean EOF.
-		gapPending := since != nil
-		// boundary is this attach's reattach point (nil on the first attach):
-		// lines at or before it may be replays of lines already accepted; the
-		// first line strictly AFTER it ends the filter for this attach (D118).
-		var boundary *time.Time
-		var boundarySeen map[string]struct{}
-		// attachSeenAtBoundary: the raw lines accepted at this attach's
-		// boundary instant so far — the in-attach dedup for a replayed
-		// copy (D118).
-		attachSeenAtBoundary := map[string]struct{}{}
-		if since != nil {
-			boundary = since
-			boundarySeen = maps.Clone(sinceAtMax)
-		}
+		// On a RE-attach the first line that is not a replay decides whether the
+		// window is provable (design F62): a first line later than the last
+		// accepted alert is a gap, so Unknown and never a smaller number. ADR-0016:
+		// a re-read that contains the anchor is a resync. After the index limit
+		// was reached, the first skipped line is a gap too (T-135). Every
+		// re-attach logs one V(1) outcome line, including a clean EOF.
 		failures := 0
 		scanner := bufio.NewScanner(rc)
 		scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 		for scanner.Scan() {
+			replay.lineRead(now)
 			al, kind := ClassifyLine(scanner.Bytes())
 			if kind == LineNoise {
 				// Ordinary container output (startup noise, unrelated JSON):
@@ -744,78 +699,27 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 				continue
 			}
 			failures = 0
-			if boundary != nil {
-				// D118: the replay filter applies ONLY at this reattach
-				// boundary (sinceTime is inclusive of the last accepted line).
-				switch {
-				case al.Time.Before(*boundary):
-					// An earlier instant: a replayed line (KubeArmor
-					// timestamps are not monotonic, so this is the ONLY time
-					// test mid-attach — out-of-order lines are real alerts).
-					continue
-				case !al.Time.After(*boundary):
-					// The boundary instant itself: skip the raw lines already
-					// accepted at that time before this attach (a real re-read
-					// replays them) and duplicates within this attach (a stream
-					// that redelivers a line counts it once); any other line at
-					// the same time is a new alert.
-					raw := string(scanner.Bytes())
-					if raw == anchor {
-						// ADR-0016: the re-read contains the last accepted line,
-						// so the file kept the tail from that point on and every
-						// line emitted after the anchor is in this re-read: the
-						// boundary is provably covered (resync). Skip the anchor
-						// itself (a replay of an accepted line), end the filter,
-						// and suppress the gap for this attach — attachedNow has
-						// already cleared the node's flag, so the node is healthy
-						// again with no restart.
-						boundary = nil
-						gapPending = false
-						log.V(1).Info("alert relay: re-attach resynced at the last accepted line")
-						continue
-					}
-					if _, seen := boundarySeen[raw]; seen {
-						continue
-					}
-					if _, dup := attachSeenAtBoundary[raw]; dup {
-						continue
-					}
-					attachSeenAtBoundary[raw] = struct{}{}
-				default:
-					// First line after the boundary: the re-read is exhausted,
-					// the filter stops for this attach.
-					boundary = nil
-				}
-				if gapPending {
-					r.degraded(ctx, peer, HealthGap, ReasonStreamGap)
-					gapPending = false
+			isNew, outcome := replay.admit(scanner.Bytes(), al.Time)
+			switch outcome {
+			case outcomeResynced:
+				// attachedNow has already cleared the node's flag, so the node is
+				// healthy again with no restart.
+				log.V(1).Info("alert relay: re-attach resynced at the last accepted line")
+			case outcomeGap:
+				r.degraded(ctx, peer, HealthGap, ReasonStreamGap)
+				if isNew {
 					log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
+				} else {
+					log.V(1).Info("alert relay: re-attach gap: skipping lines that may be new, because the limit of remembered lines was reached")
 				}
 			}
-			if emitted.reread(scanner.Bytes(), attach) {
-				// T-128: already emitted and counted on an earlier attach.
+			if !isNew {
 				continue
 			}
-			if since == nil || al.Time.After(*since) {
-				// MAX update: KubeArmor lines are out of order (D118), so a
-				// late-arriving earlier instant must not pull the reattach
-				// window backwards.
-				since = &al.Time
-				sinceAtMax = map[string]struct{}{string(scanner.Bytes()): {}}
-				anchor = string(scanner.Bytes())
-			} else {
-				// I242: only the max instant is the reattach boundary. A line
-				// strictly earlier than the max is not a replay candidate (the
-				// filter's Before branch already drops it), and adding it here
-				// would grow the set without bound and could dedup the wrong line
-				// at the boundary.
-				if al.Time.Equal(*since) {
-					if sinceAtMax == nil {
-						sinceAtMax = map[string]struct{}{}
-					}
-					sinceAtMax[string(scanner.Bytes())] = struct{}{}
-					anchor = string(scanner.Bytes())
-				}
+			if replay.full && !limitLogged {
+				limitLogged = true
+				log.Info("Alert relay reached its limit of remembered lines; if the stream re-attaches now, the blocked count becomes a lower bound",
+					"limit", replayIndexMax)
 			}
 			r.accept(ctx, peer, al)
 			if peer.Kind == PeerEngine {
@@ -825,13 +729,14 @@ func (r *Relay) follow(ctx context.Context, peer Peer) {
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
 			log.V(1).Info("alert relay: stream read ended", "error", err.Error())
 		}
-		if gapPending {
+		if replay.gapPending {
 			// The re-read ended before any new line arrived: the anchor was not
 			// in the re-read. ADR-0016: the outcome line is still logged — a
 			// clean EOF logs nothing else, and the T-65 diagnosis had to rely on
 			// the ABSENCE of log lines.
 			log.V(1).Info("alert relay: re-attach gap: last accepted line not present in the re-read")
 		}
+		log.V(1).Info("alert relay: stream ended", "rememberedLines", len(replay.accepted), "rememberedLinesPeak", replay.peak)
 		_ = rc.Close()
 		if !sleepCtx(ctx, retry) {
 			return

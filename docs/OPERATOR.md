@@ -1140,12 +1140,15 @@ it **watches** the kind: an edit to a `ClusterAgentPolicy` re-reconciles every
 Loop in every namespace that names it, including a narrowing edit (the
 watch's map, `clusterAgentPolicyToLoopRequests`, lists all namespaces).
 
+<a id="when-the-exec-list-starts-to-apply"></a>
+
 ### When the exec and files lists start to apply
 
 KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a
-new container only after a short time. Until then, the agent can start a program
-or open a file that the lists do not allow. A command that the model chooses can
-run in that time. The gap comes back each time the agent container restarts.
+new container only after a delay. The largest delay that we measured is 31 s.
+Until then, the agent can start a program or open a file that the lists do not
+allow. A command that the model chooses can run in that time. The gap comes back
+each time the agent container restarts.
 
 We measured the time from the start of the container to the first refusal
 (T-170, one kind cluster, operator v0.3.10, KubeArmor v1.7.5, Block mode):
@@ -1158,7 +1161,7 @@ We measured the time from the start of the container to the first refusal
 | Probe pods, `files` list, node under CPU load | 12 | 0.45 s | 0.72 s | 2.04 s |
 | Agent container of a Loop, `exec` list | 22 | 0.28 s | 0.65 s | 1.55 s |
 | Agent container after a restart in the same pod, `exec` list | 5 | 0.29 s | 1.09 s | 3.89 s |
-| Probe pods that start many processes, both lists | 27 | 0.41 s | 1.91 s | 30.96 s |
+| Probe pods that start many processes, an `exec` list, a `files` list or both | 27 | 0.41 s | 1.91 s | 30.96 s |
 | The same pods after a restart in the same pod | 27 | 0.42 s | 2.44 s | 29.64 s |
 
 These numbers are measurements, not upper limits. The first shell command of a

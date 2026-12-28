@@ -311,6 +311,26 @@ for what in "a new repo" "a repo that exists"; do
   [ "$RC" = 0 ] && [ -n "$sha" ] && says "base commit: $sha$" && pass "p2e: $what gets the base commit" || fail "p2e: $what gets the base commit (rc=$RC)"
 done
 
+echo "=== t118 reads its evidence from the verify Job ==="
+# A Loop also has a handoff Job, and that one is newer than the verify Job.
+{
+  echo 'NS=n LOOP=l K=jobs'
+  echo 'jobs() { cat "$T/jobs.json"; }'
+  awk '/^VJ=/{p=1} p{print} p&&/\|\| true\)$/{exit}' test/e2e/t118-e2e.sh
+  echo 'echo "VJ=[$VJ]"'
+} > "$T/vj.sh"
+vj() { # <what> <name that it must take> <Job name:minute:succeeded> ...
+  local what=$1 want=$2; shift 2
+  printf '%s\n' "$@" | python3 -c 'import json, sys
+jobs = [line.strip().split(":") for line in sys.stdin]
+print(json.dumps({"items": [{"metadata": {"name": n, "creationTimestamp": f"2026-12-28T10:{m}:00Z"}, "status": {"succeeded": 1} if s == "1" else {"failed": 1}} for n, m, s in jobs]}))' > "$T/jobs.json"
+  env "T=$T" bash "$T/vj.sh" > "$T/out" 2>&1
+  says "^VJ=\[$want\]$" && pass "t118: $what" || fail "t118: $what"
+}
+vj "a newer handoff Job is not taken" l-verify-2 l-verify-1:10:1 l-verify-2:20:1 l-handoff-2:30:1
+vj "a verify Job that failed is not taken" l-verify-1 l-verify-1:10:1 l-verify-2:20:0
+vj "only a handoff Job: none is taken" "" l-handoff-1:30:1
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

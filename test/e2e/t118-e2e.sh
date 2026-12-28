@@ -572,11 +572,13 @@ grep -qE '^go ' "$EV/go.mod.txt" 2>/dev/null || {
 cap "$EV/verify-jobs.txt"
 $K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o wide >> "$EV/verify-jobs.txt" 2>&1 || true
 # the I65 recreate pattern may leave several verify jobs (one per iteration):
-# pick the most recent SUCCESSFUL one (the one that took the loop to Succeeded)
+# pick the most recent SUCCESSFUL one (the one that took the loop to Succeeded).
+# The Loop's handoff Job is newer and also succeeds, so the name counts (T-154).
 VJ=$($K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o json 2>/dev/null | python3 -c "
-import json, sys
+import json, re, sys
 d = json.load(sys.stdin)
-jobs = [i for i in d['items'] if (i.get('status') or {}).get('succeeded')]
+jobs = [i for i in d['items'] if (i.get('status') or {}).get('succeeded')
+        and re.search(r'-verify-[0-9]+$', i['metadata']['name'])]
 jobs.sort(key=lambda i: i['metadata'].get('creationTimestamp') or '')
 print(jobs[-1]['metadata']['name'] if jobs else '')
 " || true)

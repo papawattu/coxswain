@@ -48,6 +48,7 @@ GITEA_PASS="samples-git-password"
 AGENT_IMG="golang:1.26"          # the check image (S5a: checks need Go)
 BASE_IMG="alpine/git:v2.54.0"    # the trusted verify Job image (git + POSIX sh)
 BUSYBOX_IMG="busybox:1.36"
+EGRESS_IMG="coxswain-egress-proxy:standin"   # the operator's default egress proxy image
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 # A dirty working tree (staged, unstaged or untracked) is labelled with a
@@ -92,10 +93,11 @@ TIMESTAMP=$(date -u +%Y%m%d%H%M%S)
 CTRL_IMG="coxswain-controller:main-${COMMIT:0:7}-${TIMESTAMP}"
 echo "--- STEP 0: build + kind-load the operator image ---"
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$CTRL_IMG" -f Dockerfile .) || fail "controller build failed"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || fail "egress proxy build failed"
 IMG_DIGEST="$(docker image inspect "$CTRL_IMG" --format '{{.Id}}' 2>/dev/null)"
 echo "   operator image: $CTRL_IMG"
 echo "   built image digest: $IMG_DIGEST" | tee "$LOG_DIR/built-digest.txt"
-for img in "$CTRL_IMG" "$BUSYBOX_IMG" "$AGENT_IMG" "$BASE_IMG"; do
+for img in "$CTRL_IMG" "$EGRESS_IMG" "$BUSYBOX_IMG" "$AGENT_IMG" "$BASE_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || fail "kind load $img failed"
 done

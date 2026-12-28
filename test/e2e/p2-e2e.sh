@@ -149,6 +149,9 @@ p2h_stall="p2h-stall-${TS}"; p2h_budget="p2h-budget-${TS}"; p2h_ctrl="p2h-ctrl-$
 # P2H_OPERATOR_IMAGE overrides the built image (the gate mutations).
 CTRL_IMG="${P2H_OPERATOR_IMAGE:-coxswain-controller:main-${COMMIT:0:7}-${TIMESTAMP}}"
 RUNNER_IMG="coxswain-runner:main-${COMMIT:0:7}-${TIMESTAMP}"
+# The operator's default model and egress proxy images.
+PROXY_IMG="coxswain-proxy:metering"
+EGRESS_IMG="coxswain-egress-proxy:standin"
 STUB_PORT=8444
 MODEL_ENDPOINT=""   # the node-IP stub endpoint (filled in STEP 2; read from the live Loops in a STEP 4+ run)
 REAL_VLLM="192.168.1.20:8000"   # the REAL vLLM LB (the cross-check Loop)
@@ -284,10 +287,13 @@ if [ "${P2H_OPERATOR_IMAGE:-}" = "" ]; then
 fi
 echo "--- STEP 0b: build the reference runner image (this branch) ---"
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$RUNNER_IMG" -f cmd/runner/Dockerfile .) || die "runner build failed"
+echo "--- STEP 0b: build the model proxy and egress proxy images (this branch) ---"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) || die "model proxy build failed"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || die "egress proxy build failed"
 BUILT_SHA="$(docker image inspect "$CTRL_IMG" --format '{{.Id}}' 2>/dev/null | sed 's/.*sha256://')"
 [ -n "$BUILT_SHA" ] || die "could not read the built operator digest"
 echo "   operator image: $CTRL_IMG (sha256:$BUILT_SHA)" | tee "$LOG_DIR/built-digest.txt"
-for img in "$CTRL_IMG" "$RUNNER_IMG" "$STUB_IMG" "$GIT_IMG" "$CHECK_IMG"; do
+for img in "$CTRL_IMG" "$RUNNER_IMG" "$PROXY_IMG" "$EGRESS_IMG" "$STUB_IMG" "$GIT_IMG" "$CHECK_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || die "kind load $img failed"
 done
@@ -358,9 +364,9 @@ if in_steps 2; then
 echo
 echo "--- STEP 2: the in-kind stub model server + git-cred secret ---"
 K create ns "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
-NODE_IP="$(K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null | head -1)"
+read -r NODE NODE_IP <<< "$(K get node -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
 MODEL_ENDPOINT="${NODE_IP}:${STUB_PORT}"
-echo "   stub model at $MODEL_ENDPOINT (node $NODE_IP)"
+echo "   stub model at $MODEL_ENDPOINT (node $NODE)"
 K -n "$NS" delete pod "$STUB_POD" --ignore-not-found >/dev/null 2>&1 || true
 sleep 2
 K create configmap p2h-stub-model --from-file=p2h-stub-model.py="$REPO_ROOT/test/e2e/p2h-stub-model.py" -n "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
@@ -373,6 +379,7 @@ metadata:
   labels: {app: p2h-stub-model}
 spec:
   hostNetwork: true
+  nodeName: $NODE
   containers:
   - name: stub-model
     image: $STUB_IMG

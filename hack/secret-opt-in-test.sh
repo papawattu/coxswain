@@ -222,6 +222,19 @@ d41_nodes early
 d41_nodes early 1
 [ "$RC" = 2 ] && says 'FATAL: no kind nodes' && ! says '^REACHED$' && pass "no kind nodes: it stops" || fail "no kind nodes: it stops (rc=$RC)"
 
+echo "=== p2 and p2b run the model on the node that the Loop calls ==="
+# The model pod has the network of its node, and the Loop calls the IP of one node.
+for s in p2 p2b; do
+  {
+    echo "NS=n STUB_PORT=1 FAKE_PORT=1 STUB_POD=m FAKE_POD=m STUB_IMG=i FAKE_IMG=i REPO_ROOT='$ROOT'"
+    echo 'K() { case "$*" in "get node "*metadata.name*) echo "node-a 10.0.0.1" ;; "get node "*) echo 10.0.0.1 ;; *"apply -f -") cat >&2 ;; esac; }' # the scripts drop stdout
+    awk '/get node -o jsonpath/{p=1} p{print} p&&/^EOF$/{exit}' "test/e2e/$s-e2e.sh"
+    echo 'echo "calls: $MODEL_ENDPOINT"'
+  } > "$T/model.sh"
+  PATH="$T/bin:$PATH" bash "$T/model.sh" > "$T/out" 2>&1
+  says '^  nodeName: node-a$' && says '^  hostNetwork: true$' && says '^calls: 10.0.0.1:1$' && pass "$s: the model pod runs on the node of its endpoint" || fail "$s: the model pod runs on the node of its endpoint"
+done
+
 echo "=== every script that creates a Loop with a Secret makes the opt-in ==="
 : > "$T/out"
 # evil-agent-e2e has its own; alpha installs a release that is older than D102.

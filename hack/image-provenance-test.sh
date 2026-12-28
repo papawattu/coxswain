@@ -168,16 +168,16 @@ check_e2e() { # $1 = script, $2 = expected build-line count, $3 = harness name, 
   c=$(grep -c -- "--build-arg IMAGE_CREATED=2026-01-01T00:00:00Z" "$T/docker.log")
   [ "$c" = "$want_count" ] || { cat "$T/docker.log"; fail "$f: expected $want_count IMAGE_CREATED build-args, got $c"; }
 }
-check_e2e test/e2e/p2-e2e.sh 2 p2-run.sh CTRL_IMG=local/e2e/ctrl:1 RUNNER_IMG=local/e2e/runner:1
-check_e2e test/e2e/p2b-e2e.sh 2 p2b-run.sh CTRL_IMG=local/e2b/ctrl:1 PROXY_IMG=local/e2b/proxy:1
+check_e2e test/e2e/p2-e2e.sh 4 p2-run.sh CTRL_IMG=local/e2e/ctrl:1 RUNNER_IMG=local/e2e/runner:1 PROXY_IMG=local/e2e/proxy:1 EGRESS_IMG=local/e2e/egress:1
+check_e2e test/e2e/p2b-e2e.sh 3 p2b-run.sh CTRL_IMG=local/e2b/ctrl:1 PROXY_IMG=local/e2b/proxy:1 EGRESS_IMG=local/e2b/egress:1
 check_e2e test/e2e/i42-e2e.sh 3 i42-run.sh IMG=local/i42/ctrl:1 PROXY_IMG=local/i42/proxy:1 EGRESS_IMG=local/i42/egress:1
 # d38 (controller, proxy stand-in, egress proxy), d41 (controller, tool,
 # model and egress proxy — the e2e probe image is built from the test/e2e/probe context and
-# is not a repo image) and p2e (controller): the same harness over their
+# is not a repo image) and p2e (controller, egress proxy): the same harness over their
 # build lines.
 check_e2e test/e2e/d38-cni-e2e.sh 3 d38-run.sh IMG=local/d38/ctrl:1 PROXY_IMG=local/d38/proxy:1 EGRESS_IMG=local/d38/egress:1
 check_e2e test/e2e/d41-e2e.sh 4 d41-run.sh IMG=local/d41/ctrl:1 TOOL_IMG=local/d41/tool:1 PROXY_IMG=local/d41/proxy:1 EGRESS_IMG=local/d41/egress:1
-check_e2e test/e2e/p2e-e2e.sh 1 p2e-run.sh CTRL_IMG=local/p2e/ctrl:1
+check_e2e test/e2e/p2e-e2e.sh 2 p2e-run.sh CTRL_IMG=local/p2e/ctrl:1 EGRESS_IMG=local/p2e/egress:1
 
 # beta-e2e.sh derives from $ROOT (not $REPO_ROOT) and builds through
 # build_load_record with a $df dockerfile param, so the (cd ... && docker

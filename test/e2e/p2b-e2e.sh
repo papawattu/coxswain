@@ -67,6 +67,7 @@ IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 CTRL_IMG="coxswain-controller:${IMG_TAG}"
 PROXY_IMG="coxswain-proxy:metering"   # the reconciler default (proxyImage)
+EGRESS_IMG="coxswain-egress-proxy:standin"   # the reconciler default (egressProxyImage)
 FAKE_PORT=8443
 TEST_KEY="p2b-dummy-key-7f3a2b1c"
 
@@ -93,7 +94,8 @@ kubectl --context "$CTX" get nodes >/dev/null 2>&1 || { echo "FATAL: cannot reac
   || { echo "FATAL: controller build failed"; exit 2; }
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) \
   || { echo "FATAL: metering proxy build failed"; exit 2; }
-for img in "$CTRL_IMG" "$PROXY_IMG" "$FAKE_IMG" "$CURL_IMG"; do
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress proxy build failed"; exit 2; }
+for img in "$CTRL_IMG" "$PROXY_IMG" "$EGRESS_IMG" "$FAKE_IMG" "$CURL_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || { echo "FATAL: kind load $img failed"; exit 2; }
 done
@@ -129,9 +131,9 @@ echo "   operator imageID: $(cat "$LOG_DIR/operator-imageID.txt")"
 echo
 echo "--- STEP 2: in-kind fake model + model-creds Secret ---"
 K create ns "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
-NODE_IP=$(K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null | head -1)
+read -r NODE NODE_IP <<< "$(K get node -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
 MODEL_ENDPOINT="${NODE_IP}:${FAKE_PORT}"
-echo "   fake model at $MODEL_ENDPOINT (node $NODE_IP)"
+echo "   fake model at $MODEL_ENDPOINT (node $NODE)"
 
 # The fake model server, carried in a ConfigMap (avoids a nested-heredoc YAML
 # pitfall and a kubectl cp race): the pod mounts it and runs it.
@@ -147,6 +149,7 @@ metadata:
   labels: {app: p2b-fake-model}
 spec:
   hostNetwork: true
+  nodeName: $NODE
   containers:
   - name: fake-model
     image: $FAKE_IMG

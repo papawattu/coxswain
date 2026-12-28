@@ -95,11 +95,12 @@ spec:
             valueFrom:
               fieldRef:
                 fieldPath: metadata.namespace
-          # T-136: the learn summaries may hold 32 MiB. The Go runtime collects
-          # garbage earlier near this value, so that the process stays below its
-          # memory limit of 128Mi. Change both values together.
+          # T-136: the learn summaries may hold 24 MiB. The Go runtime collects
+          # garbage earlier near this value. It does not count about 46 MiB of the
+          # program file in memory, so the value is far below the memory limit of
+          # 128Mi. Whoever changes the memory limit must change this value too.
           - name: GOMEMLIMIT
-            value: 70MiB
+            value: 60MiB
         ports:
         - containerPort: 8081
           name: health

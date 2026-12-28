@@ -32,7 +32,7 @@ import (
 const (
 	testMiB       = 1 << 20
 	testLoopLimit = 8 * testMiB
-	testAllLimit  = 32 * testMiB
+	testAllLimit  = 24 * testMiB
 )
 
 // learnConnect is an egress connect record with a distinct target of size bytes.
@@ -59,7 +59,7 @@ func learnText(recs []Record) int {
 
 // TestLearnSummaryOneLoopIsLimitedInBytes is criterion 3.
 //
-// Mutation (b): no limit per Loop -> the summary keeps 32 MiB and this fails.
+// Mutation (b): no limit per Loop -> the summary keeps up to the total limit and this fails.
 func TestLearnSummaryOneLoopIsLimitedInBytes(t *testing.T) {
 	const sent = 20000
 	h := NewHolder()
@@ -350,7 +350,7 @@ func TestRelayLogsALearnLimitOnce(t *testing.T) {
 	if len(logged) != 1 {
 		t.Fatalf("the limit was logged %d times, want once: %v", len(logged), logged)
 	}
-	for _, want := range []string{f62LoopName, f62LoopNS, "32 MiB for all Loops together"} {
+	for _, want := range []string{f62LoopName, f62LoopNS, "24 MiB for all Loops together"} {
 		if !strings.Contains(logged[0], want) {
 			t.Errorf("the log line does not name %q: %s", want, logged[0])
 		}

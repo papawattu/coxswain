@@ -444,21 +444,21 @@ var _ = Describe("T-136: the learn summary follows the policy and a finished Loo
 	})
 
 	// Criterion 15, and the summary of a Loop that gets no room.
-	It("gives the share of four finished Loops to a fifth", func() {
-		By("a fifth Loop finishes with a saved record")
-		fifth := newLoop("fifth", true)
-		feed.send(fifth, "old")
-		setPhase(fifth, coxv1alpha1.LoopPhaseFailed)
-		reconcileLoop(fifth)
+	It("gives the share of three finished Loops to a fourth", func() {
+		By("a fourth Loop finishes with a saved record")
+		fourth := newLoop("fourth", true)
+		feed.send(fourth, "old")
+		setPhase(fourth, coxv1alpha1.LoopPhaseFailed)
+		reconcileLoop(fourth)
 		now = now.Add(61 * time.Second)
-		reconcileLoop(fifth)
-		Expect(saved(fifth)).To(ConsistOf("old"))
-		Expect(feed.kept(fifth)).To(BeZero())
+		reconcileLoop(fourth)
+		Expect(saved(fourth)).To(ConsistOf("old"))
+		Expect(feed.kept(fourth)).To(BeZero())
 
-		By("four other Loops fill the 32 MiB")
+		By("three other Loops fill the 24 MiB")
 		const each = 1700 // more 4 KiB hosts than 8 MiB holds
 		hosts := t136BigHosts(each)
-		full := make([]*coxv1alpha1.Loop, 4)
+		full := make([]*coxv1alpha1.Loop, 3)
 		for i := range full {
 			full[i] = newLoop(fmt.Sprintf("full%d", i), true)
 			feed.send(full[i], hosts...)
@@ -467,27 +467,27 @@ var _ = Describe("T-136: the learn summary follows the policy and a finished Loo
 		room := feed.kept(full[0])
 		Expect(room).To(BeNumerically("<", each), "8 MiB is full")
 
-		// Longer than the few KiB that the four Loops could not use.
+		// Longer than the few KiB that the three Loops could not use.
 		noRoom := strings.Repeat("b", 100<<10)
-		By("the fifth Loop is retried: its saved record stays, and the drop is counted")
-		setPhase(fifth, coxv1alpha1.LoopPhaseImplementing)
-		reconcileLoop(fifth)
-		feed.send(fifth, noRoom)
-		reconcileLoop(fifth)
-		Expect(feed.kept(fifth)).To(BeZero(), "32 MiB is full")
-		Expect(saved(fifth)).To(ConsistOf("old"))
-		Expect(droppedCount(fifth)).To(Equal("1"))
+		By("the fourth Loop is retried: its saved record stays, and the drop is counted")
+		setPhase(fourth, coxv1alpha1.LoopPhaseImplementing)
+		reconcileLoop(fourth)
+		feed.send(fourth, noRoom)
+		reconcileLoop(fourth)
+		Expect(feed.kept(fourth)).To(BeZero(), "24 MiB is full")
+		Expect(saved(fourth)).To(ConsistOf("old"))
+		Expect(droppedCount(fourth)).To(Equal("1"))
 
 		By("a new Loop without room gets a ConfigMap with only the dropped count")
-		sixth := newLoop("sixth", true)
-		reconcileLoop(sixth)
-		Expect(saved(sixth)).To(BeNil(), "no records and no drops: no ConfigMap")
-		feed.send(sixth, noRoom)
-		reconcileLoop(sixth)
-		Expect(saved(sixth)).To(And(BeEmpty(), Not(BeNil())))
-		Expect(droppedCount(sixth)).To(Equal("1"))
+		fifth := newLoop("fifth", true)
+		reconcileLoop(fifth)
+		Expect(saved(fifth)).To(BeNil(), "no records and no drops: no ConfigMap")
+		feed.send(fifth, noRoom)
+		reconcileLoop(fifth)
+		Expect(saved(fifth)).To(And(BeEmpty(), Not(BeNil())))
+		Expect(droppedCount(fifth)).To(Equal("1"))
 
-		By("the four Loops finish")
+		By("the three Loops finish")
 
 		for _, loop := range full {
 			setPhase(loop, coxv1alpha1.LoopPhaseSucceeded)
@@ -499,7 +499,7 @@ var _ = Describe("T-136: the learn summary follows the policy and a finished Loo
 			Expect(saved(loop)).NotTo(BeEmpty())
 			Expect(feed.kept(loop)).To(BeZero())
 		}
-		feed.send(fifth, hosts...)
-		Expect(feed.kept(fifth)).To(BeNumerically("~", room, 1), "the fifth Loop has the full 8 MiB")
+		feed.send(fourth, hosts...)
+		Expect(feed.kept(fourth)).To(BeNumerically("~", room, 1), "the fourth Loop has the full 8 MiB")
 	})
 })

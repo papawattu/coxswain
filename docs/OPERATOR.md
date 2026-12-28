@@ -1209,7 +1209,7 @@ text in it. These limits keep one Loop from filling the operator's memory:
 |---|---|
 | Distinct records of one Loop | 20,000 |
 | Memory of one Loop's summary | 8 MiB |
-| Memory of all Loops' summaries together | 32 MiB |
+| Memory of all Loops' summaries together | 24 MiB |
 | `records.jsonl` in the ConfigMap | 900 KiB |
 
 - A new record that would pass a limit is dropped and counted in `dropped`. A
@@ -1224,8 +1224,10 @@ text in it. These limits keep one Loop from filling the operator's memory:
 - A host that the egress proxy refused as too long (`reason=host-too-long`) is
   counted as blocked, but it never enters the summary. `suggest -f` skips it too.
 
-The manager runs with `GOMEMLIMIT=70MiB` and a memory limit of 128Mi. Change
-both together.
+The manager runs with `GOMEMLIMIT=60MiB` and a memory limit of 128Mi. Whoever
+changes the memory limit must change `GOMEMLIMIT` too. It limits only the memory of
+the Go runtime. About 46 MiB of the program file is also in memory and does not
+count, so keep `GOMEMLIMIT` well below the memory limit.
 
 **Trust:** the summary is accepted only when it carries a controller
 ownerReference to this Loop (kind, name, and uid); that stops stray or

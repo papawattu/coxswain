@@ -37,7 +37,7 @@ const (
 	// learnLoopMaxBytes bounds the memory of one Loop's learn summary.
 	learnLoopMaxBytes = 8 << 20
 	// learnTotalMaxBytes bounds the memory of all learn summaries together.
-	learnTotalMaxBytes = 32 << 20
+	learnTotalMaxBytes = 24 << 20
 )
 
 const (

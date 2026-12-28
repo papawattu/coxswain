@@ -284,7 +284,7 @@ the log line says which one was reached:
 
 - `20000 records for one Loop` or `8 MiB for one Loop`: this Loop used very many
   different files, commands or hosts, or very long ones.
-- `32 MiB for all Loops together`: the learn-mode Loops together left no room. This
+- `24 MiB for all Loops together`: the learn-mode Loops together left no room. This
   Loop may have few records or none.
 
 **What to do:**

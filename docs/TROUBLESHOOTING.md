@@ -931,6 +931,16 @@ kubectl get loop <loop> -o jsonpath='{.status.conditions[?(@.type=="NetworkEnfor
   a NetworkPolicy verdict (for example `EPERM` from an LSM such as KubeArmor),
   which fence-wait deliberately does not count as a fence.
 
+**An exec list without python3.** `fence-wait` runs `python3`. Keep
+`/usr/local/bin/python3` and `/usr/local/bin/python3.13` in the `exec` list of
+your AgentPolicy, as the samples in `config/samples/policies` do. The operator
+does not add them for you. In our runs a list without python3 did not stop the
+Loop: `fence-wait` passed in 8 of 8 sandbox pods (T-166, one kind cluster,
+KubeArmor v1.7.5). The reason is that KubeArmor enforced the list only a short
+time after the container started (see
+[OPERATOR.md](OPERATOR.md#when-the-exec-list-starts-to-apply)). If KubeArmor
+enforces the list earlier, it can refuse python3. We have not seen that case.
+
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or
 the pod is gone. A `True` condition is only seen while the Loop is active: a
 Paused or terminal Loop carries it `False` (reason `SandboxStopped`) — the

@@ -473,7 +473,10 @@ var _ = Describe("I42d: *_PROXY / NO_PROXY env on the agent container", func() {
 
 		// Add a network allow and re-reconcile the SAME Loop: the existing
 		// sandbox's agent env must gain the proxy vars.
+		// T-204: the first pass gives the DNS forwarder the name of the egress proxy, and
+		// the next one gives the agent the proxy. The name is never refused.
 		setPolicyNetwork(ns, []string{i42dAllowHost})
+		reconcileLoop(loopName, ns)
 		reconcileLoop(loopName, ns)
 
 		env = agentEnvOf(loopName, ns)
@@ -485,6 +488,7 @@ var _ = Describe("I42d: *_PROXY / NO_PROXY env on the agent container", func() {
 
 		// Remove the allow and re-reconcile: the proxy vars must be gone.
 		setPolicyNetwork(ns, nil)
+		reconcileLoop(loopName, ns)
 		reconcileLoop(loopName, ns)
 
 		env = agentEnvOf(loopName, ns)

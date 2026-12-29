@@ -952,6 +952,22 @@ func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1a
 	return ctrl.Result{}, false
 }
 
+// fenceAndValidate replaces an outdated DNS forwarder (fenceDNS) and then runs
+// validateStep. The order matters: a Loop that validateStep holds must not keep a
+// forwarder that answers every name. An error of fenceDNS does not hide the hold.
+// done is true when the caller must return the result and the error.
+func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (res ctrl.Result, done bool, err error) {
+	fenceErr := r.fenceDNS(ctx, loop)
+	res, held := r.validateStep(ctx, loop)
+	if !held {
+		return ctrl.Result{}, fenceErr != nil, fenceErr
+	}
+	if fenceErr != nil {
+		logf.FromContext(ctx).Error(fenceErr, "Could not replace the DNS forwarder of a held Loop; retrying", "loop", loop.Name)
+	}
+	return r.terminalHoldResult(ctx, loop, res), true, nil
+}
+
 // applyBudgetStep is the P2d budget step extracted from Reconcile to keep
 // the top-level reconcile within the gocyclo budget. It snapshots the
 // budget before the applyBudget call (a COPY of the struct, not a pointer
@@ -1268,8 +1284,8 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
-	if res, done := r.validateStep(ctx, &loop); done {
-		return r.terminalHoldResult(ctx, &loop, res), nil
+	if res, done, err := r.fenceAndValidate(ctx, &loop); done {
+		return res, err
 	}
 
 	kaptCRDMissing, err := r.applyEffectivePolicyAndConditions(ctx, &loop)
@@ -2823,8 +2839,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
 		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
 		// DNS route; the netpol fence blocks the direct kube-dns path). The
-		// forwarder records every query (the Q4 audit) and forwards to the
-		// cluster DNS. The searches are the ClusterFirst defaults — with
+		// forwarder records every query (the Q4 audit), forwards the names of
+		// its list to the cluster DNS and refuses all others. The searches are the ClusterFirst defaults — with
 		// dnsPolicy None the kubelet does not inject them, and without them
 		// a short in-cluster name (gitea.samples.svc) never gets the
 		// resolvable cluster.local expansion (the I284B kind finding: the
@@ -2842,7 +2858,7 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 			desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
 			desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
 				Nameservers: []string{dnsClusterIP},
-				Searches:    dnsSearchesClusterFirst(loop.Namespace),
+				Searches:    dnsSearchesClusterFirst(loop.Namespace, r.clusterDomain()),
 				Options:     dnsNdotsOneOption(),
 			}
 		}
@@ -5079,7 +5095,7 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	// I284 part 2 / D146 (a) routing: the agent's DNS egress goes to the
 	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
 	// netpol fence blocks the direct route; the forwarder records every query
-	// and forwards to the cluster DNS). The forwarder pod is in the same
+	// and answers only the names of its list). The forwarder pod is in the same
 	// namespace as the agent; the podSelector selects it by component + the
 	// per-Loop for-label.
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
@@ -5687,8 +5703,8 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 // (gitea.samples.svc) has no resolvable expansion and is NXDOMAIN — the
 // shipped sample's repo URL is exactly such a short name (the I284B kind
 // finding).
-func dnsSearchesClusterFirst(ns string) []string {
-	return []string{ns + ".svc.cluster.local", "svc.cluster.local", "cluster.local"}
+func dnsSearchesClusterFirst(ns, clusterDomain string) []string {
+	return []string{ns + ".svc." + clusterDomain, "svc." + clusterDomain, clusterDomain}
 }
 
 // dnsNdotsOneOption returns the ndots:1 dnsConfig option. ndots:1 keeps the
@@ -5877,7 +5893,7 @@ func workspaceRepoPort(repoURL string) int {
 // ensureNetworkPolicy creates the per-Loop NetworkPolicies (D34):
 //  1. Agent pod: ingress deny-all; egress only to THIS Loop's proxy on 8080
 //     and the per-Loop DNS forwarder pod on 5353 (I284 part 2 / D146 (a) —
-//     the forwarder records and forwards every query to cluster DNS; the
+//     the forwarder records every query and answers only the names of its list; the
 //     agent's direct kube-dns path is fenced off).
 //  2. Proxy pod: ingress only from THIS Loop's agent on 8080; egress only to
 //     the model endpoint peer (pod selector or ipBlock) and cluster DNS.
@@ -6945,7 +6961,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("Suspended Sandbox for a hold of the configuration", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended Sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 

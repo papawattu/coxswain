@@ -318,6 +318,39 @@ Loop can mean that the agent tries to fill the operator's log or memory. The
 requests count as blocked in `status.policy.blockedCount`, and `suggest` leaves
 them out.
 
+## A DNS lookup in the sandbox or in a check is refused
+
+**What you see:** a program says `Could not resolve host`, `REFUSED` or `Temporary failure
+in name resolution`. The log of the DNS forwarder has the name with
+`"verdict":"blocked"`, and `PolicyBlocked` can name it with the source `dns-forwarder`.
+
+**Cause:** the Loop's DNS forwarder answers only the names that the operator puts into the
+pods. A host of `spec.network` is not one of them, because the egress proxy looks it up.
+
+**What to do:**
+
+1. If the host is in `spec.network`, make the program use the proxy in `HTTPS_PROXY` or
+   `HTTP_PROXY`. A program that ignores them cannot reach the host, also without this
+   refusal.
+2. If the host is not in `spec.network` and the work needs it, add it there.
+3. Otherwise do nothing: the refusal is right. In an Alpine image a refused lookup takes
+   about 5 seconds.
+
+## `DNSForwarderNotReady=True`
+
+The sandbox and the verify Job wait for the DNS forwarder. The message says why:
+
+- **`the forwarder pod is not Ready yet: …`** The text after the colon is the last
+  message of the forwarder. If it names `DNS_FORWARDER_ALLOW`, the forwarder could not read
+  its list. Use the operator and the forwarder image of the same release.
+- **`the forwarder pod is older than …`** or **`is being deleted`:** the operator replaces
+  the pod. Wait.
+- **`it answers every name and cannot be replaced: …`** The forwarder is from an older
+  operator, and the text says what failed. The operator stopped the sandbox and the verify
+  Job. Repair what the text names. The operator tries again by itself.
+- **`a foreign forwarder pod occupies the name`:** a pod that does not belong to the Loop
+  has the name `<loop>-dns`. Delete or rename that pod.
+
 ## `suggest` refuses the learn summary: `is not owned by Loop …; refusing to use it`
 
 **What you see:** `kubectl cox policy suggest <loop> -n <ns>` fails with:

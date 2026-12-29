@@ -601,6 +601,18 @@ func main() {
 		// supported) API until the recorder is ported.
 		mgr.GetEventRecorderFor("loop-controller"), //nolint:staticcheck
 		loopOptions, kaEnforcer, cniProber, cniRegateSrc, auditHolder, verifyLogTail)
+	if !allowUnenforced {
+		namespace, label := kaEnforcer.AgentPods()
+		kaPods, err := controller.NewKubeArmorPods(mgr.GetConfig(), mgr.GetScheme(), namespace, label)
+		if err == nil {
+			err = mgr.Add(kaPods)
+		}
+		if err != nil {
+			setupLog.Error(err, "Failed to set up the watch on the KubeArmor pods")
+			os.Exit(1)
+		}
+		loopReconciler.KubeArmorPodCache = kaPods.GetCache()
+	}
 	if err := loopReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "loop")
 		os.Exit(1)

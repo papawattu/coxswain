@@ -423,7 +423,10 @@ func (e *KubeArmorEnforcer) createOrUpdateKapt(ctx context.Context, loop *v1alph
 //     matches the operator's rendered policy (effective-policy hash), and its
 //     selector matches the sandbox pod template labels.
 //
-// The gate (D30) opens only when all three are True. Any missing fact or
+// T-212 adds one more: KubeArmor on the node of a running sandbox started before
+// the agent container (startedAfterAgent).
+//
+// The gate (D30) opens only when all of them are True. Any missing fact or
 // outage reads Unknown (never True), and the reason names the failing fact.
 func (e *KubeArmorEnforcer) Enforcing(ctx context.Context, loop *v1alpha1.Loop) (bool, string) {
 	// Nil client: no engine probe (the I46 stub behavior). The operator has
@@ -523,7 +526,95 @@ func (e *KubeArmorEnforcer) Enforcing(ctx context.Context, loop *v1alpha1.Loop) 
 		}
 	}
 
+	// T-212: KubeArmor can be back so fast that no pass sees it not Ready. Its
+	// start time still shows the restart.
+	restarted, err := e.startedAfterAgent(ctx, loop, liveSpec)
+	if err != nil {
+		return false, ReasonEngineUnavailable
+	}
+	if restarted {
+		return false, ReasonKubeArmorRestarted
+	}
+
 	return true, ""
+}
+
+// startedAfterAgent reports whether KubeArmor on the node of a sandbox pod started
+// after the agent container that runs there. That agent ran for a time without its
+// lists, however short the restart was. The kubelet of one node writes both times,
+// in full seconds, so equal times count as a restart. A missing time counts too,
+// because then nothing shows the order.
+//
+// An agent container that does not run cannot do anything, so it is not compared.
+// In learn mode and with --allow-unenforced nothing is refused, so a stop would
+// protect nothing.
+func (e *KubeArmorEnforcer) startedAfterAgent(ctx context.Context, loop *v1alpha1.Loop, liveSpec map[string]any) (bool, error) {
+	if e.AllowUnenforced || liveSpec[kaptActionKey] == kaptAuditActionValue {
+		return false, nil
+	}
+	sandboxPods := &corev1.PodList{}
+	if err := e.a1Reader().List(ctx, sandboxPods, client.InNamespace(loop.Namespace),
+		client.MatchingLabels(sandboxPodTemplateLabels(loop.Name))); err != nil {
+		return false, err
+	}
+	for i := range sandboxPods.Items {
+		pod := &sandboxPods.Items[i]
+		agentStart, running := lastContainerStart(pod, agentContainer)
+		if !running {
+			continue
+		}
+		agents, err := e.listAgentPods(ctx, e.agentNamespace(), e.agentPodLabel(), pod.Spec.NodeName)
+		if err != nil {
+			return false, err
+		}
+		// More than one KubeArmor pod can be on the node during a roll of the
+		// DaemonSet. The newest one counts.
+		var engineStart metav1.Time
+		found, missing := false, false
+		for j := range agents.Items {
+			if !isOwnedByDaemonSet(&agents.Items[j]) {
+				continue
+			}
+			found = true
+			start, up := lastContainerStart(&agents.Items[j], "")
+			if up && start.IsZero() {
+				missing = true
+			}
+			if engineStart.Before(&start) {
+				engineStart = start
+			}
+		}
+		if !found {
+			continue // fact 1 decides about nodes without KubeArmor
+		}
+		if missing || engineStart.IsZero() || !engineStart.Before(&agentStart) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// agentContainer is the container of the sandbox pod in which the agent runs.
+const agentContainer = "agent"
+
+// lastContainerStart returns the latest start of the running containers of a pod, or
+// of the named one only. running is false when none of them runs. A running container
+// without a start time gives the zero time.
+func lastContainerStart(pod *corev1.Pod, name string) (start metav1.Time, running bool) {
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if (name != "" && cs.Name != name) || cs.State.Running == nil {
+			continue
+		}
+		if cs.State.Running.StartedAt.IsZero() {
+			return metav1.Time{}, true
+		}
+		running = true
+		if start.Before(&cs.State.Running.StartedAt) {
+			start = cs.State.Running.StartedAt
+		}
+	}
+	return start, running
 }
 
 // sandboxPodTemplateLabels returns the labels the operator renders on the
@@ -599,6 +690,11 @@ func (e *KubeArmorEnforcer) KaptSpecHash(loop *v1alpha1.Loop, p policy.Effective
 	obj := EmitKubeArmorPolicyWithToolFQDNs(loop.Name, loop.Namespace, policy.Translate(p, e.ProxyFQDN(loop.Name, loop.Namespace), egressFQDN), toolFQDNs)
 	spec, _, _ := unstructured.NestedMap(obj.Object, KaptSpecKey)
 	return kaptSpecHash(spec)
+}
+
+// AgentPods returns the namespace and the label of the KubeArmor agent pods.
+func (e *KubeArmorEnforcer) AgentPods() (namespace, label string) {
+	return e.agentNamespace(), e.agentPodLabel()
 }
 
 // agentNamespace returns the KubeArmor agent's namespace (operator config).

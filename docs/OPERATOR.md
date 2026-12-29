@@ -759,6 +759,7 @@ field is the most useful diagnostic:
   longer holds every Loop for a full interval.
 - `PolicyEnforced=False` → the KubeArmor policy gate is not enforced. Check
   that KubeArmor is installed and the BPF-LSM hooks are active.
+- `PolicyEnforced=False` reason `KubeArmorRestarted` → KubeArmor on the node of the sandbox started after the agent container, or in the same second, so the lists did not hold for a time. The operator stops the agent and starts it again in a new pod. This uses no sandbox attempt. See "KubeArmor restarted under the agent" in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - `PolicyEnforced=False` reason `AuditOnly` → learn mode (P6b): every policy the Loop references has `spec.auditOnly: true`, so KubeArmor records the agent's activity but blocks nothing. Remove `auditOnly` (or reference an enforcing policy) to enforce.
 
 ### 2. Read the verify Job log
@@ -1517,6 +1518,10 @@ logs (0005-A1 row 8). What the agent receives depends on
   re-check anchored to the pod's landed node (0007-A2 A1 row 30). (If no
   labelled node remains, the gate reports `NodeNotEnforcing` and the sandbox
   **is** re-suspended.)
+- After a restart of KubeArmor the operator stops the agent on that node (T-212),
+  but not at once: it needs a pass, and the agent has a grace period to end. The
+  agent runs without its lists in that time. The model proxy, the egress proxy and
+  the tool proxies are not stopped.
 - A NetworkPolicy drop is unaudited: there is no producer that translates
   engine or CNI denials into the Q4 audit envelope (0007-A2 row 26,
   pointing at I107 row 25).

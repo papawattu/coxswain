@@ -83,17 +83,18 @@ func TestNewLoopReconcilerWiresSecretOptIn(t *testing.T) {
 // failing).
 func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 	o := newLoopReconcilerOptions{
-		SecretOptInRequired:    true,
-		AllowUnenforced:        true,
-		AllowUnenforcedNetwork: true,
-		FenceWaitImage:         "fence:pin",
-		FenceWaitBudget:        7 * time.Second,
-		MemoryStorageClass:     "local-shared",
-		MemoryWriterImage:      "op:tag",
-		ClusterDomain:          "cluster.local",
-		WorkspaceGitImage:      "git:pin",
-		RunnerImage:            "runner:tag",
-		AgentHarnesses:         map[string]string{"pi": "pi:pin"},
+		SecretOptInRequired:     true,
+		AllowUnenforced:         true,
+		AllowUnenforcedNetwork:  true,
+		FenceWaitImage:          "fence:pin",
+		FenceWaitBudget:         7 * time.Second,
+		EnforcementProofTimeout: 9 * time.Second,
+		MemoryStorageClass:      "local-shared",
+		MemoryWriterImage:       "op:tag",
+		ClusterDomain:           "cluster.local",
+		WorkspaceGitImage:       "git:pin",
+		RunnerImage:             "runner:tag",
+		AgentHarnesses:          map[string]string{"pi": "pi:pin"},
 		AgentHarnessLimits: map[string]corev1.ResourceList{"pi": {
 			corev1.ResourceMemory: resource.MustParse("2Gi")}},
 		AgentHarnessShellFree: map[string]bool{"pi": true},
@@ -124,6 +125,8 @@ func TestNewLoopReconcilerWiresFlagDerivedOptions(t *testing.T) {
 		t.Errorf("FenceWaitImage not wired: %q", r.FenceWaitImage)
 	case r.FenceWaitBudget != 7*time.Second:
 		t.Errorf("FenceWaitBudget not wired: %s", r.FenceWaitBudget)
+	case r.EnforcementProofTimeout != 9*time.Second:
+		t.Errorf("EnforcementProofTimeout not wired: %s", r.EnforcementProofTimeout)
 	case r.MemoryStorageClass != "local-shared":
 		t.Errorf("MemoryStorageClass not wired: %q", r.MemoryStorageClass)
 	case r.MemoryWriterImage != "op:tag":

@@ -34,7 +34,8 @@ import (
 
 // The enforcement proof (ADR-0017): the runner starts no harness before KubeArmor
 // has refused something that the exec and files lists of the policy forbid. This
-// file reads the result from the sandbox pod.
+// file gives the pod what the runner needs for that, holds a Loop whose policy makes
+// the proof impossible, and reads the result from the sandbox pod.
 
 const (
 	// noEnforcementProofExit is runner.ExitNoEnforcementProof: the runner had no
@@ -45,8 +46,9 @@ const (
 	proveEnforcementFlag        = "-prove-enforcement"
 	proveEnforcementTimeoutFlag = "-prove-enforcement-timeout"
 
-	// defaultEnforcementProofLimit is the limit of a runner without the second flag.
-	defaultEnforcementProofLimit = 120 * time.Second
+	// DefaultEnforcementProofTimeout is the default of --enforcement-proof-timeout, and
+	// the limit of a runner without the second flag.
+	DefaultEnforcementProofTimeout = 120 * time.Second
 	// enforcementProofMargin is added to the limit, because the runner starts its
 	// clock a little later than the kubelet records the start.
 	enforcementProofMargin = 30 * time.Second
@@ -59,6 +61,11 @@ const (
 
 	enforcementNotProvenEventReason = "EnforcementNotProven"
 	heldSandboxReplacedEventReason  = "HeldSandboxReplaced"
+
+	// The runner starts proofDir+"exec" and opens proofDir+"file" (runner/enforcement_proof.go).
+	// The operator reserves the directory: no list may allow anything in it.
+	proofDir        = "/coxswain-proof/"
+	proofVolumeName = "enforcement-proof"
 
 	// heldPodMinAge is how old an evicted pod must be before the operator replaces
 	// it. So there is at most one replacement in that time.
@@ -88,10 +95,115 @@ func (r *LoopReconciler) enforcementProofLists(p policy.EffectivePolicy) []strin
 	return lists
 }
 
+// podProofLists names the lists that the runner of the next pod must prove.
+func (r *LoopReconciler) podProofLists(ctx context.Context, loop *coxv1alpha1.Loop) []string {
+	effective, err := r.effectivePolicy(ctx, loop)
+	if err != nil {
+		// Without the policy, a pod must not start without a proof. If the lists are
+		// others, the operator replaces the pod (surfaceEnforcementNotProven).
+		logf.FromContext(ctx).Error(err, "Could not read the policy, so the pod must prove both lists", "loop", loop.Name)
+		effective = policy.EffectivePolicy{Exec: []string{proofDir}, Files: []string{proofDir}}
+	}
+	return r.enforcementProofLists(effective)
+}
+
+// addEnforcementProof gives the agent container the flags of the proof and the two
+// files that the runner tries, and returns the volumes of the pod. The caller has
+// checked that the container runs the runner. When KubeArmor refuses nothing, the
+// pod stays as it is.
+//
+// The files hold the pod name and are not a program: a start that KubeArmor allows
+// does nothing. A subPath mount is an exact path without a symbolic link.
+func (r *LoopReconciler) addEnforcementProof(ctx context.Context, loop *coxv1alpha1.Loop, agent *corev1.Container, volumes []corev1.Volume) []corev1.Volume {
+	lists := r.podProofLists(ctx, loop)
+	if len(lists) == 0 {
+		return volumes
+	}
+	limit := r.EnforcementProofTimeout
+	if limit <= 0 {
+		limit = DefaultEnforcementProofTimeout
+	}
+	agent.Command = append(agent.Command,
+		proveEnforcementFlag+"="+strings.Join(lists, ","),
+		proveEnforcementTimeoutFlag+"="+limit.String())
+	source := &corev1.DownwardAPIVolumeSource{}
+	for _, f := range []struct {
+		name string
+		mode int32
+	}{{"exec", 0o555}, {"file", 0o444}} {
+		source.Items = append(source.Items, corev1.DownwardAPIVolumeFile{Path: f.name, Mode: &f.mode,
+			// The API server sets this version. Without it, each pass would update the Sandbox.
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"}})
+		agent.VolumeMounts = append(agent.VolumeMounts, corev1.VolumeMount{
+			Name: proofVolumeName, MountPath: proofDir + f.name, SubPath: f.name, ReadOnly: true})
+	}
+	return append(volumes, corev1.Volume{Name: proofVolumeName, VolumeSource: corev1.VolumeSource{DownwardAPI: source}})
+}
+
+// allowedProofPath returns the entry of a list that allows the proof path, and the
+// policy that has it, or "" when there is none or no proof is needed. KubeArmor never
+// refuses such a path, so there can be no proof.
+func (r *LoopReconciler) allowedProofPath(ctx context.Context, loop *coxv1alpha1.Loop) (policyName, entry string, err error) {
+	if !runnerRuns(r, loop) {
+		return "", "", nil
+	}
+	effective, err := r.effectivePolicy(ctx, loop)
+	if err != nil || len(r.enforcementProofLists(effective)) == 0 {
+		return "", "", err
+	}
+	refs, err := r.resolvePolicyRefs(ctx, loop)
+	if err != nil {
+		return "", "", err
+	}
+	for i := range refs.specs {
+		for _, e := range slices.Concat(refs.specs[i].Exec, refs.specs[i].Files) {
+			if strings.HasPrefix(e, proofDir) {
+				return refs.kinds[i] + " " + loop.Spec.PolicyRefs[i], e, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
+// proofPathHold reports whether the sandbox must stay Suspended because a list allows
+// the proof path. It keeps the condition SandboxEnforcementNotProven for reason
+// ProofPathAllowed, with one Warning Event each time that becomes the reason. A failed
+// read holds too. A stopped Loop has no agent to hold, so its condition stays.
+func (r *LoopReconciler) proofPathHold(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	if r.loopSandboxStopped(loop) {
+		return false
+	}
+	policyName, entry, err := r.allowedProofPath(ctx, loop)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not read the policy, so the Sandbox stays suspended", "loop", loop.Name)
+		return true
+	}
+	held := heldForProofPath(loop)
+	if entry == "" {
+		if held {
+			setCondition(loop, coxv1alpha1.SandboxEnforcementNotProvenCondition, metav1.ConditionFalse, enforcementPolicyChangedReason,
+				"no list of the policy allows a path in "+proofDir+" any more")
+		}
+		return false
+	}
+	msg := fmt.Sprintf("the agent is held: the %s allows %s. The runner needs a refusal in %s to prove that KubeArmor enforces the policy, "+
+		"and KubeArmor never refuses an allowed path. Remove the entry; no policy needs it", policyName, entry, proofDir)
+	if !held && r.Recorder != nil {
+		r.Recorder.Event(loop, corev1.EventTypeWarning, enforcementNotProvenEventReason, msg)
+	}
+	setCondition(loop, coxv1alpha1.SandboxEnforcementNotProvenCondition, metav1.ConditionTrue, enforcementProofPathAllowedReason, msg)
+	return true
+}
+
+func heldForProofPath(loop *coxv1alpha1.Loop) bool {
+	cond := loopCondition(loop, coxv1alpha1.SandboxEnforcementNotProvenCondition)
+	return cond != nil && cond.Status == metav1.ConditionTrue && cond.Reason == enforcementProofPathAllowedReason
+}
+
 // podProofFlags reads from the pod which lists its runner must prove, and the limit.
 // The flags of the operator can have changed since the pod was created.
 func podProofFlags(pod *corev1.Pod) (lists []string, limit time.Duration) {
-	limit = defaultEnforcementProofLimit
+	limit = DefaultEnforcementProofTimeout
 	for i := range pod.Spec.Containers {
 		c := &pod.Spec.Containers[i]
 		if c.Name != agentContainerNameS4 {
@@ -188,7 +300,7 @@ func (r *LoopReconciler) applyEnforcementNotProven(ctx context.Context, loop *co
 		}
 		return clearEnforcementNotProven(loop, enforcementProvenReason,
 			fmt.Sprintf("the agent container has run for longer than the limit of the proof (%s)", limit)) || changed
-	case !endedWithoutProof(end):
+	case !endedWithoutProof(end), heldForProofPath(loop): // that hold stops the pod
 		return changed
 	}
 	changed = r.surfaceEnforcementNotProven(ctx, loop, pod, end, lists, limit) || changed
@@ -197,16 +309,21 @@ func (r *LoopReconciler) applyEnforcementNotProven(ctx context.Context, loop *co
 }
 
 // surfaceEnforcementNotProven sets the condition for a runner that ended without a
-// proof. If the policy no longer has the lists that the pod must prove, the policy is
-// not what holds the Loop, and the condition says so.
+// proof. If the policy no longer has the lists that the pod must prove, a later try in
+// this pod can wait for a refusal that never comes. The agent-sandbox controller does
+// not change a running pod, so the operator deletes the Sandbox, and the next pod has
+// the correct flag. No harness ran, so no work is lost and no attempt is counted.
 func (r *LoopReconciler) surfaceEnforcementNotProven(ctx context.Context, loop *coxv1alpha1.Loop, pod *corev1.Pod,
 	end *corev1.ContainerStateTerminated, lists []string, limit time.Duration) bool {
 	effective, err := r.effectivePolicy(ctx, loop)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "Could not read the policy to compare it with the enforcement proof of the pod", "pod", pod.Name)
 	} else if !slices.Equal(lists, r.enforcementProofLists(effective)) {
+		if r.DeleteSandboxForRetry(ctx, loop) {
+			logf.FromContext(ctx).Info("Could not delete the Sandbox with an outdated enforcement proof; the next pass tries again", "pod", pod.Name)
+		}
 		return clearEnforcementNotProven(loop, enforcementPolicyChangedReason,
-			fmt.Sprintf("the lists of the policy changed after the pod %s was created, so its proof no longer fits the policy", pod.Name))
+			fmt.Sprintf("the lists of the policy changed after the pod %s was created, so its proof no longer fits the policy; the operator replaces the pod", pod.Name))
 	}
 	missing := slices.DeleteFunc(slices.Clone(lists), func(list string) bool {
 		return !strings.Contains(end.Message, list+" list (")

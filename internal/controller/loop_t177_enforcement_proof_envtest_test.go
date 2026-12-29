@@ -213,7 +213,7 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 		for _, flag := range []string{proveEnforcementFlag, proveEnforcementTimeoutFlag} {
 			Expect(string(main)).To(ContainSubstring(fmt.Sprintf("flag.Func(%q,", strings.TrimPrefix(flag, "-"))))
 		}
-		Expect(string(main)).To(ContainSubstring(fmt.Sprintf("defaultProofLimit = %d * time.Second", defaultEnforcementProofLimit/time.Second)))
+		Expect(string(main)).To(ContainSubstring(fmt.Sprintf("defaultProofLimit = %d * time.Second", DefaultEnforcementProofTimeout/time.Second)))
 	})
 
 	It("holds the Loop with a condition and one Warning Event, also while the kubelet waits", func() {

@@ -28,6 +28,7 @@ func registerTestOperatorFlags(t *testing.T) *flag.FlagSet {
 	fs.BoolVar(&allowUnenforced, "allow-unenforced", false, "")
 	fs.BoolVar(&allowUnenforcedNetwork, "allow-unenforced-network", false, "")
 	registerSecretOptInFlag(fs)
+	registerEnforcementProofFlag(fs)
 	var cniFenceWaitBudget time.Duration
 	fs.DurationVar(&cniFenceWaitBudget, "cni-fence-wait-budget", cni.DefaultFenceWaitBudget, "")
 	var cniProbeImage, memoryStorageClass, memoryWriterImage, clusterDomain, workspaceGitImage string
@@ -77,6 +78,9 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 		t.Errorf("FenceWaitBudget = %s; want the --cni-fence-wait-budget default %s",
 			opts.FenceWaitBudget, cni.DefaultFenceWaitBudget)
 	}
+	if opts.EnforcementProofTimeout != 120*time.Second {
+		t.Errorf("EnforcementProofTimeout = %s with the default flags; want 2m0s (ADR-0017)", opts.EnforcementProofTimeout)
+	}
 	if opts.WorkspaceGitImage != pinnedWorkspaceGitImage {
 		t.Errorf("WorkspaceGitImage = %q; want the --workspace-git-image default %q",
 			opts.WorkspaceGitImage, pinnedWorkspaceGitImage)
@@ -113,6 +117,21 @@ func TestBuildLoopReconcilerOptionsDefaultFlags(t *testing.T) {
 	if len(opts.LoopNodeSelector) != 0 || len(opts.LoopTolerations) != 0 {
 		t.Errorf("LoopNodeSelector/LoopTolerations non-empty with the default flags: %v / %v",
 			opts.LoopNodeSelector, opts.LoopTolerations)
+	}
+}
+
+// TestBuildLoopReconcilerOptionsEnforcementProofTimeout: the runner refuses a limit
+// that is not above 0 and ends at once, so the operator must not start with one.
+func TestBuildLoopReconcilerOptionsEnforcementProofTimeout(t *testing.T) {
+	for value, want := range map[string]time.Duration{"5m": 5 * time.Minute, "0s": 0, "-1s": 0} {
+		fs := registerTestOperatorFlags(t)
+		if err := fs.Set("enforcement-proof-timeout", value); err != nil {
+			t.Fatalf("fs.Set: %v", err)
+		}
+		opts, err := buildLoopReconcilerOptions(fs)
+		if (err != nil) != (want == 0) || opts.EnforcementProofTimeout != want {
+			t.Errorf("--enforcement-proof-timeout=%s: %s, error %v; want %s", value, opts.EnforcementProofTimeout, err, want)
+		}
 	}
 }
 

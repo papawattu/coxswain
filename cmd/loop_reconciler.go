@@ -42,6 +42,9 @@ type newLoopReconcilerOptions struct {
 	FenceWaitImage string
 	// FenceWaitBudget bounds the sandbox fence-wait (--cni-fence-wait-budget).
 	FenceWaitBudget time.Duration
+	// EnforcementProofTimeout is how long the runner waits for the proof that KubeArmor
+	// enforces the policy (--enforcement-proof-timeout, ADR-0017).
+	EnforcementProofTimeout time.Duration
 	// MemoryStorageClass is the memory PVC's StorageClass (--memory-storage-class;
 	// empty = the cluster default).
 	MemoryStorageClass string
@@ -124,14 +127,15 @@ func newLoopReconciler(c client.Client, scheme *runtime.Scheme,
 	verifyLogTail func(ctx context.Context, pod *corev1.Pod, container string) (string, error),
 ) *controller.LoopReconciler {
 	return &controller.LoopReconciler{
-		Client:                 c,
-		Scheme:                 scheme,
-		Enforcer:               kaEnforcer,
-		AllowUnenforced:        o.AllowUnenforced,
-		AllowUnenforcedNetwork: o.AllowUnenforcedNetwork,
-		FenceWaitImage:         o.FenceWaitImage,
-		FenceWaitBudget:        o.FenceWaitBudget,
-		MemoryStorageClass:     o.MemoryStorageClass,
+		Client:                  c,
+		Scheme:                  scheme,
+		Enforcer:                kaEnforcer,
+		AllowUnenforced:         o.AllowUnenforced,
+		AllowUnenforcedNetwork:  o.AllowUnenforcedNetwork,
+		FenceWaitImage:          o.FenceWaitImage,
+		FenceWaitBudget:         o.FenceWaitBudget,
+		EnforcementProofTimeout: o.EnforcementProofTimeout,
+		MemoryStorageClass:      o.MemoryStorageClass,
 		// D76/D102: the Secret opt-in gate (--secret-opt-in, fail-closed by
 		// default). The cmd test asserts the default-flag mapping so a
 		// missed wiring fails a test, not a production install.
@@ -282,28 +286,32 @@ func buildLoopReconcilerOptions(fs *flag.FlagSet) (newLoopReconcilerOptions, err
 			runnerLimits = h
 		}
 	}
+	if fs.Lookup(enforcementProofFlag) != nil && durationFlag(enforcementProofFlag) <= 0 {
+		return newLoopReconcilerOptions{}, fmt.Errorf("--%s must be more than 0", enforcementProofFlag)
+	}
 	return newLoopReconcilerOptions{
-		SecretOptInRequired:    boolFlag("secret-opt-in"),
-		AllowUnenforced:        boolFlag("allow-unenforced"),
-		AllowUnenforcedNetwork: boolFlag("allow-unenforced-network"),
-		FenceWaitImage:         stringFlag("cni-probe-image"),
-		FenceWaitBudget:        durationFlag("cni-fence-wait-budget"),
-		MemoryStorageClass:     stringFlag("memory-storage-class"),
-		MemoryWriterImage:      stringFlag("memory-writer-image"),
-		ClusterDomain:          stringFlag("cluster-domain"),
-		WorkspaceGitImage:      stringFlag("workspace-git-image"),
-		RunnerImage:            stringFlag("runner-image"),
-		AgentHarnesses:         agentHarnesses.images,
-		AgentHarnessLimits:     agentHarnesses.limits,
-		AgentHarnessShellFree:  agentHarnesses.shellFree,
-		RunnerLimits:           runnerLimits.limits,
-		VerifyImage:            stringFlag("verify-image"),
-		VerifyDeadlineSeconds:  int64Flag("verify-deadline-seconds"),
-		ToolProxyImage:         stringFlag("tool-proxy-image"),
-		EgressProxyImage:       stringFlag("egress-proxy-image"),
-		DNSForwarderImage:      stringFlag("dns-forwarder-image"),
-		ProxyImage:             stringFlag("proxy-image"),
-		OperatorNamespace:      stringFlag("operator-namespace"),
+		SecretOptInRequired:     boolFlag("secret-opt-in"),
+		AllowUnenforced:         boolFlag("allow-unenforced"),
+		AllowUnenforcedNetwork:  boolFlag("allow-unenforced-network"),
+		FenceWaitImage:          stringFlag("cni-probe-image"),
+		FenceWaitBudget:         durationFlag("cni-fence-wait-budget"),
+		EnforcementProofTimeout: durationFlag(enforcementProofFlag),
+		MemoryStorageClass:      stringFlag("memory-storage-class"),
+		MemoryWriterImage:       stringFlag("memory-writer-image"),
+		ClusterDomain:           stringFlag("cluster-domain"),
+		WorkspaceGitImage:       stringFlag("workspace-git-image"),
+		RunnerImage:             stringFlag("runner-image"),
+		AgentHarnesses:          agentHarnesses.images,
+		AgentHarnessLimits:      agentHarnesses.limits,
+		AgentHarnessShellFree:   agentHarnesses.shellFree,
+		RunnerLimits:            runnerLimits.limits,
+		VerifyImage:             stringFlag("verify-image"),
+		VerifyDeadlineSeconds:   int64Flag("verify-deadline-seconds"),
+		ToolProxyImage:          stringFlag("tool-proxy-image"),
+		EgressProxyImage:        stringFlag("egress-proxy-image"),
+		DNSForwarderImage:       stringFlag("dns-forwarder-image"),
+		ProxyImage:              stringFlag("proxy-image"),
+		OperatorNamespace:       stringFlag("operator-namespace"),
 		// C2 + D101: the Loop node-placement flags (parsed above; empty =
 		// no placement, today's behaviour).
 		LoopNodeSelector: nodeSelector,

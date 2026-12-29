@@ -148,6 +148,7 @@ func main() {
 	// hold every Secret-using Loop); production must run it ON. The cmd-level
 	// test (cmd/loop_secrets_flag_test.go) asserts this default is true.
 	registerSecretOptInFlag(flag.CommandLine)
+	registerEnforcementProofFlag(flag.CommandLine)
 	var cniCheckInterval time.Duration
 	flag.DurationVar(&cniCheckInterval, "cni-check-interval", 10*time.Minute,
 		"How often the leader-elected probe Runnable re-probes the CNI self-test (D38).")

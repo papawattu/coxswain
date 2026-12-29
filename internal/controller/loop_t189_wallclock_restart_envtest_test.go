@@ -166,20 +166,28 @@ var _ = Describe("T-189: the time that a Loop was finished is not active time", 
 	}, stops)
 
 	DescribeTable("a finished Loop with a delivery gains no active time",
-		func(delivered metav1.ConditionStatus, reason string, redeliver bool) {
+		func(redeliver bool) {
 			ns := "t189-deliver-" + nowSuffix()
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 			r := s6Succeeded("again", ns, inClusterRepoURL)
 			key := types.NamespacedName{Namespace: ns, Name: "again"}
 			loop := &coxv1alpha1.Loop{}
+			if redeliver {
+				job := s6GetJob(ns, "again")
+				job.Status.Failed = 1
+				Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+				s6Reconcile(r, ns, "again")
+			}
 			Expect(k8sClient.Get(ctx, key, loop)).To(Succeed())
-			// The delivery has ended, and nothing has changed since then.
+			if redeliver {
+				Expect(deliveryFailed(loop)).To(BeTrue(), "control: the operator recorded the failed delivery")
+			} else {
+				loop.Status.Delivery = &coxv1alpha1.DeliverStatus{Commit: loop.Status.CurrentVerify.VerifiedCommit}
+				setCondition(loop, coxv1alpha1.DeliveredCondition, metav1.ConditionTrue, "Delivered", "delivered")
+			}
+			// Nothing has changed for three hours.
 			stamp := metav1.NewTime(time.Now().Add(-t189Wait))
 			loop.Status.Budget = &coxv1alpha1.BudgetStatus{ActiveSeconds: 600, LastActiveStamp: &stamp}
-			if delivered == metav1.ConditionTrue {
-				loop.Status.Delivery = &coxv1alpha1.DeliverStatus{Commit: loop.Status.CurrentVerify.VerifiedCommit}
-			}
-			setCondition(loop, coxv1alpha1.DeliveredCondition, delivered, reason, "the delivery has ended")
 			Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 			if redeliver {
 				metav1.SetMetaDataAnnotation(&loop.ObjectMeta, redeliverAnnotation, "true")
@@ -196,8 +204,8 @@ var _ = Describe("T-189: the time that a Loop was finished is not active time", 
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseSucceeded))
 			Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(600))
 		},
-		Entry("delivered", metav1.ConditionTrue, "Delivered", false),
-		Entry("cox redeliver after a failed delivery", metav1.ConditionFalse, coxv1alpha1.ReasonDeliveryFailed, true),
+		Entry("delivered", false),
+		Entry("cox redeliver after a failed delivery", true),
 	)
 
 	DescribeTable("the clock starts again only for a Loop whose clock was stopped",

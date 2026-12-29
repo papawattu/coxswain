@@ -295,11 +295,17 @@ func (r *LoopReconciler) handleSuspendEntry(loop *coxv1alpha1.Loop) (pauseBlocke
 // Loop is already paused, so the suspension gate holds it regardless of
 // spec.suspend); resumeCleared is true only on a valid resume (the caller
 // patches the annotation off then).
-func (r *LoopReconciler) handlePausedLoop(_ context.Context, loop *coxv1alpha1.Loop) (pauseBlocked, changed, resumeCleared bool) {
+func (r *LoopReconciler) handlePausedLoop(ctx context.Context, loop *coxv1alpha1.Loop) (pauseBlocked, changed, resumeCleared bool) {
 	// No resume trigger: the Loop stays paused. Nothing mutates (the
 	// conditions are already set by the entry point).
 	if !r.resumeTriggered(loop) {
 		return false, false, false
+	}
+
+	// The prices can have changed since the pause, so derive the cost again
+	// before the caps are checked (T-190).
+	if loop.Status.Budget != nil {
+		r.refreshBudgetCost(ctx, loop)
 	}
 
 	// A Budget pause re-evaluates the current caps against the current counts
@@ -314,10 +320,11 @@ func (r *LoopReconciler) handlePausedLoop(_ context.Context, loop *coxv1alpha1.L
 	// True with a message naming the still-exceeded cap, and a Warning
 	// ResumeRefused Event fires.
 	if r.budgetStillExceeded(loop) {
+		capName := r.exceededCapName(loop.Spec.Budget, loop.Status.Budget)
 		setCondition(loop, coxv1alpha1.PausedCondition, metav1.ConditionTrue,
 			pausedCondReasonPaused,
-			"resume refused: budget cap still exceeded ("+r.exceededCapName(loop.Spec.Budget, loop.Status.Budget)+")")
-		r.emitResumeRefusedEvent(loop)
+			"resume refused: budget cap still exceeded ("+capName+")")
+		r.emitResumeRefusedEvent(loop, capName)
 		return false, true, false
 	}
 
@@ -404,30 +411,19 @@ func (r *LoopReconciler) budgetStillExceeded(loop *coxv1alpha1.Loop) bool {
 }
 
 // exceededCapName returns the name of the first spec.budget cap that the
-// current counts exceed (empty when no cap is hit). b may be nil (no counts
-// recorded yet — only the wall-clock cap can be evaluated, from
-// b.ActiveSeconds, which is 0 when b is nil).
+// current counts hit (empty when no cap is hit). b may be nil (no counts
+// recorded yet). It uses capName, the rule that pauses the Loop, so a resume is
+// refused exactly when the Loop would be paused again (T-190: a second copy of
+// the rule left out the cost cap).
 func (r *LoopReconciler) exceededCapName(spec *coxv1alpha1.BudgetConfig, b *coxv1alpha1.BudgetStatus) string {
 	if spec == nil {
 		return ""
 	}
-	var (
-		tokens int64
-		active int64
-	)
-	if b != nil {
-		tokens = b.PromptTokens + b.CompletionTokens
-		active = b.ActiveSeconds
+	if b == nil {
+		b = &coxv1alpha1.BudgetStatus{}
 	}
-	if spec.MaxTokens != nil && tokens > *spec.MaxTokens {
-		return "Tokens"
-	}
-	if wc := r.parseMaxWallClockSeconds(spec.MaxWallClock); wc > 0 && active > wc {
-		return "WallClock"
-	}
-	// The cost cap needs prices; without them the derivation is inert
-	// (fail-closed, P2d). Not evaluated here.
-	return ""
+	name, _, _ := r.capName(spec, b.PromptTokens+b.CompletionTokens, b.ActiveSeconds, b.CostUsd)
+	return name
 }
 
 // parseMaxWallClockSeconds parses spec.budget.maxWallClock (a Go duration
@@ -464,16 +460,12 @@ func (r *LoopReconciler) emitResumeEvent(loop *coxv1alpha1.Loop, to coxv1alpha1.
 
 // emitResumeRefusedEvent emits the Warning ResumeRefused Event (P3: the caps
 // are still hit, so the resume is refused and the sandbox stays Suspended).
-func (r *LoopReconciler) emitResumeRefusedEvent(loop *coxv1alpha1.Loop) {
+func (r *LoopReconciler) emitResumeRefusedEvent(loop *coxv1alpha1.Loop, capName string) {
 	if r.Recorder == nil {
 		return
 	}
-	reason := ""
-	if loop.Status.Budget != nil {
-		reason = string(loop.Status.Budget.ExceededReason)
-	}
 	r.Recorder.Eventf(loop, corev1.EventTypeWarning, resumeRefusedEventReason,
-		"resume refused: budget cap still exceeded (%s); raise the cap and retry", reason)
+		"resume refused: budget cap still exceeded (%s); raise the cap, then run cox resume again", capName)
 }
 
 // removeResumeAnnotation patches the Loop to drop the coxswain.io/resume

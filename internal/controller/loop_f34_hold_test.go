@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 )
@@ -56,6 +58,31 @@ func TestB2RestoreHoldSuspendedReasons(t *testing.T) {
 		if got := r.b2RestoreHoldSuspended(f34Loop(tc.status, tc.reason)); got != tc.want {
 			t.Errorf("%s: hold=%v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSandboxGateHeldByRestoreAlone (T-168): with every other gate open, a
+// restore in progress keeps the sandbox Suspended. In a reconcile the restore
+// step also skips ensureSandbox (b2GatedBootstrap), so the envtest restore specs
+// pass also when this gate is open.
+func TestSandboxGateHeldByRestoreAlone(t *testing.T) {
+	ctx := context.Background()
+	scheme := f55Scheme(t)
+	loop := f42Loop("f34-restore-gate")
+	loop.Status.BaseCommit = s3BaseCommitSHA
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loop).Build()
+	r := &LoopReconciler{CNIProber: testCNIProber(), Client: c, Scheme: scheme, AllowUnenforced: true, Recorder: record.NewFakeRecorder(10)}
+	if err := r.ensureNetPoliciesIfConfigured(ctx, loop); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if r.sandboxSuspendedByGate(ctx, loop) {
+		t.Fatal("precondition: without a restore, no gate may hold the sandbox")
+	}
+	loop.Status.Conditions = []metav1.Condition{{
+		Type: coxv1alpha1.RestoreCondition, Status: metav1.ConditionFalse, Reason: coxv1alpha1.RestoreReasonStoppingSandbox,
+	}}
+	if !r.sandboxSuspendedByGate(ctx, loop) {
+		t.Fatal("a restore in progress must hold the sandbox Suspended")
 	}
 }
 

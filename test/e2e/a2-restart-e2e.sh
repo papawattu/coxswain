@@ -210,6 +210,13 @@ for a in args:
 [ -n "$RUNNER_FLAG" ] || die "controller has no --runner-image flag; the sandbox would wedge in Planning (not an A2 measurement)."
 RUNNER_IMAGE="${RUNNER_FLAG#--runner-image=}"
 
+# opt-in: begin (T-154)
+. "$ROOT/hack/secret-opt-in.sh"
+# This script does not create the Secrets (samples-seed and sample-run do).
+# shellcheck disable=SC2046  # one word per Secret name
+secret_opt_in "$NS" $(loop_manifest_secrets "$LOOP_SRC" "$AFTER_WRITE_SRC") || die "Secret opt-in in $NS"
+# opt-in: end
+
 # ---------------------------------------------------------------------------
 # Helpers.
 # ---------------------------------------------------------------------------
@@ -368,6 +375,9 @@ apply_loop() {
 	fi
 	kubectl --context "$CTX" -n "$NS" apply -f "$render" >/dev/null
 	rm -f "$render"
+	# opt-in: begin (T-154)
+	secrets_usable "$NS" "$name" || die "Loop $name cannot start"
+	# opt-in: end
 }
 
 # ---------------------------------------------------------------------------

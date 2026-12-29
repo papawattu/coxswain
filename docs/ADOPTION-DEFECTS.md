@@ -245,7 +245,9 @@ checks exit 0), and found the defect below.
   delivery; closure recorded in a Loop Event and the new PR body); (3)
   flow preference: redeliver the EXISTING instance (redeliver-annotation
   path) — `docs/OPERATOR.md`, "Redeliver". Spec:
-  `docs/specs/pr-carryover-one-pr-per-loop.md`.
+  `docs/specs/pr-carryover-one-pr-per-loop.md`. Point (3) is withdrawn
+  (product-owner, 2026-12-29, T-188): the operator ignores redeliver on a
+  delivered Loop. For a new review round, start a new Loop with the same name.
 
 ### T-73 — a check's output never reaches the PR (the T-64 evidence gap)
 

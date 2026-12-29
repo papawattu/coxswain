@@ -36,6 +36,11 @@ Three rulings, in priority order:
    per-branch reuse does the rest. This is flow guidance (docs + the aw
    Loop template note), not operator code.
 
+   **Withdrawn (product-owner, 2026-12-29, T-188): the operator ignores
+   redeliver on a delivered Loop, and it would push the same commit again. For
+   a new review round, start a new Loop with the same name; ruling 2 closes the
+   old PR.**
+
 Ruling 1 is the safety core (it is what makes a lookup blip cost a
 duplicate PR instead of a retry). Ruling 2 makes the invariant true
 regardless of instance churn. Ruling 3 keeps the common case from

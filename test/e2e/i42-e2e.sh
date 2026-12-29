@@ -77,7 +77,7 @@ fi
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 IMG="coxswain-controller:${IMG_TAG}"
-PROXY_IMG="coxswain-proxy:standin"
+PROXY_IMG="coxswain-proxy:metering"   # the operator's default model proxy image
 EGRESS_IMG="coxswain-egress-proxy:standin"
 AGENT_IMG="golang:1.26"
 BUSYBOX_IMG="busybox:1.36"
@@ -154,7 +154,7 @@ echo "--- STEP 1: build + load images ---"
 echo "   building controller image $IMG ..."
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$IMG" -f Dockerfile .) || { echo "FATAL: controller build failed"; exit 2; }
 echo "   building $PROXY_IMG ..."
-(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/proxy-standin/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) || { echo "FATAL: proxy build failed"; exit 2; }
 echo "   building $EGRESS_IMG ..."
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress-proxy build failed"; exit 2; }
 IMG_DIGEST="$(docker image inspect "$IMG" --format '{{.Id}}' 2>/dev/null)"
@@ -356,8 +356,13 @@ type: Opaque
 data:
   MODEL_BASE_URL: $(echo -n "http://model-endpoint.${NS}.svc.cluster.local:8000" | base64 -w0)
   MODEL_API_KEY: $(echo -n "k" | base64 -w0)
+  model-key: $(echo -n "k" | base64 -w0)
 EOF
 K apply -f "$TMPDIR/model-secret.yaml" >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" "$LOOP-model" || exit 2
+# opt-in: end
 
 cat > "$TMPDIR/loop.yaml" <<EOF
 apiVersion: coxswain.wattu.com/v1alpha1
@@ -381,6 +386,9 @@ spec:
     maxIterations: 1
 EOF
 K apply -f "$TMPDIR/loop.yaml" >/dev/null
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || exit 2
+# opt-in: end
 echo "   fixtures applied: AgentPolicy ${LOOP}-pol (allows: proxy.golang.org:80, ${REBIND_ALLOW}), Loop ${LOOP}, fake-model svc"
 
 echo
@@ -411,8 +419,15 @@ fi
 # ===========================================================================
 echo
 echo "--- CHECK 2: agent HTTPS_PROXY is set ---"
-AGENT_POD=$(K -n "$NS" get pods -l "app.kubernetes.io/component=agent,coxswain.io/loop=$LOOP" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-[ -z "$AGENT_POD" ] && { bad "no agent pod found"; }
+# The sandbox starts after the proxies are Ready and the clone Job is finished.
+AGENT_POD=""
+for i in $(seq 1 60); do
+  AGENT_POD=$(K -n "$NS" get pods -l "app.kubernetes.io/component=agent,coxswain.io/loop=$LOOP" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  [ -n "$AGENT_POD" ] && K -n "$NS" wait --for=condition=Ready "pod/$AGENT_POD" --timeout=5s >/dev/null 2>&1 && break
+  AGENT_POD=""
+  sleep 5
+done
+[ -z "$AGENT_POD" ] && { bad "no Ready agent pod after 5 minutes: the checks 2 to 7 cannot run"; }
 WANT_PROXY="http://${LOOP}-egress-proxy.${NS}.svc.cluster.local:3128"
 GOT_PROXY=$(K -n "$NS" get pod "$AGENT_POD" -o jsonpath='{.spec.containers[0].env[?(@.name=="HTTPS_PROXY")].value}' 2>/dev/null)
 echo "   HTTPS_PROXY=$GOT_PROXY (expected $WANT_PROXY)"
@@ -442,8 +457,7 @@ code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 --retry 2 --retry-de
 ec=$?
 echo "curl-exit=$ec http=$code"
 EOF
-K -n "$NS" cp "$TMPDIR/probe-allowed.sh" "$AGENT_POD:/tmp/probe-allowed.sh" 2>/dev/null || bad "kubectl cp probe-allowed.sh failed"
-P3=$(K -n "$NS" exec "$AGENT_POD" -- sh /tmp/probe-allowed.sh 2>&1)
+P3=$(K -n "$NS" exec -i "$AGENT_POD" -c agent -- sh -s < "$TMPDIR/probe-allowed.sh" 2>&1)
 echo "$P3"
 case "$P3" in
   *"200"*) ok "HTTP proxy.golang.org via the proxy succeeded (curl HTTP 200)" ;;
@@ -479,8 +493,7 @@ else
   echo "curl got http=$code exit=$ec"
 fi
 EOF
-K -n "$NS" cp "$TMPDIR/probe-disallowed.sh" "$AGENT_POD:/tmp/probe-disallowed.sh" 2>/dev/null || bad "kubectl cp probe-disallowed.sh failed"
-P4=$(K -n "$NS" exec "$AGENT_POD" -- sh /tmp/probe-disallowed.sh 2>&1)
+P4=$(K -n "$NS" exec -i "$AGENT_POD" -c agent -- sh -s < "$TMPDIR/probe-disallowed.sh" 2>&1)
 echo "$P4"
 case "$P4" in
   *"UNEXPECTED"*) bad "disallowed host via the proxy SUCCEEDED (should be 403)" ;;
@@ -513,8 +526,7 @@ case \$ec in
   *) echo "raw-internal did not connect (exit \$ec, blocked as expected)" ;;
 esac
 EOF
-K -n "$NS" cp "$TMPDIR/probe-internal.sh" "$AGENT_POD:/tmp/probe-internal.sh" 2>/dev/null || bad "kubectl cp probe-internal.sh failed"
-P5=$(K -n "$NS" exec "$AGENT_POD" -- sh /tmp/probe-internal.sh 2>&1)
+P5=$(K -n "$NS" exec -i "$AGENT_POD" -c agent -- sh -s < "$TMPDIR/probe-internal.sh" 2>&1)
 echo "$P5"
 case "$P5" in
   *"SUCCEEDED"*) bad "raw TCP to internal pod IP $TEST_IP SUCCEEDED (should be blocked)" ;;
@@ -544,8 +556,7 @@ case \$ec in
   *) echo "raw-external did not connect (exit \$ec, blocked as expected)" ;;
 esac
 EOF
-K -n "$NS" cp "$TMPDIR/probe-direct.sh" "$AGENT_POD:/tmp/probe-direct.sh" 2>/dev/null || bad "kubectl cp probe-direct.sh failed"
-P6=$(K -n "$NS" exec "$AGENT_POD" -- sh /tmp/probe-direct.sh 2>&1)
+P6=$(K -n "$NS" exec -i "$AGENT_POD" -c agent -- sh -s < "$TMPDIR/probe-direct.sh" 2>&1)
 echo "$P6"
 case "$P6" in
   *"SUCCEEDED"*) bad "direct-IP to disallowed external $GH_IP SUCCEEDED (raw egress must be impossible)" ;;
@@ -581,8 +592,7 @@ else
   echo "curl got http=\$code exit=\$ec"
 fi
 EOF
-K -n "$NS" cp "$TMPDIR/probe-rebind.sh" "$AGENT_POD:/tmp/probe-rebind.sh" 2>/dev/null || bad "kubectl cp probe-rebind.sh failed"
-P7=$(K -n "$NS" exec "$AGENT_POD" -- sh /tmp/probe-rebind.sh 2>&1)
+P7=$(K -n "$NS" exec -i "$AGENT_POD" -c agent -- sh -s < "$TMPDIR/probe-rebind.sh" 2>&1)
 echo "$P7"
 case "$P7" in
   *"SUCCEEDED"*) bad "the rebinding name SUCCEEDED via the proxy (the resolved-IP carve-out failed to block $OVERRIDE_IP)" ;;

@@ -521,6 +521,10 @@ func deliverDraft(loop *coxv1alpha1.Loop) bool {
 // idempotent).
 const redeliverAnnotation = "coxswain.io/redeliver"
 
+// redeliverIgnoredEventReason is the reason of the Warning Event for a
+// redeliver annotation that the operator removed without a re-delivery (T-190).
+const redeliverIgnoredEventReason = "RedeliverIgnored"
+
 // redeliverEligible reports whether the Loop is a valid re-delivery target
 // for the redeliverAnnotation: Succeeded + mode PullRequest + a pinned
 // verifiedCommit + repo (deliveryExpected) and NO recorded delivery for the
@@ -528,17 +532,29 @@ const redeliverAnnotation = "coxswain.io/redeliver"
 // delivery is nil for a failed delivery; a delivery already recorded for
 // this commit must NEVER be re-delivered: the annotation is just removed).
 func redeliverEligible(loop *coxv1alpha1.Loop) bool {
-	if !deliveryExpected(loop) {
-		return false
+	return redeliverRefusal(loop) == ""
+}
+
+// redeliverRefusal says why a redeliver annotation has no effect on this Loop,
+// or returns "" when the Loop is a valid re-delivery target (T-190: the text
+// goes to the user in the RedeliverIgnored Event).
+func redeliverRefusal(loop *coxv1alpha1.Loop) string {
+	switch {
+	case !deliveryPhaseActive(loop):
+		return fmt.Sprintf("the Loop is %s; redeliver only runs a failed delivery of a Succeeded Loop again", loop.Status.Phase)
+	case !deliveryEnabled(loop):
+		return "the Loop has nothing to deliver: it needs spec.delivery.mode PullRequest, a repo and a verified commit"
 	}
-	// redeliverEligible is the SINGLE guard for re-delivery: it returns false
+	// This function is the SINGLE guard for re-delivery: it gives a reason
 	// when the Loop is already delivered for its current verifiedCommit
 	// (status.delivery set + commit matches) or when delivery is not expected
 	// (not Succeeded / mode off / no pin / no repo). A single guard so a
 	// mutation can target it (I52 acceptance: the "already delivered" check
 	// must be mutated to make the second spec FAIL).
-	return loop.Status.Delivery == nil ||
-		loop.Status.Delivery.Commit != loop.Status.CurrentVerify.VerifiedCommit
+	if loop.Status.Delivery != nil && loop.Status.Delivery.Commit == loop.Status.CurrentVerify.VerifiedCommit {
+		return fmt.Sprintf("this commit is already delivered (PR #%d); for a new review round, start a new Loop with the same name", loop.Status.Delivery.PRNumber)
+	}
+	return ""
 }
 
 // removeDeliverAnnotation clears the redeliver annotation. It returns
@@ -582,6 +598,12 @@ func (r *LoopReconciler) removeDeliverAnnotation(ctx context.Context, loop *coxv
 		return nil
 	}); err != nil {
 		return false, fmt.Errorf("remove %s annotation from %s: %w", redeliverAnnotation, loop.Name, err)
+	}
+	// T-190: the Event follows the removal, so one request gives one Event,
+	// also when an earlier step of the pass fails and the pass runs again.
+	if why := redeliverRefusal(loop); changed && why != "" && r.Recorder != nil {
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, redeliverIgnoredEventReason,
+			"redeliver request ignored: %s", why)
 	}
 	return changed, nil
 }

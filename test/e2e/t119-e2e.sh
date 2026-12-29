@@ -45,6 +45,10 @@ flock -n 9 || { echo "another t119 e2e run holds /tmp/t119-e2e.lock" >&2; exit 1
 cap "$EV/verdict.txt"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || die "uncommitted changes: the sha would not name what is tested"
 $K get ns "$NS" >/dev/null 2>&1 && die "namespace $NS already exists"
+# opt-in: begin (T-154)
+. "$REPO/hack/secret-opt-in.sh"
+secret_role || die "no secret-reader ClusterRole"
+# opt-in: end
 
 # --- save what is replaced ---
 $K -n coxswain-system get $DEPLOY -o json >"$EV/deploy-before.json" || die "no operator deployment"
@@ -154,9 +158,9 @@ git init -q -b initial "$W/seed" && echo "# t119" >"$W/seed/README.md" && git -C
 $K create ns "$NS" || die "namespace"
 $K -n "$NS" create configmap standin --from-file=repo.tgz="$W/repo.tgz" --from-file=standin.py="$REPO/test/e2e/t119-standin.py" || die "configmap"
 $K -n "$NS" create secret generic model-key --from-literal=model-key=standin || die "secret"
-$K -n "$NS" label secret model-key coxswain.io/usable=true || die "secret label"
-$K -n "$NS" create rolebinding coxswain-secret-reader --clusterrole=coxswain-secret-reader \
-  --serviceaccount=coxswain-system:coxswain-controller-manager || die "secret opt-in"
+# opt-in: begin (T-154)
+secret_opt_in "$NS" model-key || die "Secret opt-in in $NS"
+# opt-in: end
 $K -n "$NS" apply -f - <<EOF || die "stand-ins"
 apiVersion: v1
 kind: Pod
@@ -220,6 +224,9 @@ spec:
       printf '%s\n' "answer.txt: want $want, got '$got'" 'as is: "q" $$ $(HOME) $HOME `id`'
       exit 3
 EOF
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || die "Loop $LOOP cannot start"
+# opt-in: end
 deadline=$(($(date +%s) + 1500))
 PHASE="" LAST=""
 while [ "$(date +%s)" -lt "$deadline" ]; do

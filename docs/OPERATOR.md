@@ -16,7 +16,7 @@ see `docs/QUICKSTART.md`.
 - [Uninstall](#uninstall)
 - [What the sandbox can and cannot reach](#what-the-sandbox-can-and-cannot-reach)
   - [ClusterAgentPolicy (P6a)](#clusteragentpolicy-p6a)
-  - [When the exec list starts to apply](#when-the-exec-list-starts-to-apply)
+  - [When the exec and files lists start to apply](#when-the-exec-and-files-lists-start-to-apply)
   - [Learn mode: auditOnly policies (P6b)](#learn-mode-auditonly-policies-p6b)
   - [How the network probe measures enforcement (D103)](#how-the-network-probe-measures-enforcement-d103)
   - [The Judge's own proxy (J5b)](#the-judges-own-proxy-j5b)
@@ -852,20 +852,27 @@ kubectl cox redeliver <loop>
 This sets the `coxswain.io/redeliver` annotation, which the operator picks
 up on the next reconcile and re-runs the deliver Job.
 
-**Redeliver the EXISTING instance across review rounds (T-104, ruling 3).**
-When a delivered task needs another delivery round (e.g. after a review
-round lands changes on the same work), redeliver the existing Loop
-instance: its delivery branch — and the open PR for that branch — carry
-over, and the per-branch reuse opens no second PR. A NEW instance of the
-same-named Loop delivers to a new branch; the deliver Job then closes the
-previous open PR(s) of that Loop name (the invariant: at most one open PR
-per Loop name after a successful delivery) and records each closure in a
-`SupersededPRClosed` event and the new PR body. A new instance of a
-differently-NAMED Loop (a per-round naming scheme, as the 2026-12-12
-dogfood used) is a different Loop name: the close does not fire across
-names, and its old PR lingers — the redeliver path is what keeps a task's
-PRs from accumulating. The deliver Job knows an earlier instance by its
-branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
+This works only after a failed delivery: the Loop is `Succeeded` and
+`Delivered=False`. For any other Loop, `cox redeliver` refuses and says why. If
+you set the annotation by hand on such a Loop, the operator removes it and sends
+one Warning Event, `RedeliverIgnored`, with the reason.
+
+**A new review round needs a new Loop (T-190).** A delivered Loop cannot deliver
+again: its verified commit is still the same. Delete the old Loop and create a
+new one with the same name.
+
+- The new Loop starts from the newest commit of `spec.workspace.ref` at the time
+  of the clone. When `ref` is empty, it starts from the default branch of the
+  repo.
+- It does not contain the work of the old PR, unless that work is merged into
+  this ref.
+- It delivers to a new branch and opens a new PR. The deliver Job first closes
+  the open PR of the old Loop. It records this in a `SupersededPRClosed` Event
+  and in the body of the new PR.
+
+The invariant is: at most one open PR for each Loop name after a successful
+delivery. A new Loop with a different name does not close the old PR.
+The deliver Job knows an earlier instance by its branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
 (T-137). So Loop `x` never closes the PR of Loop `x-2`. v0.3.10 does close
 it: with that release, do not run two Loops on one repo when one name is the
 other name plus `-` and more text.
@@ -1140,16 +1147,42 @@ it **watches** the kind: an edit to a `ClusterAgentPolicy` re-reconciles every
 Loop in every namespace that names it, including a narrowing edit (the
 watch's map, `clusterAgentPolicyToLoopRequests`, lists all namespaces).
 
-### When the exec list starts to apply
+<a id="when-the-exec-list-starts-to-apply"></a>
 
-KubeArmor enforces the `exec` list of an AgentPolicy on a new container only
-after a short time. Until then, a command that is not in the list can run.
+### When the exec and files lists start to apply
 
-We measured this in three probe pods (T-166, one kind cluster, KubeArmor
-v1.7.5). KubeArmor first refused a command that was not in the list 0.12 s,
-0.47 s and 0.59 s after the container's first process began. This is a
-measurement, not an upper limit. We have not measured the agent container yet.
-The probe covered only the `exec` list, not the `files` list.
+KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a
+new container only after a delay. The largest delay that we measured is 31 s.
+Until then, the agent can start a program or open a file that the lists do not
+allow. A command that the model chooses can run in that time. The gap comes back
+each time the agent container restarts.
+
+We measured the time from the start of the container to the first refusal
+(T-170, one kind cluster, operator v0.3.10, KubeArmor v1.7.5, Block mode):
+
+| Containers | Number | Smallest | Middle | Largest |
+| --- | --- | --- | --- | --- |
+| Probe pods, `exec` list | 20 | 0.27 s | 0.82 s | 1.96 s |
+| Probe pods, `files` list | 20 | 0.22 s | 0.69 s | 1.17 s |
+| Probe pods, `exec` list, node under CPU load | 12 | 0.51 s | 1.03 s | 1.65 s |
+| Probe pods, `files` list, node under CPU load | 12 | 0.45 s | 0.72 s | 2.04 s |
+| Agent container of a Loop, `exec` list | 22 | 0.28 s | 0.65 s | 1.55 s |
+| Agent container after a restart in the same pod, `exec` list | 5 | 0.29 s | 1.09 s | 3.89 s |
+| Probe pods that start many processes, an `exec` list, a `files` list or both | 27 | 0.41 s | 1.91 s | 30.96 s |
+| The same pods after a restart in the same pod | 27 | 0.42 s | 2.44 s | 29.64 s |
+
+These numbers are measurements, not upper limits. The first shell command of a
+real model came 1.14 s to 8.01 s after the start (10 agent containers), so it can
+come before the first refusal.
+
+The last two rows are from a separate run (T-172, same cluster and versions).
+Its pods had an `exec` list, a `files` list or both. All values above 5 s came
+from one node, while KubeArmor wrote many records there. We have not proved that
+the many records are the cause.
+
+The network fence does not depend on this. In all 29 agent containers that we
+tested, connections to another pod and to the API server failed from the first
+try.
 
 ### Learn mode: auditOnly policies (P6b)
 
@@ -1293,7 +1326,11 @@ deduplicated and sorted — and it never contains a deny:
   first; the rest are printed as a comment under the list;
 - a relative file path is printed as a comment under the `files` list. KubeArmor
   reports some file actions with a relative path, and an AgentPolicy accepts only
-  absolute paths.
+  absolute paths;
+- a file path that the AgentPolicy refuses is also printed as a comment there,
+  with the reason: a space, `//`, a `.` or `..` segment, or more than 512
+  characters. To allow a path with a space or a long path, add an entry for a
+  directory above it (`dir/`).
 
 An AgentPolicy `files` entry ending in "/" grants that directory recursively
 (KubeArmor matchDirectories); any other entry is an exact path (D113).

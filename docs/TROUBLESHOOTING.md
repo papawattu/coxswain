@@ -598,6 +598,37 @@ Make the command use less memory, or create a new Loop without
 kubelet did not record a memory kill. Exit code 137 alone does not show one: it
 means that something sent SIGKILL. Read the agent container's log.
 
+## A Loop fails and the message says `stuck in deletion`
+
+**What you see:** the Loop is `Failed` with reason `SandboxFailed`. The message
+and the `SandboxFailed` Warning Event say this:
+
+```
+the sandbox pod <loop>-sandbox is stuck in deletion: its agent ended without a claim that completes the phase (exit 0), and the pod is still there 5m0s after its deletion time. [...]
+```
+
+**Cause:** the sandbox pod was deleted, for example by `kubectl drain`. That alone
+does not fail a Loop: it waits until the pod is gone, and the next pod does the
+phase again. This pod did not go away within 5 minutes after its deletion time.
+The wait counts for `spec.budget.maxWallClock`.
+
+**What to do:**
+
+1. Find out why the pod does not go away. A finalizer that nobody removes is one
+   cause: `kubectl get pod <loop>-sandbox -n <ns> -o yaml`.
+2. When the pod is gone, run `kubectl cox retry <loop>`. A retry before that meets
+   the same pod.
+
+**The Normal Event `SandboxPodDeleted`** names a pod that was deleted before its
+phase was done. The phase starts again, and no attempt is used. Many of these
+Events mean that something keeps deleting the pod. Each repeat uses tokens, and
+only `spec.budget` sets a limit.
+
+**In v0.3.10 and earlier,** a deleted sandbox pod could fail the Loop at once,
+with `agent container terminated with a malformed claim`. The operator drops a
+`cox retry` of a Loop that failed with this message, also after an upgrade.
+Create the Loop again.
+
 ## A Loop stuck in Implementing with no model traffic
 
 **What you see:** the phase sits in Implementing for a long time, the
@@ -869,10 +900,10 @@ iteration or the desired phase moved), a phase claim the operator accepts
 (`advancePhaseFromClaim`), a completed restore — the lost-PVC/fork rebuild and
 the rollback — and the A2 empty-workspace rebuild. A UID change does **not**
 reset it: the operator's own retry recreates the sandbox, so a reset there would
-make the bound unreachable (that was the F6/#266 defect). But a Loop already
-`Failed:SandboxFailed` stays `Failed` through a rollback (a rollback never
-changes the phase), so use `cox retry` (it applies only to `SandboxFailed`;
-every other Failed reason is refused).
+make the bound unreachable (that was the F6/#266 defect). Use `cox retry` to
+resume the phase that failed (it applies only to `SandboxFailed`; every other
+Failed reason is refused). A rollback is different: it clears `Failed` and
+sets the phase to `Verifying` for the restored commit (D84b).
 Notes: a wedge that produces no such Event (e.g. a
 node that cannot schedule the pod) is still only surfaced as
 `SandboxNotStarting`, not failed; the kubelet's Events expire with the
@@ -944,7 +975,7 @@ does not add them for you. In our runs a list without python3 did not stop the
 Loop: `fence-wait` passed in 8 of 8 sandbox pods (T-166, one kind cluster,
 KubeArmor v1.7.5). The reason is that KubeArmor enforced the list only a short
 time after the container started (see
-[OPERATOR.md](OPERATOR.md#when-the-exec-list-starts-to-apply)). If KubeArmor
+[OPERATOR.md](OPERATOR.md#when-the-exec-and-files-lists-start-to-apply)). If KubeArmor
 enforces the list earlier, it can refuse python3. We have not seen that case.
 
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or
@@ -1154,10 +1185,11 @@ that Loop is deleted.
 
 **What you see:** Warning Events naming the snapshot: setting or removing the
 fork-retention label failed. **They do not retry the same way.** The *remove*
-repeats on every reconcile until the patch succeeds. The *set* is retried only
-while the fork's PVC create keeps failing — it is attempted once per pass, before
-**each** create attempt, until the PVC exists, and a failed set is **not**
-retried after the create succeeds (F76).
+repeats on every reconcile until the patch succeeds. The *set* is attempted in the
+first pass that finds the source snapshot, also when the snapshot is not ready
+yet (T-155). A failed set is tried again on each pass while the fork waits for the
+snapshot or for its PVC. It is **not** retried after the fork's PVC is created
+(F76), or when the fork is in a terminal phase.
 
 **What it means:** the fork's source VolumeSnapshot was not (or could not be)
 marked for retention (`ForkRetentionLabelFailed` / `ForkRetentionLabelRemoveFailed`,
@@ -1176,10 +1208,11 @@ the fork's PVC, which the fork's own GC deletes).
 ServiceAccount>`). With RBAC correct:
 
 - `ForkRetentionLabelRemoveFailed` stops by itself — the remove runs on every
-  reconcile while the completed fork's PVC is present.
-- `ForkRetentionLabelFailed` stops only if the fork's PVC create is still
-  failing (the set is attempted again on each create attempt). If the create has
-  already succeeded, **do not expect a retry**: mark the source snapshot by
+  reconcile while the completed fork's PVC is present, or while the fork is in a
+  terminal phase.
+- `ForkRetentionLabelFailed` stops by itself while the fork still waits for the
+  snapshot or for its PVC (the set is attempted again on each pass). If the PVC
+  has already been created, **do not expect a retry**: mark the source snapshot by
   hand (`kubectl label -n <the fork's namespace> volumesnapshot <snapshot>
   coxswain.wattu.com/fork-of=<the fork Loop's name>` — the snapshot lives in the
   FORK's namespace and the label value is the fork Loop's name; it needs
@@ -1696,10 +1729,11 @@ Loop; it can only hide a checkpoint, which is why the entry is dropped and the
 real checkpoint taken.
 
 **What it means:** a `status.checkpoints` entry named a VolumeSnapshot that
-the operator did not write for this Loop. `status` is user-writable
-(anyone bound to the editor role can write `/status` — `cox approve` /
-`cox reject` use the same path), so the operator does not trust a name it
-read from status. An entry is "trusted" only when **both** of these hold
+the operator did not write for this Loop. Only the operator may write
+`status`: the policy `coxswain-deny-loop-status-writes` refuses every other
+writer (P6c, D114), and `cox approve` / `cox reject` write an annotation. The
+operator still does not trust a name it read from status, because a cluster
+without that policy, or an entry from before it, gives no such protection. An entry is "trusted" only when **both** of these hold
 (`checkpointEntryTrusted` in `internal/controller/loop_checkpoint.go`):
 
 1. the name has exactly the shape `checkpoint-<loop>-iter-<N>` for this

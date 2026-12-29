@@ -410,7 +410,8 @@ func runConnectSNIRead(t *testing.T, clientHello []byte) (allowed bool) {
 		return false
 	}
 	if b != answer || !bytes.Equal(got, clientHello) {
-		t.Fatalf("the upstream got %d bytes and the client read %q, want the %d bytes of the ClientHello and %q", len(got), b, len(clientHello), answer)
+		t.Fatalf("the upstream got %d bytes and the client read %q, want the %d bytes of the ClientHello and %q",
+			len(got), b, len(clientHello), answer)
 	}
 	return true
 }

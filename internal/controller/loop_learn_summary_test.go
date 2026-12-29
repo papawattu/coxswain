@@ -545,8 +545,9 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 // /opt. The agent used five files in /opt, which is not a busy directory, so the
 // summary must not hold the wider "/opt/".
 func TestLearnSummaryDotDotIsNotAChild(t *testing.T) {
-	var recs []alerts.Record
-	for _, target := range []string{"/opt/a", "/opt/b", "/opt/c", "/opt/d", "/opt/e", "/opt/../etc/shadow"} {
+	targets := []string{"/opt/a", "/opt/b", "/opt/c", "/opt/d", "/opt/e", "/opt/../etc/shadow"}
+	recs := make([]alerts.Record, 0, len(targets))
+	for _, target := range targets {
 		recs = append(recs, alerts.Record{
 			Time: "2026-12-29T00:00:00Z", Loop: "l", Namespace: "ns", Source: alerts.SourceKubeArmor,
 			Target: target, Detail: "operation=File, pod=l-sandbox", Count: 1,

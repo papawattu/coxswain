@@ -555,7 +555,7 @@ kubectl cox approve <loop>      # approve the plan (write the one-shot approve a
 kubectl cox reject <loop> --reason <reason>  # reject the plan (write the one-shot reject annotation; the operator sets the PlanRejected condition)
 kubectl cox pause <loop>        # set spec.suspend=true
 kubectl cox resume <loop>       # clear spec.suspend (set coxswain.io/resume for a Stall/Budget pause)
-kubectl cox redeliver <loop>    # re-trigger delivery for a failed Loop (I52 annotation)
+kubectl cox redeliver <loop>    # run a failed delivery again (the Loop is Succeeded, Delivered=False)
 kubectl cox fork <name> --loop <source> --iteration <n>  # fork from a checkpoint
 kubectl cox memory export <repo-url> -o backup.tar.gz  # back up the memory PVC (import/delete: OPERATOR.md)
 ```

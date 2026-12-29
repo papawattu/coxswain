@@ -455,7 +455,10 @@ func TestResume_StallPause_AddsAnnotation(t *testing.T) {
 
 func TestRedeliver_SetsAnnotation(t *testing.T) {
 	l := makeLoop("Succeeded", 1)
-	unstructuredSet(l, "delivery", map[string]any{"branch": "ai/loop1", "prNumber": 1.0})
+	redeliverSpec(l)
+	unstructuredSet(l, "conditions", []any{
+		map[string]any{"type": "Delivered", "status": "False", "reason": "DeliveryFailed"},
+	})
 	fc := newFakeLoopClient()
 	fc.setLoop(l)
 	deps := Deps{Loops: fc}
@@ -488,6 +491,7 @@ func TestRedeliver_SetsAnnotation(t *testing.T) {
 // reason, not 'status.delivery is nil'.
 func TestRedeliver_FailedDeliveryMessage(t *testing.T) {
 	l := makeLoop("Succeeded", 1)
+	redeliverSpec(l)
 	// No status.delivery (the map is only set on a successful delivery).
 	unstructuredSet(l, "conditions", []any{
 		map[string]any{"type": "Delivered", "status": "False", "reason": "DeliveryFailed", "message": "deliver Job failed"},
@@ -505,6 +509,80 @@ func TestRedeliver_FailedDeliveryMessage(t *testing.T) {
 	}
 	if !strings.Contains(out, "DeliveryFailed") {
 		t.Errorf("redeliver output should mention the DeliveryFailed reason, got %q", out)
+	}
+}
+
+// redeliverSpec gives the Loop delivery mode PullRequest and a verified commit.
+func redeliverSpec(l *unstructured.Unstructured) {
+	if err := unstructured.SetNestedField(l.Object, "PullRequest", "spec", "delivery", "mode"); err != nil {
+		panic(err)
+	}
+	unstructuredSet(l, "currentVerify", map[string]any{"verifiedCommit": "c1"})
+}
+
+// TestRedeliver_RefusesWhenItCannotWork (T-190): the operator ignores the
+// annotation on these Loops, so the command refuses, says why and what to do
+// instead, and sets no annotation.
+func TestRedeliver_RefusesWhenItCannotWork(t *testing.T) {
+	failed := func(reason string) func(*unstructured.Unstructured) {
+		return func(l *unstructured.Unstructured) {
+			unstructuredSet(l, "conditions", []any{
+				map[string]any{"type": "Failed", "status": "True", "reason": reason},
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, phase string
+		change      func(*unstructured.Unstructured)
+		want        []string
+	}{
+		{"running", "Implementing", nil, []string{"is Implementing, not Succeeded"}},
+		{"failed", "Failed", failed("MaxIterationsExceeded"), []string{"is Failed, not Succeeded", "new Loop"}},
+		{"sandbox failed", "Failed", failed("SandboxFailed"), []string{"is Failed, not Succeeded", "cox retry"}},
+		{"delivered", "Succeeded", func(l *unstructured.Unstructured) {
+			unstructuredSet(l, "delivery", map[string]any{"commit": "c1", "prNumber": int64(7)})
+		}, []string{"already delivered (PR #7)", "new Loop with the same name"}},
+		{"no delivery", "Succeeded", func(l *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(l.Object, "spec", "delivery")
+		}, []string{"spec.delivery.mode"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := makeLoop(tc.phase, 1)
+			redeliverSpec(l)
+			if tc.change != nil {
+				tc.change(l)
+			}
+			fc := newFakeLoopClient()
+			fc.setLoop(l)
+			err := redeliverLoop(context.Background(), Deps{Loops: fc}, "samples", "loop1", &bytes.Buffer{})
+			if err == nil {
+				t.Fatal("expected a refusal")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("the refusal must contain %q, got %q", w, err)
+				}
+			}
+			if p := fc.lastPatch(); p != nil {
+				t.Errorf("a refusal must set no annotation, got patch %s", p.patch)
+			}
+		})
+	}
+}
+
+// TestRedeliver_NewCommitAfterDelivery (T-190): a recorded delivery of another
+// commit is no reason to refuse; the operator acts on the annotation then.
+func TestRedeliver_NewCommitAfterDelivery(t *testing.T) {
+	l := makeLoop("Succeeded", 1)
+	redeliverSpec(l)
+	unstructuredSet(l, "delivery", map[string]any{"commit": "c0", "prNumber": int64(7)})
+	fc := newFakeLoopClient()
+	fc.setLoop(l)
+	runCmd(t, Deps{Loops: fc}, func(ctx context.Context, dc Deps, ns, name string, out *bytes.Buffer) error {
+		return redeliverLoop(ctx, dc, ns, name, out)
+	}, "loop1")
+	if fc.lastPatch() == nil {
+		t.Error("expected the redeliver annotation to be set")
 	}
 }
 

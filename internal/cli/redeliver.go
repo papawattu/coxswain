@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/spf13/cobra"
@@ -18,7 +19,7 @@ const redeliverAnnotation = "coxswain.io/redeliver"
 func newRedeliverCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "redeliver <loop>",
-		Short: "Re-trigger delivery for a failed Loop (set the I52 coxswain.io/redeliver annotation)",
+		Short: "Run a failed delivery again, for a Loop that is Succeeded (sets the coxswain.io/redeliver annotation)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return redeliverLoop(cmd.Context(), currentDeps, namespaceOf(), args[0], cmd.OutOrStdout())
@@ -33,12 +34,46 @@ func redeliverLoop(ctx context.Context, dc Deps, _, name string, out io.Writer) 
 	if err != nil {
 		return err
 	}
+	if why := redeliverRefusal(u); why != "" {
+		return fmt.Errorf("cox redeliver: %s %s", name, why)
+	}
 	deliveredMsg := deliveredConditionMessage(u)
 	if err := setAnnotation(ctx, dc, name, redeliverAnnotation, "true"); err != nil {
 		return err
 	}
 	newWriter(out).printf("redeliver requested for %s (%s set; %s)", name, redeliverAnnotation, deliveredMsg)
 	return nil
+}
+
+// redeliverRefusal says why the operator would ignore a redeliver request for
+// this Loop, and what to do instead (T-190). It returns "" when the request can
+// work. The operator has the same rule (redeliverRefusal in
+// internal/controller/loop_deliver_job.go).
+func redeliverRefusal(u *unstructured.Unstructured) string {
+	phase, _ := getNestedString(u, "status", "phase")
+	if phase != phaseSucceeded {
+		why := fmt.Sprintf("is %s, not Succeeded; redeliver only runs a failed delivery again", phase)
+		switch {
+		case phase != phaseFailed:
+			return why + ". Wait until the Loop has finished"
+		case failedConditionReason(u) == "SandboxFailed":
+			return why + ". Use cox retry"
+		default:
+			return why + ". Start a new Loop"
+		}
+	}
+	if mode, _ := getNestedString(u, "spec", "delivery", "mode"); mode != "PullRequest" {
+		return "has no delivery to run again: spec.delivery.mode is not PullRequest"
+	}
+	if delivery, ok := getNestedMap(u, "status", "delivery"); ok {
+		commit, _ := delivery["commit"].(string)
+		verified, _ := getNestedString(u, "status", "currentVerify", "verifiedCommit")
+		if commit == verified {
+			return fmt.Sprintf("is already delivered (PR #%d); redeliver would push the same commit again. For a new review round, start a new Loop with the same name",
+				getNestedInt(u, "status", "delivery", "prNumber"))
+		}
+	}
+	return ""
 }
 
 // deliveredConditionMessage returns a human-readable summary of the Loop's

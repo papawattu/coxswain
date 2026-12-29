@@ -524,6 +524,8 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 		events := drainEvents(recorder)
 		Expect(events).To(ContainElement(ContainSubstring("ResumeRefused")),
 			"a Warning ResumeRefused Event must fire: %v", events)
+		Expect(events).To(ContainElement(ContainSubstring("run cox resume again")),
+			"T-190: the Event names the command that works (cox retry refuses a paused Loop): %v", events)
 
 		By("(b) caps raised (an I43 same-Loop update): resume clears the exceedance")
 		got = getLoop(ns, "p2f-s8")

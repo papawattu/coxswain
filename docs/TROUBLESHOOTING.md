@@ -348,7 +348,7 @@ reason `Stalled`), the operator creates a memory-writer Job
 `internal/controller/loop_memory_writer_job.go`) that screens the
 runner's proposed lessons and writes the survivors to the shared memory
 PVC. The outcome is recorded on the Loop's `MemoryWriteDone`
-condition; a failed write does not fail the Loop (ADR-0004).
+condition; a failed write does not fail the Loop.
 
 ### The MemoryWriteDone condition
 
@@ -374,8 +374,8 @@ them as "starts with".
   read** (`…could not be read: <error>…`) instead (F73): the Job is
   still decided rather than requeued for ever, and the operator does not
   claim a cause it did not observe.
-- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed;
-  …)"** — the Job's pod is `Failed`. A Warning Event is also emitted,
+- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed);
+  …"** — the Job's pod is `Failed`. A Warning Event is also emitted,
   once: both the metric and the Event fire on the condition transition
   (F73), so a re-reconcile of the same failure re-emits neither.
 - **`MemoryWriteFailed` — "memory write failed (the Job hit its
@@ -584,9 +584,15 @@ memory. The default limit is 512 MiB.
   package at a time.
 
 **If the Loop sets `spec.agent.image`** to an image that is not the operator's
-`--runner-image`, `--runner-limits` does not apply to it, although the message
-names that flag. The limit of such a Loop stays at 512 MiB. Make the command use
-less memory, or run the Loop with the reference runner or a listed harness.
+`--runner-image`, no operator flag changes its limit. It stays at 512 MiB, and the
+message ends like this instead:
+
+```
+the container ran out of memory: make the command use less memory. No operator flag raises the memory limit of a Loop that pins spec.agent.image; a new Loop with spec.agent.harness gets the limit from --agent-harness <name>=<image>,memory=<quantity>
+```
+
+Make the command use less memory, or create a new Loop without
+`spec.agent.image`. The new Loop can use the reference runner or a listed harness.
 
 **If the message gives another reason,** such as `(reason Error, exit 1)`, the
 kubelet did not record a memory kill. Exit code 137 alone does not show one: it

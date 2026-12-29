@@ -392,7 +392,7 @@ degradation from one it has already announced.
 
 ### If a memory write fails
 
-A failed memory write does **not** fail the Loop (ADR-0004, best-effort):
+A failed memory write does **not** fail the Loop:
 the Loop still Succeeds, and the failure is recorded on the Loop's
 `MemoryWriteDone` condition as `reason=MemoryWriteFailed` (durable; shown by
 `kubectl cox describe`), with a `MemoryWriteFailed` Warning Event fired once

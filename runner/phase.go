@@ -709,7 +709,7 @@ func commitAndLessons(cfg PhaseConfig, res Result, implAnswer string) Result {
 		// which the commit excludes — it rides the workspace PVC to the
 		// operator, who reads it with `kubectl exec cat` and screens it with
 		// pkg/memorywrite before the writer Job persists it). A write
-		// failure is non-fatal (ADR-0004: a failed memory write does not
+		// failure is non-fatal (docs/PLAN-PHASE5.md: a failed memory write does not
 		// fail the Loop).
 		writeLessonsFile(cfg.Workspace, parseLessons(implAnswer))
 		sha, staged, commitErr := commitWorkspace(cfg.Workspace)

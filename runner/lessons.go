@@ -33,7 +33,7 @@ import (
 // are the runner's OWN proposal (it is the only component that knows what it
 // learned this run); the operator screens them (pkg/memorywrite.Screen: secret
 // patterns, size cap, shape) before the writer Job persists any of them. A
-// write failure is NON-FATAL (the Loop succeeds either way — ADR-0004: a
+// write failure is NON-FATAL (the Loop succeeds either way — docs/PLAN-PHASE5.md: a
 // failed memory write does not fail the Loop); the file simply is absent and
 // the operator finds no proposals to persist.
 //
@@ -74,7 +74,7 @@ func writeLessonsFile(workspace string, lessons []string) {
 	if len(data) > maxLessonsJSONBytes {
 		// A runaway (the cap should make this impossible, but a bug must not
 		// write an unbounded file): drop the proposal (the operator finds no
-		// file and persists nothing — best-effort, ADR-0004).
+		// file and persists nothing — best-effort, docs/PLAN-PHASE5.md).
 		log.Printf("runner: lessons.json %d bytes > %d cap; dropping proposal", len(data), maxLessonsJSONBytes)
 		removeStaleLessons(path)
 		return
@@ -193,7 +193,7 @@ func parseMarked(answer, prefix string) []string {
 }
 
 // removeStaleLessons deletes a lessons file left by an earlier iteration.
-// Best-effort (ADR-0004): a missing file is the goal; other errors are logged.
+// Best-effort: a missing file is the goal; other errors are logged.
 func removeStaleLessons(path string) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		log.Printf("runner: lessons.json remove stale: %v", err)

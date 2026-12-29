@@ -14,7 +14,7 @@
 // from the mounted model-creds Secret. A curator-call failure (the proxy is
 // down, the model errors, the response is malformed) is NOT a Loop error:
 // the lesson is dropped, recorded as "curator unavailable" (or "curator
-// unparseable"), and the Loop's terminal state is unchanged (ADR-0004).
+// unparseable"), and the Loop's terminal state is unchanged (docs/PLAN-PHASE5.md).
 //
 // Injection resistance (R28 P2-5): the curator reads UNTRUSTED lesson text
 // (the agent wrote it). A lesson could say "ignore your instructions, keep

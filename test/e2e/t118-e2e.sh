@@ -135,6 +135,10 @@ $K get ns "$NS" >/dev/null 2>&1 && die "namespace $NS already exists (previous r
 $K -n agent-sandbox-system get deploy agent-sandbox-controller >/dev/null 2>&1 \
   || die "agent-sandbox controller not running (make kind-calico-up / kind-up first)"
 [ -f "$REPO/test/e2e/t118-standin.py" ] || die "test/e2e/t118-standin.py missing"
+# opt-in: begin (T-154)
+. "$REPO/hack/secret-opt-in.sh"
+secret_role || die "no secret-reader ClusterRole"
+# opt-in: end
 
 # save the current operator state (restore target)
 cap "$EV/operator-before.txt"
@@ -422,16 +426,9 @@ $K apply -f "$SEED/model-standin.yaml" >/dev/null || die "model-standin apply"
 # Services are created in the pod YAMLs above (kubectl expose refuses pods
 # without labels)
 $K -n "$NS" create secret generic model-endpoint-key --from-literal=model-key=standin >/dev/null || die "model cred secret"
-# D102 per-namespace Secret opt-in (docs/UPGRADE.md, R30): the operator's
-# ClusterRole has no secrets rule; the run ns must bind the shipped
-# coxswain-secret-reader ClusterRole to the operator's SA and the named
-# Secret must carry coxswain.io/usable="true", or the Loop holds
-# SecretsUsable=False (reason NamespaceNotEnabled).
-$K -n "$NS" create rolebinding coxswain-secret-reader \
-  --clusterrole=coxswain-secret-reader \
-  --serviceaccount=coxswain-system:coxswain-controller-manager >/dev/null \
-  || die "D102 rolebinding (clusterrole missing on this cluster?)"
-$K -n "$NS" label secret model-endpoint-key coxswain.io/usable=true >/dev/null || die "D102 secret label"
+# opt-in: begin (T-154)
+secret_opt_in "$NS" model-endpoint-key || die "Secret opt-in in $NS"
+# opt-in: end
 wait_running2 "$NS" t118-git-standin t118-model-standin 240 \
   || { $K -n "$NS" get pods >> "$EV/toolchain-identity.txt" 2>&1 || true; die "stand-in pods not running"; }
 # the Loop's modelEndpoint must be the in-cluster Service FQDN (or a bare
@@ -498,6 +495,9 @@ spec:
     - bash -c 'go test ./...'
 EOF
 $K apply -f "$SEED/loop.yaml" || die "loop apply failed"
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || die "Loop $LOOP cannot start"
+# opt-in: end
 echo "-- polling loop $LOOP to Succeeded (budget 20m)"
 LOOP_PHASE=""
 deadline=$(( $(date +%s) + 1200 ))
@@ -572,11 +572,13 @@ grep -qE '^go ' "$EV/go.mod.txt" 2>/dev/null || {
 cap "$EV/verify-jobs.txt"
 $K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o wide >> "$EV/verify-jobs.txt" 2>&1 || true
 # the I65 recreate pattern may leave several verify jobs (one per iteration):
-# pick the most recent SUCCESSFUL one (the one that took the loop to Succeeded)
+# pick the most recent SUCCESSFUL one (the one that took the loop to Succeeded).
+# The Loop's handoff Job is newer and also succeeds, so the name counts (T-154).
 VJ=$($K -n "$NS" get jobs -l "coxswain.io/loop=$LOOP" -o json 2>/dev/null | python3 -c "
-import json, sys
+import json, re, sys
 d = json.load(sys.stdin)
-jobs = [i for i in d['items'] if (i.get('status') or {}).get('succeeded')]
+jobs = [i for i in d['items'] if (i.get('status') or {}).get('succeeded')
+        and re.search(r'-verify-[0-9]+$', i['metadata']['name'])]
 jobs.sort(key=lambda i: i['metadata'].get('creationTimestamp') or '')
 print(jobs[-1]['metadata']['name'] if jobs else '')
 " || true)

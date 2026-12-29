@@ -1,6 +1,6 @@
 # The relay's emitted-lines index needs a limit (T-128 follow-up)
 
-**Status:** accepted: T-135, #726, `495a673`. Not in a release yet. P1.
+**Status:** accepted: T-135, #726, `495a673`, released in v0.3.11. P1.
 **Origin:** the reviewer's finding on T-128 (PR #718, merged as 879f056).
 **Replaces:** ruling 2 and criterion 9 (retention) in
 `docs/specs/t128-relay-resync-dedup.md`. The other rulings stay.

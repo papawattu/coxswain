@@ -1,6 +1,6 @@
 # A fork uses only a checkpoint that Coxswain took (I123)
 
-**Status:** accepted: T-143, #734, `f04c52d`. Not in a release yet. P3.
+**Status:** accepted: T-143, #734, `f04c52d`, released in v0.3.11. P3.
 Follow-ups: T-148 and T-155.
 **Origin:** I123 (F86) in `docs/REVIEW-PHASE1-R34.md:223`, open since October.
 Checked again on `main` at `afd03be` (2026-12-27).

@@ -239,6 +239,9 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			l.expectNoDecision(loop)
 
 			l.clock = deleted.Add(5 * time.Minute)
+			_, changed, _ := l.r.advancePhaseFromClaim(ctx, loop.DeepCopy())
+			Expect(changed).To(BeTrue(), "the caller saves the status")
+			Expect(<-l.rec.Events).To(HavePrefix("Warning SandboxFailed "))
 			loop = l.reconcile()
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 			cond := sandboxFailedCond(loop)

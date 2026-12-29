@@ -592,6 +592,31 @@ less memory, or run the Loop with the reference runner or a listed harness.
 kubelet did not record a memory kill. Exit code 137 alone does not show one: it
 means that something sent SIGKILL. Read the agent container's log.
 
+## A Loop fails and the message says `stuck in deletion`
+
+**What you see:** the Loop is `Failed` with reason `SandboxFailed`. The message
+and the `SandboxFailed` Warning Event say this:
+
+```
+the sandbox pod <loop>-sandbox is stuck in deletion: its agent ended without a phase claim (exit 0), and the pod is still there 5m0s after its deletion time. [...]
+```
+
+**Cause:** somebody or something deleted the sandbox pod during a phase, for
+example `kubectl drain`. That alone does not fail a Loop: it waits until the pod
+is gone, and the next pod does the phase again. This pod did not go away within 5
+minutes after its deletion time. The wait counts for `spec.budget.maxWallClock`.
+
+**What to do:**
+
+1. Find out why the pod does not go away. A finalizer that nobody removes is one
+   cause: `kubectl get pod <loop>-sandbox -n <ns> -o yaml`.
+2. When the pod is gone, run `kubectl cox retry <loop>`. A retry before that meets
+   the same pod.
+
+**In v0.3.10 and earlier,** a deleted sandbox pod could fail the Loop at once,
+with `agent container terminated with a malformed claim`. Run
+`kubectl cox retry <loop>`.
+
 ## A Loop stuck in Implementing with no model traffic
 
 **What you see:** the phase sits in Implementing for a long time, the

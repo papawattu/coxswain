@@ -243,7 +243,7 @@ func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf m
 	stable := make(map[string]int, len(files))
 	entryOf = make(map[string]string, len(files))
 	for target, count := range files {
-		if !canonicalFile(target) {
+		if !canonicalPath(target) {
 			continue
 		}
 		p := stableFilePath(target)
@@ -255,7 +255,7 @@ func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf m
 		entryOf[target] = stableEntryOf[p]
 	}
 	for target, count := range files {
-		if !canonicalFile(target) {
+		if !canonicalPath(target) {
 			entries[target] = count
 			entryOf[target] = target
 		}
@@ -263,8 +263,8 @@ func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf m
 	return entries, entryOf
 }
 
-// canonicalFile reports whether p has no "//" and no "." or ".." segment.
-func canonicalFile(p string) bool {
+// canonicalPath reports whether p has no "//" and no "." or ".." segment.
+func canonicalPath(p string) bool {
 	return !strings.Contains(p, "//") &&
 		!strings.Contains(p, "/./") && !strings.Contains(p, "/../") &&
 		!strings.HasSuffix(p, "/.") && !strings.HasSuffix(p, "/..")

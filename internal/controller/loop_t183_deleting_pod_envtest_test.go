@@ -257,6 +257,7 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 		Expect(l.warnings).To(ConsistOf(HavePrefix("Warning SandboxFailed ")))
 		Expect(l.deleted).To(BeEmpty())
+		l.removePod() // the operator suspends the Sandbox of a failed Loop
 		l.expectRetryResumesPlanning()
 	})
 
@@ -375,33 +376,34 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 		}
 	})
 
-	// The operator replaces a pod by deleting its Sandbox, and stops one by suspending it.
+	// The operator replaces a pod by deleting its Sandbox, and stops one for a restore.
 	DescribeTable("a pod that the operator itself stopped gives no Event",
-		func(stop func(sb *sandboxv1beta1.Sandbox), events int) {
+		func(stop func(loop *coxv1alpha1.Loop, sb *sandboxv1beta1.Sandbox), events int) {
 			l := newT183Loop(nil)
 			l.deletePod()
 			l.setAgent(corev1.PodSucceeded, t183Ended(0, ""))
 			sb := &sandboxv1beta1.Sandbox{}
 			Expect(k8sClient.Get(ctx, l.pod, sb)).To(Succeed())
-			stop(sb)
 			loop := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+			stop(loop, sb)
 			pending, _, _ := l.r.advancePhaseFromClaim(ctx, loop)
 			Expect(pending).To(BeTrue(), "it still waits for the pod")
 			Expect(l.rec.Events).To(HaveLen(events))
 			l.expectNoDecision(loop)
 		},
-		Entry("control: nothing stopped it", func(*sandboxv1beta1.Sandbox) {}, 1),
-		Entry("the Sandbox is suspended", func(sb *sandboxv1beta1.Sandbox) {
-			sb.Spec.OperatingMode = sandboxv1beta1.SandboxOperatingModeSuspended
-			Expect(k8sClient.Update(ctx, sb)).To(Succeed())
+		Entry("control: the Sandbox is only held, because the model proxy is gone too (a drain)", func(_ *coxv1alpha1.Loop, sb *sandboxv1beta1.Sandbox) {
+			Expect(sb.Spec.OperatingMode).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
+		}, 1),
+		Entry("a restore stops the sandbox", func(loop *coxv1alpha1.Loop, _ *sandboxv1beta1.Sandbox) {
+			setCondition(loop, coxv1alpha1.RestoreCondition, metav1.ConditionFalse, coxv1alpha1.RestoreReasonStoppingSandbox, "stopping")
 		}, 0),
-		Entry("the Sandbox is being deleted", func(sb *sandboxv1beta1.Sandbox) {
+		Entry("the Sandbox is being deleted", func(_ *coxv1alpha1.Loop, sb *sandboxv1beta1.Sandbox) {
 			sb.Finalizers = append(sb.Finalizers, "t183.test/deleting")
 			Expect(k8sClient.Update(ctx, sb)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
 		}, 0),
-		Entry("another Sandbox took its place", func(sb *sandboxv1beta1.Sandbox) {
+		Entry("another Sandbox took its place", func(_ *coxv1alpha1.Loop, sb *sandboxv1beta1.Sandbox) {
 			next := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: sb.Name, Namespace: sb.Namespace}, Spec: *sb.Spec.DeepCopy()}
 			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
 			Expect(k8sClient.Create(ctx, next)).To(Succeed())

@@ -1495,13 +1495,14 @@ func (r *LoopReconciler) surfaceDeletedSandboxPod(ctx context.Context, loop *cox
 	if r.Recorder == nil || loop.Annotations[deletedPodNotifiedAnnotation] == string(pod.UID) {
 		return
 	}
-	// The operator replaces a pod by deleting its Sandbox, and stops one by
-	// suspending the Sandbox.
+	// The operator replaces a pod by deleting its Sandbox, and stops one for a
+	// restore or a pause. A suspended Sandbox alone does not show that: a node drain
+	// also takes the proxies, and then the operator suspends the Sandbox.
 	sb := &sandboxv1beta1.Sandbox{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, sb); err != nil {
 		return
 	}
-	if !metav1.IsControlledBy(pod, sb) || sb.DeletionTimestamp != nil || sb.Spec.OperatingMode == sandboxv1beta1.SandboxOperatingModeSuspended {
+	if !metav1.IsControlledBy(pod, sb) || sb.DeletionTimestamp != nil || r.b2RestoreHoldSuspended(loop) {
 		return
 	}
 	// After a resume the Sandbox runs again, but the pod that the pause stopped can

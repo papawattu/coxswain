@@ -259,12 +259,13 @@ spec:
                   maxWallClock:
                     description: |-
                       maxWallClock is the accumulated ACTIVE time cap as a Go duration
-                      string (e.g. "1h30m"). It does not count time spent Paused (the
-                      budget clock stops while the Loop is paused; see P2d's
-                      status.budget.activeSeconds accumulation). nil means no wall-clock
-                      cap. The pattern admits only Go duration parts (no commas, no signs,
-                      no bare numbers — the operator seam's ParseMaxWallClock is the final
-                      gate and rejects sub-second caps).
+                      string (e.g. "1h30m"). The time counts, except when the Loop is
+                      paused, finished, waits for an approval, or waits for you to repair
+                      its configuration. While the Loop waits for the Judge or for its
+                      delivery, the limit does not stop it. nil means no wall-clock cap.
+                      The pattern admits only Go duration parts (no commas, no signs, no
+                      bare numbers — the operator seam's ParseMaxWallClock is the final gate
+                      and rejects sub-second caps).
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                   modelPrices:
@@ -1362,6 +1363,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              configurationHold:
+                description: |-
+                  configurationHold is set while the Loop waits for the user to repair its
+                  configuration: a policy, a Secret, the model fields, the harness or the
+                  scratch size for verify. A condition names the cause.
+                properties:
+                  agentStoppedAt:
+                    description: |-
+                      agentStoppedAt is when the operator stopped the agent. The time from then
+                      until the repair is not active time.
+                    format: date-time
+                    type: string
+                  since:
+                    description: since is when the hold started.
+                    format: date-time
+                    type: string
+                required:
+                - since
+                type: object
               currentVerify:
                 description: |-
                   currentVerify is the operator's pin of the CURRENT iteration's verified

@@ -1923,8 +1923,9 @@ requeues until it is fixed:
 | Reason | Means |
 |---|---|
 | `NamespaceNotEnabled` | the namespace has no `RoleBinding` from the `coxswain-secret-reader` ClusterRole to the operator's ServiceAccount (the D102 per-namespace opt-in is missing) |
-| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) — or the operator could not read it (a transient read error fails closed to this reason) |
+| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) |
 | `SecretNotFound` | the named Secret does not exist in the Loop's namespace |
+| `SecretReadFailed` (the condition is `Unknown`) | the API server gave an error, so the operator does not know the state of the Secret |
 
 **What it means:** the D76 confused-deputy fix. A Loop author could previously
 name ANY Secret in their namespace, and the operator mounted it and presented
@@ -1939,15 +1940,18 @@ never the data), and re-checks on every reconcile, so labelling the Secret or
 creating the RoleBinding releases the SAME Loop on its next reconcile (no
 restart), and unlabelling or removing the binding re-holds it (fail-closed).
 
-**While a sandbox is already running:** the gate runs before any object is
-created, so removing the label (or the namespace's RoleBinding) holds LATER
-steps (verify, deliver, proxy objects) but does not suspend a sandbox that is
-already running. Re-adding the label releases the later steps.
+**While the agent is already running:** if the Secret is not usable for one minute,
+the operator stops the agent, because it does not check the token, cost and time
+limits during the hold (T-191). After the repair the phase starts again. The files in
+the workspace stay, and the time after the stop does not count for
+`spec.budget.maxWallClock`. A Secret that you replace within a minute does not stop
+the agent. For a longer change, pause the Loop first: `kubectl cox pause <loop>`.
 
-**`SecretNotOptedIn` on a label that is there:** a transient read error on the
-operator's metadata read of the Secret also fails closed to this reason
-(re-hold; it clears on the next reconcile) — before you unlabel or re-bind,
-wait one reconcile and check the label again.
+**`SecretsUsable=Unknown reason=SecretReadFailed`:** you do not need to change the
+Secret. The operator reads it again, at the latest after one minute. An agent that works
+goes on in the meantime. If the message says that the operator stopped the agent, the
+Loop was on hold before, and the agent stays stopped until the operator can read the
+Secret. If the condition stays, look at the API server.
 
 **What to do:**
 

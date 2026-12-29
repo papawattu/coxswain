@@ -20,7 +20,10 @@ other names, and it does not refuse all of them.
 
 A DNS name can carry data. A program could send small amounts of data out of the cluster
 in the names that it looks up. The per-Loop forwarder records each lookup, but nothing
-blocks it, and `PolicyBlocked` does not show it.
+blocks it. By the code, a forwarder record never counts as blocked
+(`parseDNSForwarder` in `internal/alerts/alerts.go`). Whether KubeArmor reports such a
+lookup in `PolicyBlocked` is not measured: in the T-173 run no KubeArmor alert reached
+the operator, also not for the lookups that KubeArmor refused.
 
 Connections are not affected. The NetworkPolicy refused every forbidden connection in the
 T-173 tests.
@@ -91,7 +94,10 @@ T-173 tests.
     ways of `.samples/t173/0-dns.txt`, over UDP and TCP, for a name on the internet and a
     name in the cluster. All are refused. The control, the model proxy, resolves in all
     ways. The same build from before the change answers one of them, as the positive
-    control. The Loop reaches `Succeeded`, and the operator log has 0 `forbidden` lines.
+    control. The probe and its output stay in `.samples`; the PR names the result and the
+    file, and does not describe the way around the list before the fix is released.
+    KubeArmor runs with `logPath=stdout`, and an alert for a refused lookup shows that its
+    records reach the operator (for criterion 8). The Loop reaches `Succeeded`, and the operator log has 0 `forbidden` lines.
 14. **The other ways out.** In the same run: a query sent straight to the cluster DNS gets
     no answer, from the agent and from the verify Job. A host that the egress proxy does
     not allow is refused before the proxy looks it up (`cmd/egress-proxy/main.go` checks

@@ -1293,7 +1293,11 @@ deduplicated and sorted — and it never contains a deny:
   first; the rest are printed as a comment under the list;
 - a relative file path is printed as a comment under the `files` list. KubeArmor
   reports some file actions with a relative path, and an AgentPolicy accepts only
-  absolute paths.
+  absolute paths;
+- a file path that the AgentPolicy refuses is also printed as a comment there,
+  with the reason: a space, `//`, a `.` or `..` segment, or more than 512
+  characters. To allow a path with a space or a long path, add an entry for a
+  directory above it (`dir/`).
 
 An AgentPolicy `files` entry ending in "/" grants that directory recursively
 (KubeArmor matchDirectories); any other entry is an exact path (D113).

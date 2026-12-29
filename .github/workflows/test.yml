@@ -2,6 +2,10 @@ name: Tests
 
 on:
   push:
+    # aw run pushes a snapshot branch aw/run/* and does the work in its own Job (T-192).
+    branches-ignore: ['aw/run/**']
+    # With only a branch filter, GitHub would not run this for tags. This keeps tag pushes as before.
+    tags: ['**']
   pull_request:
 
 permissions: {}

@@ -484,7 +484,8 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			loop := &coxv1alpha1.Loop{}
 			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
 			loop.Status.Phase, loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseAwaitingApproval, coxv1alpha1.LoopPhaseAwaitingApproval
-			_, _, _ = l.r.advancePhaseFromClaim(ctx, loop)
+			pending, _, _ := l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(pending).To(BeFalse(), "nothing to come back for: the user decides")
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseAwaitingApproval))
 			Expect(l.rec.Events).To(BeEmpty())
 		},

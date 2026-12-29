@@ -350,10 +350,11 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 	if rdErr != nil {
 		return rdErr
 	}
-	if notReady {
-		r.surfaceDNSForwarderNotReady(loop, why)
-	} else {
+	switch {
+	case !notReady:
 		r.clearDNSForwarderNotReady(loop)
+	case !isTerminalPhase(loop.Status.Phase): // nothing in a finished Loop waits for the forwarder
+		r.surfaceDNSForwarderNotReady(loop, why)
 	}
 	return nil
 }

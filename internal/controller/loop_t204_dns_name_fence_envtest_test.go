@@ -276,6 +276,28 @@ var _ = Describe("T-204: the DNS forwarder has a list of allowed names", func() 
 			pod.Finalizers = nil
 			Expect(k8sClient.Update(ctx, pod)).To(Succeed())
 		})
+		DescribeTable("report a deleted forwarder only while the Loop needs it",
+			func(phase coxv1alpha1.LoopPhase, reported bool) {
+				pod := l.forwarder()
+				pod.Finalizers = []string{"t204.test/deleting"}
+				Expect(k8sClient.Update(ctx, pod)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, pod)).To(Succeed())
+				for len(l.rec.Events) > 0 {
+					<-l.rec.Events
+				}
+				loop := l.get()
+				loop.Status.Phase = phase
+				Expect(l.r.ensureDNSForwarder(ctx, loop)).To(Succeed())
+				Expect(conditionTruePresent(loop, coxv1alpha1.DNSForwarderNotReadyCondition)).To(Equal(reported))
+				Expect(l.rec.Events).To(HaveLen(map[bool]int{true: 1}[reported]))
+				pod = l.forwarder()
+				pod.Finalizers = nil
+				Expect(k8sClient.Update(ctx, pod)).To(Succeed())
+			},
+			Entry("Implementing", coxv1alpha1.LoopPhaseImplementing, true),
+			Entry("Succeeded: the operator cleans up", coxv1alpha1.LoopPhaseSucceeded, false),
+			Entry("Failed", coxv1alpha1.LoopPhaseFailed, false),
+		)
 		It("say why a forwarder does not start", func() {
 			c, ok := l.r.Client.(client.WithWatch)
 			Expect(ok).To(BeTrue())

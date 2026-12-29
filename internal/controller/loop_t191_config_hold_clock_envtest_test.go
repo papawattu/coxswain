@@ -466,6 +466,87 @@ var _ = Describe("T-191: the time of a hold for a wrong configuration is not act
 		Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3070))
 	})
 
+	DescribeTable("a failed status write at the end of the hold does not count the hold",
+		func(name string, hold t191Hold) {
+			l := newT191Loop(name, hold, coxv1alpha1.BudgetConfig{MaxWallClock: "1h", OnExceeded: coxv1alpha1.BudgetExceededActionFail})
+			l.work()
+			hold.breakIt(l)
+			l.pass("held", 0)
+			l.pass("held", time.Minute)
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "control")
+			good := l.r.Client
+			direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			failAll, failed := true, 0
+			l.r.Client = interceptor.NewClient(direct, interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if _, ok := obj.(*coxv1alpha1.Loop); ok && (failAll || l.sandbox() == sandboxv1beta1.SandboxOperatingModeRunning) {
+						failed++
+						return apierrors.NewInternalError(errors.New("boom"))
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			})
+			brokenPass := func(d time.Duration) {
+				l.clock = l.clock.Add(d)
+				_, err := l.r.Reconcile(ctx, reconcile.Request{NamespacedName: l.key})
+				GinkgoWriter.Printf("T191 %s: pass with failed writes: %v, %d failed, sandbox=%s\n", name, err, failed, l.sandbox())
+			}
+			hold.repair(l)
+			brokenPass(3 * time.Hour)
+			Expect(failed).To(BeNumerically(">", 0), "control")
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "the end of the hold is not recorded, so the agent does not start")
+
+			failAll, failed = false, 0
+			brokenPass(0)
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning), "control: the agent starts")
+			Expect(failed).To(BeNumerically(">", 0), "control: the last status write of the pass fails")
+
+			l.r.Client = good
+			loop := l.pass("repaired", 0)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning), "the Loop goes on")
+			Expect(loop.Status.ConfigurationHold).To(BeNil())
+			Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3000+hold.counted.Seconds()), "without the hold")
+		},
+		Entry("invalid policy", "policy/failed end", invalidPolicy),
+		Entry("missing Secret", "Secret/failed end", missingSecret),
+	)
+
+	DescribeTable("an API error after the stop keeps the hold",
+		func(name string, hold t191Hold, reason string, fails func(client.Object) bool) {
+			l := newT191Loop(name, hold, pauseAtOneHour)
+			l.work()
+			hold.breakIt(l)
+			l.pass("held", 0)
+			l.pass("held", time.Minute)
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "control")
+			good := l.r.Client
+			broken, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			l.r.Client = interceptor.NewClient(broken, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if fails(obj) {
+					return apierrors.NewInternalError(errors.New("boom"))
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
+			l.r.apiReader = l.r.Client
+			l.pass("API error", time.Hour)
+			l.pass("API error", time.Hour)
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
+			c := l.condition(hold.condition)
+			Expect(c.Reason).To(Equal(reason), "control")
+			Expect(c.Message).To(HaveSuffix(". The operator stopped the agent; the phase Planning starts again after the repair"))
+
+			l.r.Client, l.r.apiReader = good, good
+			hold.repair(l)
+			loop := l.pass("repaired", time.Hour)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning), "the Loop goes on")
+			Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3000+hold.counted.Seconds()), "the agent did not work")
+		},
+		Entry("policy", "policy/error after stop", invalidPolicy, policyReadFailedReason, func(o client.Object) bool { _, ok := o.(*coxv1alpha1.AgentPolicy); return ok }),
+		Entry("Secret", "Secret/error after stop", missingSecret, coxv1alpha1.SecretsUsableReasonSecretReadFailed, func(o client.Object) bool { return o.GetObjectKind().GroupVersionKind().Kind == "Secret" }),
+	)
+
 	It("an invalid policy stops the agent also when the status write fails", func() {
 		l := newT191Loop("policy/failed write", invalidPolicy, pauseAtOneHour)
 		l.work()

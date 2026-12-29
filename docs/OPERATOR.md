@@ -1225,6 +1225,9 @@ To correct the setting:
    If a namespace has one of the annotations, set both annotations to `block`. Do
    not only remove them: by its source, KubeArmor can keep the old value until its
    agent restarts.
+
+   Without a `KubeArmorConfig` the patch command fails. Then change the two values
+   where you installed KubeArmor, for example in its Helm values.
 3. Run the check again, and resume the Loops.
 
 KubeArmor does not need a restart for this. In our test, a Loop that was paused
@@ -1280,8 +1283,9 @@ KubeArmor v1.7.5):
 - The NetworkPolicy refused every forbidden connection the whole time.
 
 The operator stops the agent of a Loop when it sees that KubeArmor is not Ready.
-In our tests this took 3 to 8 seconds. It does not see every stop: in 2 of 10
-kills KubeArmor was back within about 3 seconds, and the agent ran on. The
+After 4 kills by hand this took 3 to 8 seconds. It does not see every stop: in 2 of
+10 memory kills, in another run, KubeArmor was back within about 3 seconds, and the
+agent ran on. The
 operator can also start the agent again before the lists hold.
 
 Two Loops that open files as fast as they can got KubeArmor killed for its memory
@@ -1969,7 +1973,7 @@ kubectl -n coxswain-system patch deploy coxswain-controller-manager \
 | KubeArmor BPF-LSM (policy gate, ADR-0007) | **Not installed; BPF-LSM requires `lsm=…,bpf` on kernel cmdline** | H5: enable BPF-LSM on pool nodes only, then install KubeArmor v1.7.5 with a nodeSelector to the pool |
 | VolumeSnapshot CRDs + snapshot-controller + VolumeSnapshotClass (checkpoints, fork, rollback) | **Not installed** (no snapshot CRDs found; ceph-csi's csi-snapshotter sidecar is present but there is no controller or class) | H1: install external-snapshotter CRDs + controller + a VolumeSnapshotClass for `rbd.csi.ceph.com` (the default StorageClass). Until this lands, `spec.checkpoints: Required` Loops will fail at start with `Failed:CheckpointUnavailable`; the default (best-effort) path sets `CheckpointsAvailable=False` and carries on |
 | flannel + k3s embedded network-policy controller (D38 gate) | **On by default** (H4 evidence above; 32 NetworkPolicies in use) | Confirm `disable-network-policy` is absent from the k3s config / unit / cmdline; the 2026-11-04 D103 two-pass re-run of `make verify-cni` gave 22 BLOCKED, 13 NOT_LISTENING, 2 UNRESOLVED (pi12, `192.168.1.52`, cordoned) — overall UNPROVEN only because of that one node; the REJECT-style controller measured as enforcing on every reachable node (`.samples/verify-cni-20261104/homelab-k3s-d103.txt`, uncommitted) — run `make verify-cni K8S_CONTEXT=<ctx>` before a coxswain run |
-| Multi-arch images (C1) | **Available since v0.2.0** (checked 2026-12-29): the images of v0.2.0 and of v0.3.0 to v0.3.11 are for linux/amd64 and linux/arm64. The images of v0.1.3 and older are amd64-only | Use v0.2.0 or newer on arm64 nodes. The arm64 images are built but not run in our tests, so amd64 nodes are the safer choice for Loops (C2 flags, next row) |
+| Multi-arch images (C1) | **Available since v0.2.0** (checked 2026-12-29): the images of v0.2.0 and of v0.3.0 to v0.3.11 are for linux/amd64 and linux/arm64. One exception: `coxswain-verify-go` is only for linux/amd64, so a verify Job with that image cannot start on an arm64 node. The images of v0.1.3 and older are amd64-only | Use v0.2.0 or newer on arm64 nodes. The arm64 images are built but not run in our tests, so amd64 nodes are the safer choice for Loops (C2 flags, next row) |
 | `--loop-node-selector` / `--loop-tolerations` (C2) | **Merged** (main) | Use the C2 flags to pin Loops to a dedicated amd64 pool (the H2 pool) |
 | NetworkPolicy count | 32 existing NetworkPolicies | The D38 probe applies its own netpol in `coxswain-cni-probe`; the existing 32 do not interfere |
 

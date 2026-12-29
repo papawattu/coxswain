@@ -87,13 +87,17 @@ The full list of changes is on the [compare page](https://github.com/papawattu/c
 
 <!-- DRAFT BLOCK, END -->
 
-## Known defect
+## Known defects
 
-v0.3.10 has this defect too. <!-- DRAFT: true for the main branch at 629aa9a. Check it against the release commit. -->
+v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at 629aa9a. Check it against the release commit. -->
 
 **The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, fix in #773).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
 
 - *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on main.
+
+**A saved lesson can be lost.** When two Loops on the same repository in one namespace finish at nearly the same time, one can delete a lesson that the other has just written. We showed this in a test, not on a cluster. The audit then has a line `rescreened <id> shape: blank lesson`.
+
+- *Workaround:* export the memory regularly with `cox memory export`, and check the number of lessons. No run has tested this workaround.
 
 ## Known limit: the `exec` and `files` lists do not hold from the first moment
 

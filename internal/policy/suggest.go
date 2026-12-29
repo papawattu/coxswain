@@ -196,7 +196,7 @@ func fileRefusal(p string) string {
 	switch {
 	case !path.IsAbs(p):
 		return "is not absolute"
-	case !canonicalFile(p):
+	case !canonicalPath(p):
 		if strings.Contains(p, "//") {
 			return "has //"
 		}
@@ -209,13 +209,6 @@ func fileRefusal(p string) string {
 	return ""
 }
 
-// canonicalFile reports whether p has no "//" and no "." or ".." segment.
-func canonicalFile(p string) bool {
-	return !strings.Contains(p, "//") &&
-		!strings.Contains(p, "/./") && !strings.Contains(p, "/../") &&
-		!strings.HasSuffix(p, "/.") && !strings.HasSuffix(p, "/..")
-}
-
 // fileAllows splits the observed absolute paths into the entries for the files
 // list, with their counts, and the paths that the CRD refuses (T-174).
 func fileAllows(files map[string]int) (entries map[string]int, rejected []string) {
@@ -223,7 +216,7 @@ func fileAllows(files map[string]int) (entries map[string]int, rejected []string
 	for p, count := range files {
 		// The text of a path that is not canonical does not show its real
 		// directory, so it must not make that directory busy.
-		if !canonicalFile(p) {
+		if !canonicalPath(p) {
 			rejected = append(rejected, p)
 			continue
 		}

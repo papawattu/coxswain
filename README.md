@@ -114,7 +114,7 @@ kind delete cluster --name coxswain
 - **Budget and stall** — token, wall-clock, and cost caps on a Loop; on breach the operator applies `onExceeded` (Pause or Fail). A stall is N consecutive iterations with the same normalised failure hash; its action is Fail, Pause, or Continue.
 - **Model proxy and metering** — a per-Loop proxy pod owned by the operator, outside the agent. It reports token usage from its `/coxswain/usage` endpoint; it reports only, and the operator makes the pause/fail decision.
 - **Shared memory and lessons** — a cluster-local, per-repo store of lessons (≤500 chars each) that survive across Loops. It is written only when the Memory Curator — the operator-triggered LLM gate — approves.
-- **Checkpoint** — a VolumeSnapshot of the workspace PVC taken after each successful verify, retained as the last 3 plus all milestones. It is the durability mechanism that forks and rollbacks restore from; it is best-effort by default.
+- **Checkpoint** — a VolumeSnapshot of the workspace PVC taken after a verify, also after one that failed. The operator keeps the last 3, all milestones (a verify that passed), and those that a fork still needs. It is the durability mechanism that forks and rollbacks restore from; it is best-effort by default.
 
 The vocabulary is defined in [CONTEXT.md](CONTEXT.md); the docs index is in [docs/README.md](docs/README.md); the glossary of terms used in the docs is in [docs/GLOSSARY.md](docs/GLOSSARY.md); the operator FAQ is in [docs/FAQ.md](docs/FAQ.md); the design decisions are in [docs/adr/](docs/adr/).
 

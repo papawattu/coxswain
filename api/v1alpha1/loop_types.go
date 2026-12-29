@@ -165,7 +165,7 @@ type CheckpointPolicy string
 
 const (
 	// CheckpointPolicyBestEffort is the default: take a VolumeSnapshot of the
-	// workspace PVC after each successful verify when the cluster can (the
+	// workspace PVC after a verify, passed or failed, when the cluster can (the
 	// VolumeSnapshot CRD exists and the PVC's CSI driver has a
 	// VolumeSnapshotClass). When it cannot (no CRD, or no VolumeSnapshotClass
 	// for the PVC's CSI driver), the operator sets

@@ -20,6 +20,7 @@ see `docs/QUICKSTART.md`.
   - [Learn mode: auditOnly policies (P6b)](#learn-mode-auditonly-policies-p6b)
   - [How the network probe measures enforcement (D103)](#how-the-network-probe-measures-enforcement-d103)
   - [The Judge's own proxy (J5b)](#the-judges-own-proxy-j5b)
+- [Reading the DNS forwarder log](#reading-the-dns-forwarder-log)
 - [Reading the egress proxy log](#reading-the-egress-proxy-log)
 - [Pinning Loops to a node pool (C2)](#pinning-loops-to-a-node-pool-c2)
 - [k3s / flannel / SMB profile (C3)](#k3s--flannel--smb-profile-c3)
@@ -1015,8 +1016,13 @@ enforces the `host:port` allowlist at the CONNECT / SNI / Host layer
 (ADR-0007, "I42 resolution": the per-Loop proxy decision and the CONNECT +
 SNI/Host enforcement point; `ensureEgressProxy` creates the proxy for both
 cases, and 0006-A1 row 16).
-DNS is allowed to the agent pod (the `dnsPeer()` egress rule built in
-`ensureNetworkPolicy`; 0006-A1 row 16).
+DNS, but only for the names that the agent needs. For DNS, the agent pod and the verify
+Job can reach only the Loop's own forwarder (`<loop>-dns`). It answers the names of the
+Loop's model proxy, egress proxy and tool proxies, and of an in-cluster repository. It
+refuses all other names, also in learn mode and with `--allow-unenforced`. A host of
+`spec.network` is not on this list: the egress proxy looks it up. So a program must use
+the proxy, as `HTTPS_PROXY` tells it. See
+[Reading the DNS forwarder log](#reading-the-dns-forwarder-log).
 
 The allowlist is phase-invariant (ADR-0014): it is a function of the Loop's
 configuration — the network allows, the workspace repo, the delivery
@@ -1224,7 +1230,8 @@ policy enforces, as before.
 Learn mode applies only when **every** policy the Loop references is
 `auditOnly`. Then the Loop's pod-level KubeArmorPolicy for the agent renders
 with `spec.action: Audit` — KubeArmor records the agent's activity but never
-blocks. The model and egress proxies' policies stay `Block`. The Loop shows
+blocks. The model and egress proxies' policies stay `Block`, and the DNS forwarder
+still refuses names that are not on its list. The Loop shows
 `PolicyEnforced=False` with reason `AuditOnly`. The D30 gate is unchanged: a
 learn-mode Loop still needs a working engine (KubeArmor installed and the node
 enforcing), otherwise the usual hold applies (e.g. `NodeNotEnforcing`).
@@ -1513,6 +1520,20 @@ logs (0005-A1 row 8). What the agent receives depends on
 - Domain fronting through an allowlisted CDN hostname is a recorded limit of
   the tunnel-only egress proxy, not solved (ADR-0007, "Known limits of
   tunnel-only mode").
+
+## Reading the DNS forwarder log
+
+Every Loop has a DNS forwarder:
+
+```
+kubectl logs -n <ns> -l coxswain.io/dns-forwarder-for=<loop> --tail=20
+```
+
+A line has the name (`target`) and the answer (`detail`). A refused name also has
+`"verdict":"blocked"` and `rcode=REFUSED`. Refused names count in
+`status.policy.blockedCount` and can set `PolicyBlocked`, with the source
+`dns-forwarder`. The same query in a short time gives one line with `count=N`. A program
+that asks for very many different names gets one shared line for the rest of them.
 
 ## Reading the egress proxy log
 

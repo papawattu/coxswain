@@ -1877,8 +1877,8 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 	// I284 part 2 / D146 (a) routing: the verify Job's pod resolves through
 	// the per-Loop forwarder (dnsPolicy None — the forwarder is the only DNS
 	// route; the netpol fence blocks the direct kube-dns path). The forwarder
-	// records every query (the Q4 audit) and forwards to the cluster DNS. The
-	// searches are the ClusterFirst defaults (the kubelet does not inject
+	// records every query (the Q4 audit), forwards the names of its list to the
+	// cluster DNS and refuses all others. The searches are the ClusterFirst defaults (the kubelet does not inject
 	// them under dnsPolicy None) — without them a short in-cluster repo host
 	// (gitea.samples.svc) has no resolvable cluster.local expansion and the
 	// verify's clone-base fails to resolve (the I284B kind finding).
@@ -2171,7 +2171,7 @@ func (r *LoopReconciler) ensureVerifyNetworkPolicy(ctx context.Context, loop *co
 	// I284 part 2 / D146 (a) routing: the verify pod's DNS egress goes to the
 	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
 	// netpol fence blocks the direct route; the forwarder records every query
-	// and forwards to the cluster DNS).
+	// and answers only the names of its list).
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
 		PodSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{

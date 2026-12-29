@@ -1,5 +1,23 @@
 # Upgrade notes
 
+## The DNS forwarder answers only the names that a Loop needs (T-204)
+
+Each Loop has a DNS forwarder for its sandbox and its verify Job. It used to answer every
+name. A DNS name can carry data out of the cluster, so it now answers only the names of
+the Loop's own proxies and of an in-cluster repository.
+
+- **All other names are refused,** for the agent and for the checks of the verify Job. A
+  check that looks up another in-cluster Service fails now.
+- **A program can no longer look up a host of `spec.network` itself.** It must use the
+  egress proxy, as `HTTPS_PROXY` tells it. The proxy looks up the host.
+- **Refused lookups count** in `status.policy.blockedCount` and can set `PolicyBlocked`.
+- **Use the forwarder image of the same release.** If you set `--dns-forwarder-image`
+  yourself, change it too: an older image ignores the list and still answers every name.
+  `install.yaml` and the Helm chart set it to the operator's image.
+- **During the upgrade** the operator replaces the forwarder of each running Loop, so its
+  DNS is away until the new pod is Ready. If the operator cannot replace a forwarder, it
+  stops the sandbox and the verify Job, and `DNSForwarderNotReady` says why.
+
 ## A hold for a wrong configuration stops the agent (T-191)
 
 The operator holds a Loop while its configuration is wrong, for example when a

@@ -2838,8 +2838,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
 		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
 		// DNS route; the netpol fence blocks the direct kube-dns path). The
-		// forwarder records every query (the Q4 audit) and forwards to the
-		// cluster DNS. The searches are the ClusterFirst defaults — with
+		// forwarder records every query (the Q4 audit), forwards the names of
+		// its list to the cluster DNS and refuses all others. The searches are the ClusterFirst defaults — with
 		// dnsPolicy None the kubelet does not inject them, and without them
 		// a short in-cluster name (gitea.samples.svc) never gets the
 		// resolvable cluster.local expansion (the I284B kind finding: the
@@ -5094,7 +5094,7 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	// I284 part 2 / D146 (a) routing: the agent's DNS egress goes to the
 	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
 	// netpol fence blocks the direct route; the forwarder records every query
-	// and forwards to the cluster DNS). The forwarder pod is in the same
+	// and answers only the names of its list). The forwarder pod is in the same
 	// namespace as the agent; the podSelector selects it by component + the
 	// per-Loop for-label.
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
@@ -5892,7 +5892,7 @@ func workspaceRepoPort(repoURL string) int {
 // ensureNetworkPolicy creates the per-Loop NetworkPolicies (D34):
 //  1. Agent pod: ingress deny-all; egress only to THIS Loop's proxy on 8080
 //     and the per-Loop DNS forwarder pod on 5353 (I284 part 2 / D146 (a) —
-//     the forwarder records and forwards every query to cluster DNS; the
+//     the forwarder records every query and answers only the names of its list; the
 //     agent's direct kube-dns path is fenced off).
 //  2. Proxy pod: ingress only from THIS Loop's agent on 8080; egress only to
 //     the model endpoint peer (pod selector or ipBlock) and cluster DNS.

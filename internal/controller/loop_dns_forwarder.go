@@ -5,9 +5,9 @@ package controller
 // forwarder pod, Service and NetworkPolicy, and the DNSForwarderNotReady
 // condition (the ModelProxyNotReady pattern, F84). The forwarder DATA PLANE (the
 // cmd/dns-forwarder binary: records every query, forwards the names of its list to
-// the cluster DNS and refuses all others) is in cmd/dns-forwarder; the Q4 audit envelope + coalescer are in
-// internal/dnsforwarder; the relay integration (the source, label + parser) is
-// in internal/alerts.
+// the cluster DNS and refuses all others) is in cmd/dns-forwarder; the list, the Q4
+// audit envelope + coalescer are in internal/dnsforwarder; the relay integration (the
+// source, label + parser) is in internal/alerts.
 //
 // The sandbox and the verify Job resolve through the forwarder: their
 // dnsPolicy is None and their dnsConfig carries the forwarder Service's
@@ -19,7 +19,7 @@ package controller
 // (KubeArmor's audit is not a route).
 //
 // Readiness is a single fact (dnsForwarderReadiness: the Service's ClusterIP
-// plus an owned, Ready forwarder pod) read by the sandbox gate, the verify
+// plus an owned, Ready forwarder pod with the current list) read by the sandbox gate, the verify
 // gate and the DNSForwarderNotReady condition's single write site
 // (ensureDNSForwarder) — the condition cannot flap, and the gates cannot
 // pass on a ClusterIP whose pod is absent or foreign.

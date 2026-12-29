@@ -1,7 +1,8 @@
 # The agent starts only after KubeArmor enforces its policy
 
-**Status:** draft. P1. It needs a design before any code. It does not hold the
-next release; the release notes name the limit.
+**Status:** accepted (PR 758), not built yet. P1. The design is ADR-0017 (PR 761);
+the build tasks are T-175 to T-179. It does not hold the next release; the release
+notes name the limit.
 **Origin:** T-166, T-170 and T-172, measured on 2026-12-28. Design: T-172.
 
 ## Problem

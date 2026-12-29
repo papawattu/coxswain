@@ -468,7 +468,7 @@ func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv
 	if pod.DeletionTimestamp != nil {
 		return nil, nil // deleted after deletedSandboxPodStep read it: the next pass decides
 	}
-	if hasPhaseClaim(cs.State.Terminated) || endedWithoutProof(cs.State.Terminated) {
+	if hasPhaseClaim(cs.State.Terminated) || endedWithoutProof(lastEnd(cs)) {
 		return nil, nil
 	}
 	return cs.State.Terminated, pod

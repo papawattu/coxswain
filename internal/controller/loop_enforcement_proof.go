@@ -66,6 +66,10 @@ const (
 
 	proofListExec  = "exec"
 	proofListFiles = "files"
+
+	// containerStatusUnknownReason is the kubelet's reason for the end of a container
+	// that it cannot find when it ends the pod.
+	containerStatusUnknownReason = "ContainerStatusUnknown"
 )
 
 // enforcementProofLists names the lists that KubeArmor enforces for the policy, as
@@ -124,11 +128,16 @@ func hasPhaseClaim(term *corev1.ContainerStateTerminated) bool {
 
 // lastEnd is the last end of the container. While the kubelet waits to start it
 // again, that end stands in LastTerminationState.
+//
+// If the pod is evicted in that time, the kubelet finds no container and writes a new
+// end into State: exit code 137 with the reason ContainerStatusUnknown. The container
+// did not report that end, so it does not hide that the runner had no proof.
 func lastEnd(cs *corev1.ContainerStatus) *corev1.ContainerStateTerminated {
-	if cs.State.Terminated != nil {
-		return cs.State.Terminated
+	end, before := cs.State.Terminated, cs.LastTerminationState.Terminated
+	if end == nil || end.Reason == containerStatusUnknownReason && endedWithoutProof(before) {
+		return before
 	}
-	return cs.LastTerminationState.Terminated
+	return end
 }
 
 // applyEnforcementNotProven keeps the condition SandboxEnforcementNotProven for

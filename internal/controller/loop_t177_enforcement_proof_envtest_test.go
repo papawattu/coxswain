@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -103,6 +104,25 @@ func (l *t177Loop) restarted(state, last *corev1.ContainerState) {
 	l.setAgent(corev1.PodRunning, state)
 	pod := l.getPod()
 	pod.Status.ContainerStatuses[0].LastTerminationState = *last
+	Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+}
+
+// kubeletEnd gives the pod the final status that a real kubelet v1.34.0 wrote for a
+// pod whose agent container had ended with exit code 75. The files are pods of a kind
+// cluster (.samples/t177/kubelet-status), copied byte for byte.
+func (l *t177Loop) kubeletEnd(file string) {
+	GinkgoHelper()
+	data, err := os.ReadFile(filepath.Join("testdata", "t177-"+file+".json"))
+	Expect(err).NotTo(HaveOccurred())
+	captured := &corev1.Pod{}
+	Expect(json.Unmarshal(data, captured)).To(Succeed())
+	Expect(captured.Status.Phase).To(Equal(corev1.PodFailed))
+	cs := agentContainerStatus(captured)
+	Expect(cs).NotTo(BeNil())
+	Expect(cs.State.Terminated.ExitCode).To(BeEquivalentTo(137))
+	pod := l.getPod()
+	pod.Status.Phase, pod.Status.Reason, pod.Status.Message = captured.Status.Phase, captured.Status.Reason, captured.Status.Message
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{*cs}
 	Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 }
 
@@ -502,7 +522,7 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 		}
 
 		DescribeTable("replaces the pod, counts no attempt and says why",
-			func(end func(*t177Loop)) {
+			func(end, evict func(*t177Loop), why string) {
 				l := newT177Loop(nil)
 				end(l)
 				l.expectHeld(l.pass())
@@ -514,7 +534,7 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 				Expect(sandboxGone(l, uid)).To(BeTrue())
 				Expect(l.replaced).To(ConsistOf(And(
 					ContainSubstring("gone-sandbox"), ContainSubstring("Evicted"),
-					ContainSubstring("The node was low on resource: ephemeral-storage."), ContainSubstring("no attempt was used"))))
+					ContainSubstring(why), ContainSubstring("no attempt was used"))))
 				Expect(l.notProven).To(HaveLen(1))
 
 				// The old pod is still there for some time.
@@ -525,8 +545,12 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 				l.expectNotFailed(l.pass())
 				Expect(sandboxUID(l)).NotTo(Equal(uid), "a new Sandbox")
 			},
-			Entry("the end stands in State", noProof),
-			Entry("the end stands in LastTerminationState", waiting),
+			Entry("the end stands in State", noProof, evict, "The node was low on resource: ephemeral-storage."),
+			Entry("the end stands in LastTerminationState", waiting, evict, "The node was low on resource: ephemeral-storage."),
+			// The kubelet gives a container that waits for its restart a new end: 137,
+			// ContainerStatusUnknown.
+			Entry("the real status after an eviction during the restart delay", waiting,
+				func(l *t177Loop) { l.kubeletEnd("evicted-waiting") }, "Usage of EmptyDir volume \"tmp\" exceeds the limit"),
 		)
 
 		It("replaces at most one pod per minute", func() {
@@ -599,7 +623,9 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 			func(set func(*t177Loop)) {
 				l := newT177Loop(nil)
 				set(l)
-				evict(l)
+				if l.getPod().Status.Phase != corev1.PodFailed {
+					evict(l)
+				}
 				l.clock = l.clock.Add(5 * time.Minute)
 				loop := l.pass()
 				Expect(loop.Status.Agent).NotTo(BeNil())
@@ -608,7 +634,11 @@ var _ = Describe("T-177: the runner has no proof that KubeArmor enforces the pol
 				Expect(t177Cond(loop)).To(BeNil())
 			},
 			Entry("evicted during the first proof", func(l *t177Loop) { l.setAgent(corev1.PodRunning, t183Ended(0, "")) }),
-			Entry("evicted during a later proof", func(l *t177Loop) { l.restarted(t183Ended(137, ""), t183Ended(75, "")) }),
+			Entry("evicted while a later proof runs, the real status", func(l *t177Loop) { l.kubeletEnd("evicted-running") }),
+			Entry("stopped by a deadline while a later proof runs, the real status", func(l *t177Loop) { l.kubeletEnd("deadline-running") }),
+			Entry("the kubelet lost the first container", func(l *t177Loop) {
+				l.setAgent(corev1.PodRunning, &corev1.ContainerState{Terminated: t134Terminated("ContainerStatusUnknown", 137, "")})
+			}),
 		)
 
 		It("a valid claim wins", func() {

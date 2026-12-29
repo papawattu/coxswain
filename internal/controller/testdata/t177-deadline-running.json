@@ -1,0 +1,125 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "deadline-running"
+  },
+  "status": {
+    "conditions": [
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:28Z",
+        "observedGeneration": 1,
+        "status": "False",
+        "type": "PodReadyToStartContainers"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:20:38Z",
+        "observedGeneration": 1,
+        "status": "True",
+        "type": "Initialized"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:23Z",
+        "observedGeneration": 1,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "Ready"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:23Z",
+        "observedGeneration": 1,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "ContainersReady"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:20:38Z",
+        "observedGeneration": 1,
+        "status": "True",
+        "type": "PodScheduled"
+      }
+    ],
+    "containerStatuses": [
+      {
+        "allocatedResources": {
+          "cpu": "10m",
+          "memory": "16Mi"
+        },
+        "containerID": "containerd://f02928e151a55a8e0f35fc77c1a46ec5905504f7789a80e56e0d03ff0d3bd63b",
+        "image": "docker.io/library/busybox:1.36",
+        "imageID": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "lastState": {
+          "terminated": {
+            "containerID": "containerd://934e919c2a5c0b1f31a6abb8b9d115cf793deec59f1a7d0533890a08d14e20c7",
+            "exitCode": 75,
+            "finishedAt": "2026-12-29T14:20:39Z",
+            "message": "EnforcementNotProven: test of the pod status",
+            "reason": "Error",
+            "startedAt": "2026-12-29T14:20:39Z"
+          }
+        },
+        "name": "agent",
+        "ready": false,
+        "resources": {
+          "limits": {
+            "memory": "32Mi"
+          },
+          "requests": {
+            "cpu": "10m",
+            "memory": "16Mi"
+          }
+        },
+        "restartCount": 1,
+        "started": false,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://f02928e151a55a8e0f35fc77c1a46ec5905504f7789a80e56e0d03ff0d3bd63b",
+            "exitCode": 137,
+            "finishedAt": "2026-12-29T14:21:28Z",
+            "reason": "Error",
+            "startedAt": "2026-12-29T14:20:40Z"
+          }
+        },
+        "user": {
+          "linux": {
+            "gid": 0,
+            "supplementalGroups": [
+              0,
+              10
+            ],
+            "uid": 0
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/t",
+            "name": "tmp"
+          }
+        ]
+      }
+    ],
+    "hostIP": "172.18.0.3",
+    "hostIPs": [
+      {
+        "ip": "172.18.0.3"
+      }
+    ],
+    "message": "Pod was active on the node longer than the specified deadline",
+    "observedGeneration": 1,
+    "phase": "Failed",
+    "podIP": "10.244.69.91",
+    "podIPs": [
+      {
+        "ip": "10.244.69.91"
+      }
+    ],
+    "qosClass": "Burstable",
+    "reason": "DeadlineExceeded",
+    "startTime": "2026-12-29T14:20:38Z"
+  }
+}

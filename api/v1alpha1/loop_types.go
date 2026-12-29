@@ -2057,6 +2057,14 @@ const (
 	// (I279): the operator stops the sandbox then, so the condition no longer
 	// applies. Surfacing only: the sandbox already fails closed.
 	SandboxFenceNotReadyCondition = "SandboxFenceNotReady"
+	// SandboxEnforcementNotProvenCondition (ADR-0017) is True while the agent is
+	// held because nothing showed that KubeArmor enforces the exec and files lists
+	// of the policy on its container. Reason NoRefusal: the runner tried until its
+	// limit, and the kubelet starts it again. Reason ProofPathAllowed: a list allows
+	// the path that the runner tries, so there can be no proof. It returns to False
+	// with reason Proven, PodGone (the pod is gone or replaced), PolicyChanged, or
+	// SandboxStopped (the Loop is Paused or terminal). It does not fail the Loop.
+	SandboxEnforcementNotProvenCondition = "SandboxEnforcementNotProven"
 
 	// WorkspaceCloneFailedCondition (I284 / D146 (a)) signals that the clone
 	// Job (<loop>-clone) — which runs the FIRST git clone of the workspace

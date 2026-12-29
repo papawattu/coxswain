@@ -114,6 +114,14 @@ starts its clock a little later than the kubelet records the start.
 A container that has run for a shorter time, without a claim, is no decision. The
 condition stays as it is.
 
+**An evicted pod.** The kubelet never starts a container of a Failed pod again, for example
+after an eviction. So the operator deletes the Sandbox when all three are true: the pod phase
+is Failed, the last end of the agent container has the exit code of "no proof", and there is no
+valid claim. The next pod does its own proof. No harness ran, so this counts no attempt. One
+Warning Event `HeldSandboxReplaced` for each replaced pod gives the reason and the message of
+the kubelet, so that a fault of the node is not hidden behind "no proof". The operator replaces
+only a pod that is at least one minute old. So there is at most one replacement per minute.
+
 **Budget and stall.** The wait counts as active time for `spec.budget.maxWallClock`
 (`internal/controller/loop_p2d_budget.go:174-190`). `SandboxFenceNotReady` does the
 same today. So with `onExceeded: Fail` a held Loop can end as Failed, with reason
@@ -293,6 +301,9 @@ alerts per second. So the check does not make KubeArmor drop alerts of the agent
 
 ## Limits of this design
 
+- **An eviction during the first proof.** Such a runner has no exit code of "no proof" yet, and
+  the operator cannot tell this from an eviction during the work. It counts as a failed
+  attempt, like any eviction. After three attempts the Loop fails.
 - **Only the start.** The proof does not see KubeArmor stop later, or lose its rules
   while the harness runs. T-173 measures what happens then.
 - **A policy with both lists.** KubeArmor can refuse the start of the proof file

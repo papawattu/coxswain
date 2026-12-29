@@ -63,6 +63,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -434,7 +435,8 @@ const malformedClaimText = "agent container terminated with a malformed claim"
 // agentTerminatedForClaim returns the agent container's termination when it is
 // TERMINATED in the pod's live status (cs.State.Terminated — the same state
 // readPhaseClaimFromTerminationMessage reads when the container is done) and
-// left no valid claim, and nil otherwise. The
+// left no valid claim, and nil otherwise. A runner that ended without an
+// enforcement proof is nil too: the kubelet starts it again (ADR-0017). The
 // gate uses the live state only: a restarted-and-RUNNING agent that still
 // carries a stale empty LastTerminationState (the OOMKill -> restart ->
 // recovering sequence seen on cox-builder-1-t-22-1) is NOT a terminated agent
@@ -447,29 +449,29 @@ const malformedClaimText = "agent container terminated with a malformed claim"
 // the caller keeps the requeue. So does a termination that carries a valid
 // claim: this is a second read of the pod, and a restarted container can end
 // properly after the first one (T-134). The next pass reads that claim.
-func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv1alpha1.Loop) *corev1.ContainerStateTerminated {
+func (r *LoopReconciler) agentTerminatedForClaim(ctx context.Context, loop *coxv1alpha1.Loop) (*corev1.ContainerStateTerminated, *corev1.Pod) {
 	reader := r.apiReader
 	if reader == nil {
 		if r.Client == nil {
-			return nil
+			return nil, nil
 		}
 		reader = r
 	}
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
-		return nil
+		return nil, nil
 	}
 	cs := agentContainerStatus(pod)
 	if cs == nil || cs.State.Terminated == nil {
-		return nil
+		return nil, nil
 	}
 	if pod.DeletionTimestamp != nil {
-		return nil // deleted after deletedSandboxPodStep read it: the next pass decides
+		return nil, nil // deleted after deletedSandboxPodStep read it: the next pass decides
 	}
-	if _, err := parsePhaseClaim(cs.State.Terminated.Message); err == nil {
-		return nil
+	if hasPhaseClaim(cs.State.Terminated) || endedWithoutProof(cs.State.Terminated) {
+		return nil, nil
 	}
-	return cs.State.Terminated
+	return cs.State.Terminated, pod
 }
 
 // agentMemoryAdvice says what to do about an agent container that the kernel
@@ -502,14 +504,14 @@ func (r *LoopReconciler) agentMemoryAdvice(loop *coxv1alpha1.Loop, reason string
 // status was mutated (the caller folds this into its `changed` flag). It is a
 // helper extracted from advancePhaseFromClaim to keep that function under the
 // gocyclo 30 limit; the no-requeue terminal return stays in the caller.
-func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, term *corev1.ContainerStateTerminated, claimErr string) bool {
+func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, pod *corev1.Pod, term *corev1.ContainerStateTerminated, claimErr string) bool {
 	msg := malformedClaimText + " ("
 	if term.Reason != "" {
 		msg += "reason " + term.Reason + ", "
 	}
 	msg += fmt.Sprintf("exit %d): ", term.ExitCode) +
 		truncate(200, strings.TrimPrefix(claimErr, malformedClaimText+": "))
-	if advice := r.agentMemoryAdvice(loop, term.Reason); advice != "" {
+	if advice := cmp.Or(r.agentMemoryAdvice(loop, term.Reason), oldRunnerAdvice(pod, term.ExitCode)); advice != "" {
 		msg += "; " + advice
 	}
 	return r.failLoopForSandbox(loop, msg)
@@ -899,13 +901,15 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		loop.Status.Phase == coxv1alpha1.LoopPhaseSucceeded ||
 		loop.Status.Phase == coxv1alpha1.LoopPhaseFailed {
 		holdClearMsg := "the Loop is " + string(loop.Status.Phase) + "; the sandbox is stopped, so this condition no longer applies"
-		if conditionTruePresent(loop, coxv1alpha1.SandboxFenceNotReadyCondition) {
-			setCondition(loop, coxv1alpha1.SandboxFenceNotReadyCondition, metav1.ConditionFalse, "SandboxStopped", holdClearMsg)
-			changed = true
-		}
-		if conditionTruePresent(loop, coxv1alpha1.SandboxNotStartingCondition) {
-			setCondition(loop, coxv1alpha1.SandboxNotStartingCondition, metav1.ConditionFalse, "SandboxStopped", holdClearMsg)
-			changed = true
+		for _, hold := range []string{
+			coxv1alpha1.SandboxFenceNotReadyCondition,
+			coxv1alpha1.SandboxNotStartingCondition,
+			coxv1alpha1.SandboxEnforcementNotProvenCondition,
+		} {
+			if conditionTruePresent(loop, hold) {
+				setCondition(loop, hold, metav1.ConditionFalse, "SandboxStopped", holdClearMsg)
+				changed = true
+			}
 		}
 		return false, changed, ""
 	}
@@ -970,8 +974,8 @@ func (r *LoopReconciler) advancePhaseFromClaim(ctx context.Context, loop *coxv1a
 		// stable; the bug seen on cox-builder-1-t-22-1: exit 0 with an empty
 		// claim left the Loop in Implementing, requeueing every few seconds,
 		// no condition, no retry path).
-		if term := r.agentTerminatedForClaim(ctx, loop); term != nil {
-			r.failClosedTerminatedClaim(loop, term, cerr.Error())
+		if term, pod := r.agentTerminatedForClaim(ctx, loop); term != nil {
+			r.failClosedTerminatedClaim(loop, pod, term, cerr.Error())
 			// T-24: terminal. A Terminated agent's malformed claim is STABLE
 			// (the container will not write a new one until the pod is
 			// recreated), so there is nothing to requeue for — requeueing here
@@ -1429,6 +1433,9 @@ func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alph
 		changed = true
 	}
 	if r.applySandboxFenceNotReady(ctx, loop) {
+		changed = true
+	}
+	if r.applyEnforcementNotProven(ctx, loop) {
 		changed = true
 	}
 	return false, changed, deletedPending
@@ -2001,9 +2008,9 @@ func (r *LoopReconciler) sandboxFailure(ctx context.Context, loop *coxv1alpha1.L
 	// The agent container terminated WITHOUT a valid claim: this is the
 	// failure the F6 check is for (the claim reader already returned nothing
 	// or a malformed claim). Surface the container's termination evidence.
-	term := agent.State.Terminated
-	if term == nil {
-		term = agent.LastTerminationState.Terminated
+	term := lastEnd(agent)
+	if endedWithoutProof(term) {
+		return nil, nil // no harness ran: replaceEvictedHeldPod replaces the pod
 	}
 	// The pod-level status carries the KUBELET's word for the failure — on
 	// an eviction the kubelet sets pod.status.reason="Evicted" and
@@ -2038,7 +2045,7 @@ func (r *LoopReconciler) sandboxFailure(ctx context.Context, loop *coxv1alpha1.L
 		exitCode:   term.ExitCode,
 		message:    message,
 		podFailed:  true,
-		advice:     r.agentMemoryAdvice(loop, reason),
+		advice:     cmp.Or(r.agentMemoryAdvice(loop, reason), oldRunnerAdvice(pod, term.ExitCode)),
 	}, nil
 }
 

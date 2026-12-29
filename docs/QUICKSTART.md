@@ -806,31 +806,50 @@ kubectl --context kind-coxswain-ref get nodes -w
 curl -sfSL https://raw.githubusercontent.com/kubearmor/kubearmor-client/main/install.sh | \
   sudo bash -s -- -b /usr/local/bin v1.4.9
 
-# KubeArmor v1.7.5 with BPF-LSM enforcement + network/process/file viz
-sudo karmor install -b all --viz process,file,network --tag v1.7.5
+# The KubeArmor operator, pinned. --skip-deploy: karmor prints its own
+# configuration and does not apply it; the next command applies ours.
+karmor install --operator-tag v1.7.8 --skip-deploy
+
+# Our configuration: the pinned images, block posture, visibility, the log on
+# stdout, and a memory limit of 2Gi for each KubeArmor agent
+kubectl apply -f config/kubearmor/kubearmorconfig.yaml
+
+# Verify: the pinned images, and memory 2Gi for each kubearmor-bpf-... pod
+kubectl -n kubearmor get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image,MEMORY:.spec.containers[0].resources.limits.memory,READY:.status.containerStatuses[0].ready'
 
 # Verify the enforcer is BPF-LSM
 karmor probe
 # Expected: "Active LSM: BPFLSM" and node label kubearmor.io/enforcer: bpf
+
+# KubeArmor labels the control-plane node too, but its agent cannot run there
+# (the node is tainted). The label then holds every Loop with NodeNotEnforcing,
+# so remove it. Do this again after each restart of the KubeArmor operator.
+kubectl get nodes -l kubearmor.io/enforcer=bpf
+kubectl label node coxswain-ref-control-plane kubearmor.io/enforcer-
 ```
 
-KubeArmor's agents default to `logPath=none`, which sends alerts over gRPC only
-and writes nothing to the agent pod's stdout. coxswain's relay reads exactly
-that stdout, so without this patch the blocked-action count and the audit trail
-stay empty:
+`hack/install-kubearmor.sh <kubectl context>` does the first two steps and
+waits until every agent is Ready.
 
-Apply this patch once, **before any Loop runs**: it rolls the agent DaemonSet
-(the same agent restart that the "Known limitations" section warns against —
-never restart the KubeArmor agent while Loops run), and `Makefile:433` notes
-"A post-install config edit + agent rollout-restart is also host-disruptive: on
-kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge
-the node's BPF subsystem (see ADR-0007, findings)."
+**Why the operator is pinned.** Without `--operator-tag`, karmor installs the
+operator `:stable`, and the memory limit of the agent changes when that tag
+moves. v1.7.5 of the operator sets no limit, v1.7.6 to v1.7.8 set 600Mi. Only
+v1.7.8 and later let you choose the value. karmor always takes the newest
+release of the KubeArmor Helm chart and has no flag to pin it.
+
+**Why 2Gi.** When KubeArmor is killed for its memory use, the `exec`, `files`
+and DNS lists of an AgentPolicy do not hold until it is back. See
+[OPERATOR.md](OPERATOR.md#the-memory-limit-of-kubearmor).
+
+The configuration sets `LOGPATH=stdout`. KubeArmor's own default sends alerts
+over gRPC only. Coxswain reads the stdout of the agent, so without this setting
+the count of blocked actions and the audit trail stay empty.
+
+Apply the configuration **before any Loop runs**, and do not change it while
+Loops run. A change restarts the KubeArmor agent on every node (see "Known
+limitations").
 
 ```bash
-# Point the KubeArmor agent pods at stdout (the KubeArmor operator reads
-# LOGPATH from the agent's environment and rolls the DaemonSet)
-kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"globalEnv":[{"name":"LOGPATH","value":"stdout"}]}}'
-
 # Verify: the agent log's "Final Configuration" line shows the applied value
 kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | grep 'Final Configuration' | grep -o 'LogPath:[a-z]*' | sort -u
 # Expected: LogPath:stdout
@@ -1186,7 +1205,7 @@ blocked-egress and egress-proxy SNI logs) is under
 | kindest/node  | v1.34.0 | `kindest/node:v1.34.0`, passed with `--image` |
 | kubectl       | v1.34.0 | `dl.k8s.io` (client) |
 | Calico        | v3.30.1 | `projectcalico/calico/manifests/calico.yaml` |
-| KubeArmor     | v1.7.5  | `karmor install --tag v1.7.5` |
+| KubeArmor     | agent v1.7.5, operator and controller v1.7.8, relay v1.5.0 | `config/kubearmor/kubearmorconfig.yaml`; the operator with `karmor install --operator-tag v1.7.8` |
 | karmor CLI    | v1.4.9  | `kubearmor/kubearmor-client/main/install.sh` |
 | agent-sandbox | v1.0.4  | release `sandbox.yaml`; Deployment `agent-sandbox-controller` (the original VM proof ran v0.5.2) |
 

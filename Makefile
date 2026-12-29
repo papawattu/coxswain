@@ -291,13 +291,10 @@ CALICO_VERSION ?= v3.30.1
 CALICO_MANIFEST ?= https://raw.githubusercontent.com/projectcalico/calico/$(CALICO_VERSION)/manifests/calico.yaml
 CALICO_CLUSTER ?= coxswain-calico
 CALICO_IP_POOL ?= 10.244.0.0/16
-# KubeArmor install posture flags: block for file/network/capabilities (the exec
-# allowlist's block-vs-audit is gated on defaultFilePosture, NOT spec.action) +
-# process visibility (needed for the process rules to be visible/evaluated).
-# These are passed to `karmor install` so the posture is in the KubeArmorConfig
-# BEFORE the node agent starts — see the finding below why it must NOT be a
-# post-install edit + agent restart.
-KUBEARMOR_POSTURE_FLAGS ?= -b all --viz process,file,network
+# The KubeArmor posture, images and memory limit are in
+# config/kubearmor/kubearmorconfig.yaml (T-208). They must be there BEFORE the
+# node agent starts — see the finding below why it must NOT be a post-install
+# edit + agent restart.
 AGENT_SANDBOX_MANIFEST ?= https://github.com/kubernetes-sigs/agent-sandbox/releases/download/$(AGENT_SANDBOX_VERSION)/sandbox.yaml
 # The controller image the release manifest references (pre-loaded into the
 # kind node so an offline host doesn't depend on the node reaching
@@ -560,16 +557,9 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 		|| echo "(could not pre-load $(AGENT_SANDBOX_CONTROLLER_IMAGE); the node will pull it)"
 	@echo "Waiting for the agent-sandbox controller to be ready..."
 	kubectl rollout status deploy/agent-sandbox-controller -n agent-sandbox-system --timeout=120s
-	@echo "Installing KubeArmor $(KUBEARMOR_VERSION) via the pinned karmor CLI..."
-	@mkdir -p bin
-	@command -v bin/karmor >/dev/null 2>&1 || \
-		curl -sfL "https://github.com/kubearmor/kubearmor-client/releases/download/v1.4.9/karmor_1.4.9_linux_amd64.tar.gz" \
-		| tar xz -C bin
-	@bin/karmor install $(KUBEARMOR_POSTURE_FLAGS) --tag $(KUBEARMOR_VERSION) || \
-		{ echo "KubeArmor install failed (needs --tag $(KUBEARMOR_VERSION), the v-prefix is mandatory for Docker Hub tags)"; exit 1; }
-	@echo "KubeArmor $(KUBEARMOR_VERSION) installed (BPF-LSM enforcer)."
+	@bash hack/install-kubearmor.sh "$$(kubectl config current-context)"
 	@echo "Verifying the KubeArmor default posture is block (BPF-LSM exec/whitelist enforcement)."
-	@echo "The posture is set via karmor install flags ($(KUBEARMOR_POSTURE_FLAGS)), NOT by editing the config + restarting the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so block must be in place before the agent first starts. A post-install config edit + agent rollout-restart is also host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
+	@echo "The posture is set in config/kubearmor/kubearmorconfig.yaml, NOT by editing the config + restarting the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so block must be in place before the agent first starts. A post-install config edit + agent rollout-restart is also host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
 		&& KA_NS=$$(kubectl get configmap -A --no-headers 2>/dev/null | awk '$$2=="kubearmor-config"{print $$1; exit}') \
 		&& [ -n "$$KA_NS" ] \
 		&& FP=$$(kubectl -n "$$KA_NS" get configmap kubearmor-config -o jsonpath='{.data.defaultFilePosture}' 2>/dev/null) \
@@ -577,7 +567,7 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 		&& echo "   defaultFilePosture=$$FP visibility=$$VP" \
 		&& [ "$$FP" = "block" ] \
 		&& case "$$VP" in *process*) true;; *) echo "process visibility missing"; false;; esac \
-		|| { echo "Posture is not block (defaultFilePosture=$$FP): a disallowed exec would be logged but allowed. Check KUBEARMOR_POSTURE_FLAGS."; exit 1; }
+		|| { echo "Posture is not block (defaultFilePosture=$$FP): a disallowed exec would be logged but allowed. Check config/kubearmor/kubearmorconfig.yaml."; exit 1; }
 	@echo "Building the proxy stand-in image and loading it into the kind node..."
 	$(MAKE) proxy-build
 	$(KIND) load docker-image "$(PROXY_IMG)" --name $(KIND_CLUSTER)

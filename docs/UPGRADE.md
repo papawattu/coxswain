@@ -1,5 +1,46 @@
 # Upgrade notes
 
+## Pin the KubeArmor operator and set its memory limit (T-208)
+
+Older install steps pinned only the KubeArmor agent. The operator came from the
+tag `:stable`, so your cluster can have a memory limit of 600Mi for the agent,
+or none. 600Mi is too low: two busy Loops got KubeArmor killed again and again,
+and then the `exec`, `files` and DNS lists do not hold. See "The memory limit
+of KubeArmor" in [OPERATOR.md](OPERATOR.md).
+
+**Check** what you have:
+
+```sh
+kubectl -n kubearmor get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image,MEMORY:.spec.containers[0].resources.limits.memory'
+```
+
+Nothing to do if no image has the tag `:stable` or `:latest`, and each
+`kubearmor-bpf-...` pod has `2Gi`.
+
+**Change it.** This restarts KubeArmor on every node, and the lists do not hold
+in that time. So pause the Loops first.
+
+1. Pause every running Loop: `kubectl cox pause <loop> -n <namespace>`.
+2. Install the pinned operator. It needs karmor v1.4.9:
+   `karmor install --operator-tag v1.7.8 --skip-deploy`.
+3. Compare our configuration with yours. It replaces your values, for example
+   `defaultVisibility`:
+   `kubectl diff -f config/kubearmor/kubearmorconfig.yaml`.
+4. Apply it: `kubectl apply -f config/kubearmor/kubearmorconfig.yaml`.
+5. Run the check again until every `kubearmor-bpf-...` pod is there with `2Gi`.
+   Then wait one more minute: KubeArmor is Ready up to 30 seconds before the
+   lists hold.
+6. The new operator labels the nodes again. If a control-plane node is tainted,
+   KubeArmor cannot run there, and the label holds every Loop
+   (`PolicyEnforced=False`, `NodeNotEnforcing`). List the labelled nodes:
+   `kubectl get nodes -l kubearmor.io/enforcer=bpf`. Remove the label from each
+   node that has no `kubearmor-bpf-...` pod:
+   `kubectl label node <node> kubearmor.io/enforcer-`.
+7. Start the Loops again: `kubectl cox resume <loop> -n <namespace>`.
+
+On kernel 6.1 a stop of the KubeArmor agent can hang and block the node until a
+reboot (ADR-0007, F2). Change one cluster at a time, and not while you need it.
+
 ## A hold for a wrong configuration stops the agent (T-191)
 
 The operator holds a Loop while its configuration is wrong, for example when a

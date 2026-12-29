@@ -102,7 +102,7 @@ kind get clusters | grep -qx "$KIND_CLUSTER" || { echo "kind cluster $KIND_CLUST
 
 echo "==> KubeArmor installed?"
 $KUBECTL get pods -n kubearmor >/dev/null 2>&1 || { echo "KubeArmor not installed in $KIND_CLUSTER"; exit 1; }
-echo "   (karmor install --tag ${KUBEARMOR_VERSION} — pinned in make kind-up)"
+echo "   (hack/install-kubearmor.sh — run by make kind-up)"
 
 echo "==> KubeArmor default posture is block? (required for exec blocking)"
 # KubeArmor v1.7.5's BPF-LSM exec block/audit toggle is driven by defaultFilePosture

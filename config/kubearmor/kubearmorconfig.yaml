@@ -1,0 +1,52 @@
+# The KubeArmor setup that Coxswain is tested with (T-208). Apply it with
+# hack/install-kubearmor.sh, or by hand as in docs/QUICKSTART.md.
+#
+# The KubeArmor operator must be v1.7.8 or later: an older one ignores
+# kubearmorImage.resources, and the API server drops the field.
+apiVersion: operator.kubearmor.com/v1
+kind: KubeArmorConfig
+metadata:
+  name: kubearmorconfig-default
+  namespace: kubearmor
+  labels:
+    app.kubernetes.io/name: kubearmorconfig
+    app.kubernetes.io/instance: kubearmorconfig-default
+    app.kubernetes.io/part-of: kubearmoroperator
+spec:
+  # Block must be set before the agent starts for the first time: KubeArmor
+  # decides by defaultFilePosture if the exec allowlist blocks or only audits.
+  defaultFilePosture: block
+  defaultNetworkPosture: block
+  defaultCapabilitiesPosture: block
+  defaultVisibility: process,file,network
+  # The same values that "karmor install" sets.
+  alertThrottling: true
+  maxAlertPerSec: 10
+  throttleSec: 30
+  # Coxswain counts the blocked actions from the stdout of the agent.
+  globalEnv:
+    - name: LOGPATH
+      value: stdout
+  kubearmorImage:
+    image: kubearmor/kubearmor:v1.7.5
+    imagePullPolicy: Always
+    # When KubeArmor is killed for its memory use, the exec, files and DNS
+    # lists of an AgentPolicy do not hold until it is back. Two Loops that open
+    # files as fast as they can need about 1.1 GiB. 600Mi (the default of the
+    # operator) and 1Gi were not enough.
+    resources:
+      limits:
+        cpu: 400m
+        memory: 2Gi
+      requests:
+        cpu: 50m
+        memory: 50Mi
+  kubearmorInitImage:
+    image: kubearmor/kubearmor-init:v1.7.5
+    imagePullPolicy: Always
+  kubearmorControllerImage:
+    image: kubearmor/kubearmor-controller:v1.7.8
+    imagePullPolicy: Always
+  kubearmorRelayImage:
+    image: kubearmor/kubearmor-relay-server:v1.5.0
+    imagePullPolicy: Always

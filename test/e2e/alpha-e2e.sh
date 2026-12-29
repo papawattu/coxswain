@@ -431,22 +431,11 @@ log agent-sandbox "Ready"
 # another KubeArmor agent). Only the BPF-LSM facts (the A1/D52 reads) are
 # asserted below: the node label + the Ready BPF agent pod.
 if [ "$CLUSTER_EXISTS" = "0" ]; then
-	KUBEARMOR_VERSION="v1.7.5"
-	KARMOR="$ROOT/bin/karmor"
-	mkdir -p "$ROOT/bin"
-	if [ ! -x "$KARMOR" ]; then
-		log kubearmor "pinning the karmor CLI (karmor_1.4.9) to bin/karmor"
-		curl -sfL "https://github.com/kubearmor/kubearmor-client/releases/download/v1.4.9/karmor_1.4.9_linux_amd64.tar.gz" \
-			| tar xz -C "$ROOT/bin" || die "karmor download failed"
-	fi
-	# karmor 1.4.9 has no --context flag: install into the CURRENT kubectl
-	# context (set to the fresh cluster for the duration, then restored).
-	PREV_CTX="$(kubectl config current-context 2>/dev/null || echo "")"
-	kubectl config use-context "$CTX" >/dev/null 2>&1 || true
-	"$KARMOR" install -b all --viz process,file,network --tag "$KUBEARMOR_VERSION" \
-		>"$EVIDENCE/kubearmor-install.log" 2>&1 || { kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true; tail -20 "$EVIDENCE/kubearmor-install.log"; die "KubeArmor install failed (see $EVIDENCE/kubearmor-install.log)"; }
-	kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true
-	log kubearmor "KubeArmor $KUBEARMOR_VERSION installed (BPF-LSM, block posture)"
+	# The pins (operator, agent, controller, relay) and the memory limit of the
+	# agent are in the script and in config/kubearmor/kubearmorconfig.yaml (T-208).
+	bash "$ROOT/hack/install-kubearmor.sh" "$CTX" >"$EVIDENCE/kubearmor-install.log" 2>&1 ||
+		{ tail -20 "$EVIDENCE/kubearmor-install.log"; die "KubeArmor install failed (see $EVIDENCE/kubearmor-install.log)"; }
+	log kubearmor "KubeArmor installed (BPF-LSM, block posture)"
 else
 	log kubearmor "KubeArmor already present on the existing cluster (NOT re-installed — ADR-0007 F2: one agent, the existing one)"
 fi

@@ -94,6 +94,7 @@ and became its own fix task (the slice with the same ID).
   Update 2026-12-17: closed — the homelab operator upgrade happened
   2026-12-12 (homelab#173, A0.2 step 3) and the A0.2 probe run on the
   upgraded operator Succeeded.
+  Update 2026-12-29: confirmed on v0.3.11 (T-126, run below).
 
 ### T-27 — agent memory fixed at 512Mi; compiling the controller is OOMKilled
 
@@ -110,6 +111,7 @@ and became its own fix task (the slice with the same ID).
   Update 2026-12-17: closed — the homelab operator upgrade happened
   2026-12-12 (homelab#173, `--runner-limits=memory=2Gi,cpu=1`); the
   controller compiled in-Loop without OOMKill on the A0.2 probe.
+  Update 2026-12-29: confirmed on v0.3.11 with 4Gi and 1 CPU (T-126, run below).
 
 ### T-28 — a planning run at the 25-step limit restarts forever, no attempt cap
 
@@ -188,7 +190,8 @@ checks exit 0), and found the defect below.
   `tmpSizeLimit`, used by `workspacePVCSpec` and so by the checkpoint
   restore path.
 - **Status:** fixed by T-68 (#639, `8d00dc9`; `spec.workspace.sizeLimit`),
-  released in v0.3.10.
+  released in v0.3.10. Confirmed on v0.3.11 (2026-12-29, T-126, run below):
+  the workspace held 1.2 GiB of build files alone, with `sizeLimit: 4Gi`.
 
 ### Each Loop round opens a new PR instead of updating the open one
 
@@ -581,9 +584,70 @@ Evidence: `.samples/t131/README.md` (not committed).
   limit in the tool output; (2) make the limit configurable, with a default that
   a cold build of this repo fits in; (3) name `OOMKilled` in the Loop's
   `Failed` message when the pod status has it.
-- **Status:** fixed on `main`, not yet in a release. The time limit
+- **Status:** fixed, released in v0.3.11. T-126 (run below) shows the time
+  limit in a Loop; no command there hit the memory limit. The time limit
   (2026-12-27): T-133 merged as #723 (`e04f5e5`); the default is 300 s,
   `spec.loop.shellTimeoutSeconds` changes it, and the tool output names the limit.
   The memory kill (2026-12-28): T-134 merged as #728
   (`842c2cd`); the `Failed` message names `OOMKilled` and
   says what to do.
+
+## Run 2026-12-29: A0.2 step 4 again, on v0.3.11 (T-126)
+
+One Loop on the homelab operator at v0.3.11 (`629aa9a`) with a real goal on this
+repo: a test for the refused names of the DNS forwarder (the second point of
+T-217). It Succeeded in the first iteration and opened draft PR #790.
+
+- **The limits are gone.** In the sandbox, `go build ./internal/controller/` and
+  `go vet ./internal/controller/` passed (`result.json`, steps 14 and 15). The
+  verify Job passed `go build ./...`, `go vet ./internal/controller/` and two
+  `go test` checks.
+- **Plan gate.** `approval.mode: Manual`. The product-owner rejected the first
+  plan with a reason and approved the second one by its SHA-256.
+- **Use.** 35 model requests, 334,773 tokens, 41m50s of active time of 3h. The
+  agent had 1 CPU, 4Gi of memory and 4Gi for `/tmp`.
+- **Network.** The namespace had a NetworkPolicy without allow rules. Clone,
+  egress proxy, model, verify and delivery worked with it.
+- **Time limit.** Three commands of the agent reached the 300 s limit of the
+  runner. Each time the output named the limit, and the agent went on in smaller
+  steps. The Go cache kept the finished parts.
+- **Verify disk.** The first verify pod was evicted: `go build ./...` and
+  `go vet` together used more than `spec.verify.tmpSizeLimit: 4Gi`. The operator
+  gave a `VerifyInfraRetry` Event with the reason, and the second pod passed with
+  the same limit. A check list like this one needs more than 4Gi to be safe.
+- **Evidence:** `.samples/dogfood-dt-20261229-224548/` (not committed). A first
+  Loop, `.samples/dogfood-dnstest-20261229-221006/`, was stopped before the
+  approval because of T-126-D1.
+
+### T-126-D1 — a Loop with long names cannot use its proxies
+
+- **Symptom:** the agent cannot resolve the name of its egress proxy, so no Go
+  module can be downloaded. The Loop shows only `PolicyBlocked=True`.
+- **Root cause:** KubeArmor v1.7.5 refuses an allowed DNS name of 64 or more
+  characters. Measured on kind: 63 characters work, 64 do not. The name
+  `<loop>-egress-proxy.<namespace>.svc.cluster.local` had 70.
+- **Slice:** T-220.
+- **Workaround:** keep the names of the Loop and of the namespace together at 31
+  characters or fewer.
+- **Status:** open.
+
+### T-126-D2 — the agent cannot fetch a module that is not in `go.sum`
+
+- **Symptom:** `go mod download` of a new module ends with `open
+  /go/pkg/sumdb/sum.golang.org/latest: no such file or directory`.
+- **Root cause:** the agent container has no `GOPATH` below `/tmp`, and the root
+  file system is read-only. With `GOPATH` below `/tmp` the same command passes.
+  The verify Job sets it already.
+- **Slice:** T-222.
+- **Status:** open. Modules that are in `go.sum` are not affected.
+
+### T-126-D3 — git does not trust `/workspace` in the agent's shell
+
+- **Symptom:** `git status` ends with `detected dubious ownership in repository at
+  '/workspace'`. `go build ./...` ends with `error obtaining VCS status`.
+- **Root cause:** root owns the mount point of the volume, and the agent runs as
+  65532. The runner passes `safe.directory` to its own git calls
+  (`runner/phase.go`), but the agent's shell does not have it.
+- **Slice:** T-223.
+- **Workaround:** the agent used `-buildvcs=false`.
+- **Status:** open.

@@ -102,7 +102,10 @@ func TestT198RescreenReadsOnceMore(t *testing.T) {
 // own check.
 func TestT198RescreenDeletesASecretWhoseTextDoesNotFitItsName(t *testing.T) {
 	secret := "password: " + "hunter2" + " in config/dev/env"
-	for name, text := range map[string]string{"one line": secret, "more than one line": "see config/dev/env\n" + secret + "\n"} {
+	for name, text := range map[string]string{
+		"one line":           secret,
+		"more than one line": "see config/dev/env\n" + secret + "\n",
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			other := "another lesson about config/dev/env"
@@ -220,9 +223,9 @@ func TestT198TwoWritersKeepEveryLesson(t *testing.T) {
 			}
 			done <- n
 		}()
-		var lessons []string
+		lessons := make([]string, 0, 5)
 		for i := range 5 {
-			lessons = append(lessons, fmt.Sprintf("Lesson %d of round %d: internal/cli/memory.go needs go vet before the tests", i, round))
+			lessons = append(lessons, fmt.Sprintf("Lesson %d of round %d: internal/cli/memory.go needs go vet", i, round))
 		}
 		if ok, why := memorywrite.Screen(lessons); len(ok) != len(lessons) {
 			t.Fatalf("control: the lessons must pass the rules: %q", why)

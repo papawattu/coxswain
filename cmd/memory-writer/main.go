@@ -793,7 +793,8 @@ func rescreenExisting(dir string) ([]string, error) {
 				pattern = m.secret
 			}
 			if pattern == "" {
-				audit = append(audit, fmt.Sprintf("kept %s the text (%d bytes) does not fit the file name", m.name[:shaPrefixLen], len(data)))
+				audit = append(audit, fmt.Sprintf("kept %s the text (%d bytes) does not fit the file name",
+					m.name[:shaPrefixLen], len(data)))
 				continue
 			}
 			reason = "secret: " + pattern

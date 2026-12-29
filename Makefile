@@ -123,6 +123,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	$(MAKE) image-args-test
 	@# F21: the RWX-storage script's execution test (real script, stubbed kubectl).
 	$(MAKE) rwx-storage-test
+	@# T-171: the deploy block of the D38 e2e keeps the operator's image and arguments (real block, stubbed kubectl).
+	$(MAKE) d38-deploy-test
 	@# S10: the agent-matrix lab script's execution test (real probe and verdict functions, stubbed kubectl/docker).
 	$(MAKE) agent-matrix-lab-test
 	@# I290: the shell guard's execution test (real guard, fixture tree in a temp dir).
@@ -440,6 +442,10 @@ verify-cni: ## D38 preflight: check the CURRENT cluster's CNI polices pod -> hos
 .PHONY: d38-probe-selftest
 d38-probe-selftest: ## F51b execution test: the D38 e2e's python probe + assert_blocked blocks, run verbatim with stubbed sockets (no cluster, no docker).
 	@bash test/e2e/d38-probe-selftest.sh
+
+.PHONY: d38-deploy-test
+d38-deploy-test: kustomize ## T-171 execution test: the D38 e2e's deploy block, run as it is with a stubbed kubectl (no cluster, no docker).
+	@KUSTOMIZE="$(KUSTOMIZE)" bash hack/d38-deploy-test.sh
 
 .PHONY: d38-cni-e2e
 d38-cni-e2e: d38-probe-selftest kind-calico-up ## D38: run the enforcing-CNI network e2e (pinned to --context kind-coxswain-calico).

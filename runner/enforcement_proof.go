@@ -139,6 +139,9 @@ func (p enforcementProof) run(ctx context.Context) (report string, err error) {
 				s.after = p.now().Sub(begin)
 			}
 		}
+		if ctx.Err() != nil { // the pod was deleted during the tries
+			return "", ctx.Err()
+		}
 		if !slices.ContainsFunc(states, func(s proofState) bool { return !s.proven }) {
 			return provenReport(states), nil
 		}

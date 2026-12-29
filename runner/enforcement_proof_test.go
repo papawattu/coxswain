@@ -242,6 +242,39 @@ func TestProofTerminationMessage(t *testing.T) {
 	}
 }
 
+// TestProofStopDuringATry: the pod is deleted while the runner tries. The last
+// proof then starts no harness, and the limit gives no "no proof".
+func TestProofStopDuringATry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stop  int // the try in which the stop comes
+		limit time.Duration
+		start func(int) error
+	}{
+		{"with the last proof", 2, time.Minute, refusedFrom(1, nil)},
+		{"at the limit", 3, 100 * time.Millisecond, always(syscall.ENOEXEC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			n := &fakeNode{onStart: func(try int) error {
+				if try == tc.stop {
+					cancel()
+				}
+				return tc.start(try)
+			}}
+			path := filepath.Join(t.TempDir(), "termination")
+			err := n.proof(tc.limit, "exec").prove(ctx, path)
+			if !errors.Is(err, context.Canceled) || n.starts != tc.stop {
+				t.Errorf("error %v after %d tries, want context canceled after %d", err, n.starts, tc.stop)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("a termination message after a stop (%v)", err)
+			}
+		})
+	}
+}
+
 // TestProofWithRealFiles: the answers of the real kernel for files as the operator
 // mounts them, and for files with a wrong mode. KubeArmor is not here, so nothing
 // may count as refused.

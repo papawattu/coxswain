@@ -165,7 +165,7 @@ type CheckpointPolicy string
 
 const (
 	// CheckpointPolicyBestEffort is the default: take a VolumeSnapshot of the
-	// workspace PVC after each successful verify when the cluster can (the
+	// workspace PVC after a verify, passed or failed, when the cluster can (the
 	// VolumeSnapshot CRD exists and the PVC's CSI driver has a
 	// VolumeSnapshotClass). When it cannot (no CRD, or no VolumeSnapshotClass
 	// for the PVC's CSI driver), the operator sets
@@ -1216,12 +1216,12 @@ type ForkOf struct {
 }
 
 // CheckpointStatus is one VolumeSnapshot the operator took of the Loop's
-// workspace PVC after a successful verify (B1, PLAN-BETA). The snapshot
+// workspace PVC after a verify, passed or failed (B1, PLAN-BETA). The snapshot
 // outlives the sandbox pod and is the durability record behind
 // status.checkpoint (the latest).
 type CheckpointStatus struct {
 	// iteration is the iteration the checkpoint was taken at (the iteration
-	// whose verify just succeeded): 0 is the first verify's checkpoint, then
+	// whose verify just finished): 0 is the first verify's checkpoint, then
 	// 2, 3 … (F90).
 	Iteration int `json:"iteration"`
 
@@ -1231,14 +1231,11 @@ type CheckpointStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
-	// milestone is true when the checkpoint is retained beyond the
-	// last-3 window: a milestone is a checkpoint of a SUCCESSFUL verify
-	// (PLAN.md Phase 3: "the last 3 plus all milestone (successful-verify)
-	// checkpoints"). In B1 every checkpoint is taken after a successful
-	// verify, so every checkpoint is a milestone and nothing is GC'd — the
-	// milestone flag is explicit in the API so B2's restore/rollback/fork
-	// can distinguish a plain recent checkpoint from one the user is likely
-	// to want back.
+	// milestone is true when the verify of this checkpoint passed. A failed
+	// verify also writes a checkpoint, which is not a milestone. The cleanup
+	// keeps the last 3 checkpoints, every milestone, and every checkpoint that
+	// a fork still needs (label coxswain.wattu.com/fork-of on the snapshot). It
+	// deletes the others and removes their entries.
 	Milestone bool `json:"milestone"`
 
 	// verifiedCommit is the commit the verify that took this checkpoint passed,
@@ -1430,16 +1427,16 @@ type LoopStatus struct {
 	PausedReason PausedReason `json:"pausedReason,omitempty"`
 
 	// checkpoint is the operator's record of the LATEST checkpoint taken
-	// after a successful verify (B1, PLAN-BETA). nil until the first
-	// successful verify has taken one (or is being taken). It is the restore
+	// after a verify, passed or failed (B1, PLAN-BETA). nil until the first
+	// verify has taken one (or is being taken). It is the restore
 	// point B2's PVC-recovery path reads. Same shape as the entries of
 	// status.checkpoints (the latest entry).
 	// +optional
 	Checkpoint *CheckpointStatus `json:"checkpoint,omitempty"`
 
-	// checkpoints is the status list of every checkpoint the operator has
-	// taken for this Loop (B1, PLAN-BETA). It carries the retention record:
-	// the last 3 plus every milestone (successful-verify) checkpoint; the
+	// checkpoints is the status list of the checkpoints the operator has
+	// taken for this Loop and still keeps (B1, PLAN-BETA): the last 3, every
+	// milestone (a passed verify), and every one that a fork still needs. The
 	// rest are GC'd (their VolumeSnapshots deleted). Written by the operator
 	// only; the agent has no write path (ADR-0004).
 	// +listType=atomic

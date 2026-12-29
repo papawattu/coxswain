@@ -61,38 +61,40 @@ func (c *t148LabelClient) Delete(ctx context.Context, obj client.Object, opts ..
 	return c.Client.Delete(ctx, obj, opts...)
 }
 
+// t148NewCase returns a Loop that is about to record its verify at iteration 0.
+// Its status lists iter-1 and iter-2 (not milestones), then the milestones
+// 3, 5 and 6. The pass that takes iter-0 therefore cleans up iter-1 and iter-2.
+func t148NewCase(name string) (*LoopReconciler, *coxv1alpha1.Loop) {
+	GinkgoHelper()
+	ctx := context.Background()
+	ns := "t148-" + nowSuffix()
+	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+	DeferCleanup(func() {
+		_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+	})
+	b1CreateVSC()
+	Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec:       b1LoopSpec(),
+	})).To(Succeed())
+	r := b1NewReconciler(true, false)
+	s5aDriveToVerifyingWithReconciler(r, ns, name)
+
+	loop := &coxv1alpha1.Loop{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+	for _, it := range []int{1, 2, 3, 5, 6} {
+		loop.Status.Checkpoints = append(loop.Status.Checkpoints, coxv1alpha1.CheckpointStatus{
+			Iteration: it, Name: checkpointName(loop, it), At: metav1.Now(), Milestone: it >= 3})
+	}
+	Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+	b1CreateLoopSnapshots(ctx, loop)
+	s5aVerifyPod(ctx, ns, name, verifyJobName(loop), 0)
+	return r, loop
+}
+
 var _ = Describe("T-148: the retention cleanup keeps a checkpoint that a fork still needs", func() {
 	ctx := context.Background()
 
-	// newCase returns a Loop that is about to record its verify at iteration 0.
-	// Its status lists iter-1 and iter-2 (not milestones), then the milestones
-	// 3, 5 and 6. The pass that takes iter-0 therefore cleans up iter-1 and iter-2.
-	newCase := func(name string) (*LoopReconciler, *coxv1alpha1.Loop) {
-		GinkgoHelper()
-		ns := "t148-" + nowSuffix()
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		DeferCleanup(func() {
-			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
-		})
-		b1CreateVSC()
-		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec:       b1LoopSpec(),
-		})).To(Succeed())
-		r := b1NewReconciler(true, false)
-		s5aDriveToVerifyingWithReconciler(r, ns, name)
-
-		loop := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
-		for _, it := range []int{1, 2, 3, 5, 6} {
-			loop.Status.Checkpoints = append(loop.Status.Checkpoints, coxv1alpha1.CheckpointStatus{
-				Iteration: it, Name: checkpointName(loop, it), At: metav1.Now(), Milestone: it >= 3})
-		}
-		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
-		b1CreateLoopSnapshots(ctx, loop)
-		s5aVerifyPod(ctx, ns, name, verifyJobName(loop), 0)
-		return r, loop
-	}
 	names := func(loop *coxv1alpha1.Loop, iterations ...int) []string {
 		out := make([]string, 0, len(iterations))
 		for _, it := range iterations {
@@ -115,7 +117,7 @@ var _ = Describe("T-148: the retention cleanup keeps a checkpoint that a fork st
 
 	DescribeTable("a labelled snapshot and its entry stay until the label is gone",
 		func(name, value string) {
-			r, loop := newCase(name)
+			r, loop := t148NewCase(name)
 			iter1 := checkpointName(loop, 1)
 			t148SetForkLabel(loop.Namespace, iter1, &value)
 			uid := t143Snapshot(loop.Namespace, iter1).GetUID()
@@ -139,7 +141,7 @@ var _ = Describe("T-148: the retention cleanup keeps a checkpoint that a fork st
 
 	It("a label that is set between the check and the delete protects the snapshot", func() {
 		const name = "t148race"
-		r, loop := newCase(name)
+		r, loop := t148NewCase(name)
 		iter1 := checkpointName(loop, 1)
 		uid := t143Snapshot(loop.Namespace, iter1).GetUID()
 		late := &t148LabelClient{Client: k8sClient, name: iter1}

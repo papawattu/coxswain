@@ -177,6 +177,29 @@ var _ = Describe("T-188: a command that we promise to the user works", func() {
 		Expect(l.pass(3 * time.Hour).Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
 	})
 
+	It("resume, for a Loop that the stall detector paused", func() {
+		ns, name := "t188-st-"+nowSuffix(), "promise"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		spec := s5aLoopSpec()
+		spec.Loop.StallAfter = new(int32(1))
+		spec.Loop.StallAction = coxv1alpha1.StallActionPause
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: spec,
+		})).To(Succeed())
+		r := s5aDriveToVerifying(ns, name)
+		s5aVerifyPod(ctx, ns, name, name+"-verify-1", 1)
+		loop := s5aReconcile(r, ns, name)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
+		Expect(loop.Status.PausedReason).To(Equal(coxv1alpha1.PausedReasonStall))
+
+		l := &t188Loop{key: types.NamespacedName{Namespace: ns, Name: name}}
+		l.annotate(resumeAnnotation, resumeAnnotationTrue)
+		loop = s5aReconcile(r, ns, name)
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
+		Expect(loop.Annotations).NotTo(HaveKey(resumeAnnotation))
+		Expect(s5aReconcile(r, ns, name).Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing))
+	})
+
 	DescribeTable("resume, for a Loop that its budget paused, after the user raised the limit",
 		func(budget *coxv1alpha1.BudgetConfig, raise func(*coxv1alpha1.BudgetConfig), refused bool) {
 			l := newT188Loop(func(s *coxv1alpha1.LoopSpec) {

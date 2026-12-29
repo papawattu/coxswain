@@ -840,6 +840,7 @@ func (r *LoopReconciler) capName(spec *coxv1alpha1.BudgetConfig, tokens, activeS
 // changed.
 func (r *LoopReconciler) fireBudgetExceeded(ctx context.Context, loop *coxv1alpha1.Loop, spec *coxv1alpha1.BudgetConfig, capName string, reason coxv1alpha1.BudgetExceededReason, value string) bool {
 	_ = ctx
+	value += missingProofNote(loop)
 	b := loop.Status.Budget
 	b.Exceeded = true
 	b.ExceededReason = reason

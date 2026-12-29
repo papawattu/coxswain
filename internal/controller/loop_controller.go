@@ -955,11 +955,12 @@ func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1a
 // fenceAndValidate replaces an outdated DNS forwarder (fenceDNS) and then runs
 // validateStep. The order matters: a Loop that validateStep holds must not keep a
 // forwarder that answers every name. An error of fenceDNS does not hide the hold.
-func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool, error) {
+// done is true when the caller must return the result and the error.
+func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (res ctrl.Result, done bool, err error) {
 	fenceErr := r.fenceDNS(ctx, loop)
 	res, held := r.validateStep(ctx, loop)
 	if !held {
-		return ctrl.Result{}, false, fenceErr
+		return ctrl.Result{}, fenceErr != nil, fenceErr
 	}
 	if fenceErr != nil {
 		logf.FromContext(ctx).Error(fenceErr, "Could not replace the DNS forwarder of a held Loop; retrying", "loop", loop.Name)
@@ -1283,7 +1284,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
-	if res, done, err := r.fenceAndValidate(ctx, &loop); done || err != nil {
+	if res, done, err := r.fenceAndValidate(ctx, &loop); done {
 		return res, err
 	}
 

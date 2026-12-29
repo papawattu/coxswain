@@ -105,7 +105,7 @@ func searchForms(name string, searches []string) []string {
 			shorts = append(shorts, short+".")
 		}
 	}
-	var forms []string
+	forms := make([]string, 0, len(shorts)*(1+len(searches)))
 	for _, short := range shorts {
 		forms = append(forms, short)
 		for _, s := range searches {

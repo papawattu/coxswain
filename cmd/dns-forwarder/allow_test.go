@@ -49,7 +49,8 @@ func startRecordingUpstream(t *testing.T) *recordingUpstream {
 		m := new(dns.Msg)
 		m.SetReply(req)
 		if len(req.Question) == 1 && req.Question[0].Qtype == dns.TypeA {
-			m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30}, A: net.IPv4(10, 99, 0, 1)}}
+			hdr := dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30}
+			m.Answer = []dns.RR{&dns.A{Hdr: hdr, A: net.IPv4(10, 99, 0, 1)}}
 		}
 		_ = w.WriteMsg(m)
 	})
@@ -62,7 +63,11 @@ func startRecordingUpstream(t *testing.T) *recordingUpstream {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []*dns.Server{{Listener: ln, Handler: h}, {PacketConn: pc, Handler: h, MsgAcceptFunc: func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept }}} {
+	acceptAll := func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept }
+	for _, s := range []*dns.Server{
+		{Listener: ln, Handler: h},
+		{PacketConn: pc, Handler: h, MsgAcceptFunc: acceptAll},
+	} {
 		go func() { _ = s.ActivateAndServe() }()
 		t.Cleanup(func() { _ = s.Shutdown() })
 	}
@@ -109,7 +114,8 @@ func TestNameOutsideTheListIsRefused(t *testing.T) {
 	for network, ask := range serve(t, f) {
 		for _, name := range []string{"github.com", "kubernetes.default.svc.cluster.local", "data." + allowedName} {
 			if resp := ask(query(name)); resp.Rcode != dns.RcodeRefused || len(resp.Answer) != 0 {
-				t.Errorf("%s %s: rcode %s, %d answers; want REFUSED", network, name, dns.RcodeToString[resp.Rcode], len(resp.Answer))
+				t.Errorf("%s %s: rcode %s, %d answers; want REFUSED",
+					network, name, dns.RcodeToString[resp.Rcode], len(resp.Answer))
 			}
 		}
 		if n := len(up.queries()); n != 0 {
@@ -186,7 +192,8 @@ func TestNothingOfTheClientGoesUpstream(t *testing.T) {
 			m.CheckingDisabled, m.AuthenticatedData, m.Zero, m.RecursionDesired = true, true, true, false
 			m.SetEdns0(4096, true)
 			m.IsEdns0().Option = append(m.IsEdns0().Option, &dns.EDNS0_LOCAL{Code: 65001, Data: []byte("secret")})
-			m.Extra = append(m.Extra, &dns.TXT{Hdr: dns.RR_Header{Name: "secret.example.", Rrtype: dns.TypeTXT, Class: dns.ClassINET}, Txt: []string{"secret"}})
+			hdr := dns.RR_Header{Name: "secret.example.", Rrtype: dns.TypeTXT, Class: dns.ClassINET}
+			m.Extra = append(m.Extra, &dns.TXT{Hdr: hdr, Txt: []string{"secret"}})
 			before := len(up.queries())
 			resp := ask(m)
 			if resp.Id != m.Id || len(resp.Question) != 1 || resp.Question[0] != m.Question[0] {
@@ -259,7 +266,8 @@ func TestResolverFindsAnAllowedShortName(t *testing.T) {
 				wantUp = 1
 			}
 			if n := len(up.queries()) - before; n != wantUp {
-				t.Errorf("%s %s: the upstream got %d queries, want %d: a form of the search list stays here", network, name, n, wantUp)
+				t.Errorf("%s %s: the upstream got %d queries, want %d: a form of the search list stays here",
+					network, name, n, wantUp)
 			}
 		}
 	}
@@ -291,7 +299,8 @@ func TestRefusedLookupIsRecordedAsBlocked(t *testing.T) {
 		m                       *dns.Msg
 		target, verdict, detail string
 	}{
-		{query("Data.Example.com"), "Data.Example.com.", "blocked", "qtype=A rcode=REFUSED reason=name-not-allowed from=10.244.0.5"},
+		{query("Data.Example.com"), "Data.Example.com.", "blocked",
+			"qtype=A rcode=REFUSED reason=name-not-allowed from=10.244.0.5"},
 		{txt, allowedName, "blocked", "qtype=TXT rcode=REFUSED reason=query-not-allowed from=10.244.0.5"},
 		{query("GITEA.samples.svc"), "gitea.samples.svc.", "", "qtype=A rcode=NXDOMAIN from=10.244.0.5"},
 		{query(strings.ToUpper(allowedName)), allowedName, "", "qtype=A rcode=NOERROR answers=10.99.0.1 from=10.244.0.5"},

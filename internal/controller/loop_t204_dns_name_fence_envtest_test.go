@@ -10,6 +10,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -390,11 +391,18 @@ var _ = Describe("T-204: the DNS forwarder has a list of allowed names", func() 
 
 	It("makes no forwarder for a Loop that was held from the start", func() {
 		loop := &coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: "held", Namespace: l.loop.Namespace},
-			Spec: coxv1alpha1.LoopSpec{Goal: loopGoal, Workspace: testWorkspace(), PolicyRefs: []string{"no-such-policy"}}}
+			Spec: coxv1alpha1.LoopSpec{Goal: loopGoal, Workspace: testWorkspace()}}
+		loop.Spec.Workspace.GitCredentialSecret = "not-there"
+		l.r.SecretOptInRequired = true
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
-		_, err := l.r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(loop)})
-		Expect(err).NotTo(HaveOccurred())
-		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: dnsForwarderPodName(loop.Name)}, &corev1.Pod{})
+		for range 3 {
+			_, err := l.r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(loop)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(loop), loop)).To(Succeed())
+		held := meta.IsStatusConditionFalse(loop.Status.Conditions, coxv1alpha1.SecretsUsableCondition)
+		Expect(held).To(BeTrue(), "control")
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: dnsForwarderPodName(loop.Name)}, &corev1.Pod{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 })

@@ -29,7 +29,7 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **Blocked actions were counted more than once.** After the alert relay connected again, it could report old KubeArmor lines again. It no longer does (#718, 879f056). A new line that is identical to an old one is now skipped, so a count can be a little too low.
 
-**A deleted sandbox pod could end a Loop as `Failed`.** This happened when the pod was deleted during a phase, for example by `kubectl drain`. The Loop failed with `SandboxFailed`, or it used one of its three sandbox attempts. Now the Loop waits until the pod is gone and does the phase again in a new pod. No attempt is used, and a Normal Event, `SandboxPodDeleted`, says what happened. If the pod is still there 5 minutes after its deletion time, the Loop fails and the message says what to do (#767, f4d3505).
+**A deleted sandbox pod could end a Loop as `Failed`.** This happened when the pod was deleted during a phase, for example by `kubectl drain`. The Loop failed with `SandboxFailed`, or it used one of its three sandbox attempts. Now the Loop waits until the pod is gone and does the phase again in a new pod. No attempt is used, and a Normal Event, `SandboxPodDeleted`, says what happened. If the agent has ended without a usable claim and the pod is still there 5 minutes after its deletion time, the Loop fails and the message says what to do (#767, f4d3505). For a pod on a lost node, see [Known issues](#known-issues).
 
 - *If you stay on v0.3.10:* we have no tested workaround.
 

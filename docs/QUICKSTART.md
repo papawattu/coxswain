@@ -831,6 +831,10 @@ kubectl label node coxswain-ref-control-plane kubearmor.io/enforcer-
 `hack/install-kubearmor.sh <kubectl context>` does the first two steps and
 waits until every agent is Ready.
 
+The `status` of the KubeArmorConfig can stay `Pending` ("Installation is
+in-progress") although KubeArmor works. We saw this on every cluster that we
+checked. Look at the pods, not at this field.
+
 **Why the operator is pinned.** Without `--operator-tag`, karmor installs the
 operator `:stable`, and the memory limit of the agent changes when that tag
 moves. v1.7.5 of the operator sets no limit, v1.7.6 to v1.7.8 set 600Mi. Only

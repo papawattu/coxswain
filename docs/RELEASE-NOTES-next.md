@@ -17,7 +17,7 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **A delivery could close the pull request of another Loop.** When a Loop `x` delivered, it also closed the open PR of a Loop `x-2` on the same repository. Now a delivery closes only the PRs of earlier Loops with exactly its own name (#727, 2a8b19e).
 
-- *If you stay on v0.3.10:* do not use two Loop names on one repository when one name is the other name plus `-` and more text. This advice comes from the code; no run has tested it.
+- *If you stay on v0.3.10:* do not use two Loop names on one repository when one name is the other name plus `-` and more text. This advice comes from the code; no run has tested it. A PR that was closed in this way can be opened again by hand.
 
 **A Loop in learn mode could stop the operator for all Loops.** One file action that KubeArmor reports with a relative path was enough, for example a `chown -R` started from `/`. The operator then used all its CPU, and new Loops got no phase (#752, 4812fd3). The code of v0.2.0 to v0.3.10 has this defect. A cluster run showed it for v0.3.10.
 
@@ -70,6 +70,10 @@ The full list of changes is on the [compare page](https://github.com/papawattu/c
 > - #771: `cox redeliver` refuses when it cannot work and says why. An ignored request gives a Warning Event, `RedeliverIgnored`. `cox resume` names the limit that is still exceeded, also for `maxCostUsd`.
 > - #759: OPERATOR.md gives the measured times for the `exec` and `files` lists. When merged: link that section from "Known limit".
 >
+> *Only if #770 and the T-191 fix are both in the release*
+>
+> - What `maxWallClock` counts: The time counts, except when the Loop is paused, finished, waits for an approval, or waits for you to repair its configuration. While the Loop waits for the Judge or for its delivery, the limit does not stop it.
+>
 > *Tests, tools and design only; these get no line in the notes:* #758, #760, #761, #763, #765, #768, #769.
 
 <!-- DRAFT BLOCK, END -->
@@ -90,13 +94,11 @@ v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at c042607. 
 
 - *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on main.
 
-**What `maxWallClock` counts, when both fixes are in:** The time counts, except when the Loop is paused, finished, waits for an approval, or waits for you to repair its configuration. While the Loop waits for the Judge or for its delivery, the limit does not stop it.
-
 ## Known limit: the `exec` and `files` lists do not hold from the first moment
 
 KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a new container only after a delay. Until then, the agent can start a program or open a file that the lists do not allow. A command that the model chooses can run in that time. The gap comes back each time the agent container restarts.
 
-- In 22 agent containers the delay was 0.28 s to 1.55 s.
+- In 22 agent containers the delay was 0.28 s to 1.55 s. In 5 agent containers after a restart in the same pod it was 0.29 s to 3.89 s.
 - The largest delay that we measured is **30.96 s** in a new container and **29.64 s** after a restart in the same pod. Both are from probe pods that start many processes.
 - These numbers are measurements, not upper limits. They are from one cluster with KubeArmor v1.7.5. The long delays came while KubeArmor wrote many records on the node. We have not proved that this is the cause.
 - The network fence does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
@@ -126,7 +128,6 @@ A design to close this gap exists (ADR-0017, #761). It is not in this release.
 
 - **A shell command that hangs wastes up to 5 minutes**, not 1. For the old limit, set `spec.loop.shellTimeoutSeconds: 60` (#723).
 - **A fork from a snapshot without the label of the source Loop is refused** (#734). Checkpoints that Coxswain took have the label.
-- **`cox fork` needs the flag `--iteration`** (#746). A negative value is refused.
 - **The egress proxy answers 403 to a host longer than 253 bytes**, also when the host is in the allowlist (#731).
 - **Every container that Coxswain creates now declares CPU and memory** (#711). In a namespace with a quota, look at the table in [UPGRADE.md](UPGRADE.md).
 - **A very large learn summary is incomplete**, and `cox policy suggest` says so. The summary of a finished Loop leaves the operator's memory after 60 seconds; the saved ConfigMap stays (#741).
@@ -139,7 +140,7 @@ A design to close this gap exists (ADR-0017, #761). It is not in this release.
 
 ## Known issues
 
-- A Loop whose node is gone can wait without a limit for its old pod. Only the budget ends the wait (T-184).
+- A Loop whose node is gone waits for its old pod and shows no reason. Only `spec.budget.maxWallClock` ends the wait, if it is set. Bring the node back, or remove the node from the cluster if it is really gone. This is from a test of the operator; no real node was lost (T-184).
 - If a delivery reuses a PR that is already open, that PR keeps its old description.
 - The arm64 images are built but not run in our tests.
-- On one test cluster, reading token usage from the model proxy timed out several times, so token budgets had no effect there. The cause is unknown. <!-- DRAFT: carried over from v0.3.10. Check if it is still true. -->
+- On one test cluster, reading token usage from the model proxy timed out several times, so token budgets had no effect there. The cause is unknown. It was not seen on the other test cluster. This was before v0.3.10 came out, and we have not looked at it again. <!-- DRAFT: keep this comment until T-147 has run. If T-147 shows usage readings on that cluster, correct this entry. -->

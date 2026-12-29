@@ -43,16 +43,19 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/papawattu/coxswain/pkg/curator"
+	"github.com/papawattu/coxswain/pkg/memkey"
 	"github.com/papawattu/coxswain/pkg/memorywrite"
 )
 
@@ -572,8 +575,63 @@ func screenLessons(lessons []string, eligibleOutcome bool) (survivors, reasons [
 	return survivors, reasons
 }
 
-// writeFile is os.WriteFile; a seam so a spec can fail a write after others succeeded.
-var writeFile = os.WriteFile
+// writeFile is writeFileAtomic; a seam so a spec can fail a write after others succeeded.
+var writeFile = writeFileAtomic
+
+// syncFile is File.Sync; a seam so the specs that write thousands of files do not
+// wait for the disk.
+var syncFile = (*os.File).Sync
+
+// writeFileAtomic writes a temporary file in the same directory and renames it
+// to path (T-198). Another Loop can read the memory at the same time, and it
+// must never see a lesson file that is empty or cut.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
+	tmp := fmt.Sprintf("%s/%s%s-%s", filepath.Dir(path), memkey.TempPrefix, filepath.Base(path), rand.Text())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp) // removeOldTemps takes what stays
+		}
+	}()
+	_, err = f.Write(data)
+	if err == nil {
+		err = syncFile(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// tempMaxAge is the age at which a temporary file counts as left behind. A
+// writer that still works has a younger one: its Job may run for 5 minutes.
+const tempMaxAge = time.Hour
+
+// removeOldTemps removes the temporary files that a stopped writer or import
+// left in dir. An error is not reported: the next write tries again.
+func removeOldTemps(dir string, entries []os.DirEntry) {
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !memkey.IsTempFile(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > tempMaxAge {
+			_ = os.Remove(dir + "/" + e.Name())
+		}
+	}
+}
+
+// fitsName reports whether data is the whole lesson that name stands for: the
+// name is the SHA-256 of the text without the newline that ends the file.
+func fitsName(name string, data []byte) bool {
+	sum := sha256.Sum256(bytes.TrimSuffix(data, []byte("\n")))
+	return name == hex.EncodeToString(sum[:])+".txt"
+}
 
 // writeLessons writes each survivor to <memoryDir>/<sha256>.txt (the file is
 // named by the lesson's SHA-256 — the plan: "writes each curator-approved
@@ -615,10 +673,12 @@ func writeLessons(dir string, survivors []string) (int, []string, []string, erro
 	for _, lesson := range survivors {
 		sum := sha256.Sum256([]byte(lesson))
 		name := hex.EncodeToString(sum[:]) + ".txt"
-		if existing[name] {
+		if existing[name] && !damaged(dir, name) {
 			// A lesson whose sha256 matches an existing file is a duplicate:
 			// dropped (the plan: "a lesson whose SHA-256 matches an existing
 			// lesson is dropped"). The summary reports it as a duplicate drop.
+			// A damaged file is written again: the re-screen keeps such a file,
+			// so without this its lesson could never come back (T-198).
 			continue
 		}
 		// The lesson is single-line (the screen enforces that) and ≤500
@@ -648,10 +708,29 @@ func writeLessons(dir string, survivors []string) (int, []string, []string, erro
 	return written, writtenNames, evicted, nil
 }
 
+// damaged reports whether the file reads without an error but does not hold the
+// lesson of its name.
+func damaged(dir, name string) bool {
+	data, err := os.ReadFile(dir + "/" + name)
+	return err == nil && !fitsName(name, data)
+}
+
+// rescreenWait is the time before the re-screen reads a file again whose text
+// does not fit its name.
+const rescreenWait = 500 * time.Millisecond
+
 // rescreenExisting is D73(b): it re-screens the existing <sha256>.txt lesson
 // files in dir against the current static rules (memorywrite.Screen) and
 // removes the ones that no longer pass. It returns one audit line per removal,
 // "rescreened <sha12> <reason>" (no lesson content).
+//
+// T-198: a text that does not fit the name of its file is not the lesson. The
+// read can be empty or cut, or an older writer can still be at work. Such a file
+// is read once more after rescreenWait. If the text still does not fit, the file
+// stays, with an audit line "kept <sha12> …". One exception: a text with a
+// secret is deleted, because it must never reach an agent.
+//
+// It also removes old temporary files (removeOldTemps).
 func rescreenExisting(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -660,30 +739,85 @@ func rescreenExisting(dir string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
+	removeOldTemps(dir, entries)
 	var audit []string
+	type misfit struct{ name, secret string }
+	var misfits []misfit
+	remove := func(name, reason string) error {
+		if err := os.Remove(dir + "/" + name); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", name, err)
+		}
+		audit = append(audit, "rescreened "+name[:shaPrefixLen]+" "+reason)
+		return nil
+	}
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !isLessonFileName(e.Name()) {
 			continue
 		}
 		data, err := os.ReadFile(dir + "/" + e.Name())
+		if os.IsNotExist(err) {
+			continue // another writer removed it (the cap, or its own re-screen)
+		}
 		if err != nil {
 			return audit, fmt.Errorf("read %s: %w", e.Name(), err)
 		}
-		survivors, reasons := memorywrite.Screen([]string{strings.TrimSpace(string(data))})
-		if len(survivors) == 1 {
+		if !fitsName(e.Name(), data) {
+			pattern, _ := memorywrite.MatchSecret(string(data))
+			misfits = append(misfits, misfit{e.Name(), pattern})
 			continue
 		}
-		reason := "rescreen"
-		if len(reasons) == 1 && reasons[0] != "" {
-			reason = stripReasonCR(reasons[0])
+		if reason := screenReason(data); reason != "" {
+			if err := remove(e.Name(), reason); err != nil {
+				return audit, err
+			}
 		}
-		if err := os.Remove(dir + "/" + e.Name()); err != nil {
-			return audit, fmt.Errorf("remove %s: %w", e.Name(), err)
+	}
+	if len(misfits) > 0 {
+		time.Sleep(rescreenWait) // once for all of them
+	}
+	for _, m := range misfits {
+		data, err := os.ReadFile(dir + "/" + m.name)
+		if os.IsNotExist(err) {
+			continue
 		}
-		sha := strings.TrimSuffix(e.Name(), ".txt")
-		audit = append(audit, "rescreened "+sha[:min(shaPrefixLen, len(sha))]+" "+reason)
+		if err != nil && m.secret == "" {
+			return audit, fmt.Errorf("read %s: %w", m.name, err)
+		}
+		var reason string
+		if err == nil && fitsName(m.name, data) {
+			reason = screenReason(data)
+		} else {
+			// A secret in either read is enough.
+			pattern, found := memorywrite.MatchSecret(string(data))
+			if !found {
+				pattern = m.secret
+			}
+			if pattern == "" {
+				audit = append(audit, fmt.Sprintf("kept %s the text (%d bytes) does not fit the file name",
+					m.name[:shaPrefixLen], len(data)))
+				continue
+			}
+			reason = "secret: " + pattern
+		}
+		if reason != "" {
+			if err := remove(m.name, reason); err != nil {
+				return audit, err
+			}
+		}
 	}
 	return audit, nil
+}
+
+// screenReason returns the static rule that the lesson in data breaks, or "".
+func screenReason(data []byte) string {
+	survivors, reasons := memorywrite.Screen([]string{string(data)})
+	if len(survivors) == 1 {
+		return ""
+	}
+	if len(reasons) == 1 && reasons[0] != "" {
+		return stripReasonCR(reasons[0])
+	}
+	return "rescreen"
 }
 
 // evictOldest enforces the D71 cap: if the existing lesson files plus the new

@@ -48,3 +48,43 @@ func runMemoryScriptsTest(t *testing.T) {
 		t.Fatalf("list round trip: %v %v", got, perr)
 	}
 }
+
+// T-198: no CLI script takes a temporary file of a writer for a lesson, and the
+// import leaves none, also when it is stopped by an error.
+func TestT198MemoryScriptsIgnoreTemporaryFiles(t *testing.T) {
+	dir := t.TempDir()
+	run := func(script string, args ...string) (string, error) {
+		argv := append([]string{"-c", strings.ReplaceAll(script, "/memory", dir), "sh"}, args...)
+		out, err := exec.Command("/bin/sh", argv...).CombinedOutput()
+		return string(out), err
+	}
+	name, body := lessonFile("fix internal/a.go build")
+	for _, n := range []string{".tmp-" + name + "-1", name + ".tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("half a les"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := run(memoryReadScript); err != nil || out != "" {
+		t.Errorf("read with only temporary files: %q, %v; want nothing", out, err)
+	}
+	if out, err := run(memoryListScript); err != nil || out != "" {
+		t.Errorf("list with only temporary files: %q, %v; want nothing", out, err)
+	}
+	if out, err := run(memoryWriteScript, name, base64.StdEncoding.EncodeToString(body)); err != nil {
+		t.Fatalf("write: %v\n%s", err, out)
+	}
+	out, err := run(memoryReadScript)
+	if err != nil || strings.Contains(out, "half a les") || !strings.Contains(out, string(body)) {
+		t.Errorf("read = %q, %v; want only the lesson", out, err)
+	}
+
+	before, _ := os.ReadDir(dir)
+	other, _ := lessonFile("error: foo failed in pkg/b")
+	if out, err := run(memoryWriteScript, other, "%%% not base64 %%%"); err == nil {
+		t.Fatalf("control: the write must fail\n%s", out)
+	}
+	after, _ := os.ReadDir(dir)
+	if len(after) != len(before) {
+		t.Errorf("a failed import left a file: %v", after)
+	}
+}

@@ -140,23 +140,24 @@ KUSTOMIZE_BIN="$REPO_ROOT/bin/kustomize"
 TMP_OVERLAY=$(mktemp -d)
 cp -r "$REPO_ROOT/config" "$TMP_OVERLAY/config"
 (cd "$TMP_OVERLAY/config/manager" && "$KUSTOMIZE_BIN" edit set image controller="$IMG")
-(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/calico | K apply -f -) \
-  || { echo "FATAL: controller deploy failed"; exit 2; }
+# A short CNI probe interval (30s) makes the probe run again quickly after the Loop
+# is created; with the default (10m) the e2e could wait 10 minutes for the
+# NetworkEnforced condition. This is for the test only. The argument is added to the
+# rendered overlay, so the image and every other argument of the operator stay (T-171).
+RENDERED=$(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/calico) \
+  || { echo "FATAL: kustomize build config/calico failed"; exit 2; }
+RENDERED=$(sed -E 's/^( *- )--allow-unenforced$/&\n\1--cni-check-interval=30s/' <<< "$RENDERED")
+[[ "$RENDERED" == *"- --cni-check-interval=30s"* ]] \
+  || { echo "FATAL: config/calico has no --allow-unenforced argument, so --cni-check-interval=30s was not added"; exit 2; }
+printf '%s\n' "$RENDERED" | K apply -f - || { echo "FATAL: controller deploy failed"; exit 2; }
 # D38: the cni-probe kustomization is standalone (not in config/calico — see
 # config/cni-probe/kustomization.yaml); apply it separately so the operator's
 # CNI self-test probe namespace + namespaced RBAC exist before the operator's
 # first probe run.
 (cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/cni-probe | K apply -f -) \
   || { echo "FATAL: cni-probe ns/RBAC deploy failed"; exit 2; }
-# Force a short CNI probe interval (30s) so the probe re-runs quickly after the
-# Loop is created (the default 10m interval would make the e2e wait up to 10
-# minutes for the NetworkEnforced condition). This is a test-only override; the
-# production default remains 10m. The patch appends --cni-check-interval=30s to
-# the existing args (the calico overlay sets --allow-unenforced; this adds the
-# short interval on top).
-K -n "$E2E_NS" patch deploy coxswain-controller-manager --type=merge -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--metrics-bind-address=:8443","--leader-elect","--health-probe-bind-address=:8081","--allow-unenforced","--cni-check-interval=30s"]}]}}}}' >/dev/null 2>&1 || true
 K -n "$E2E_NS" rollout status deploy/coxswain-controller-manager --timeout=180s || { echo "FATAL: controller not ready"; exit 2; }
-echo "   controller running (base install: no escape hatches, 30s probe interval)"
+echo "   controller running (config/calico: --allow-unenforced only, 30s probe interval)"
 echo "   cni-probe ns + RBAC applied"
 
 # ===========================================================================

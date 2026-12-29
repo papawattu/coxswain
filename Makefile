@@ -298,9 +298,10 @@ CALICO_MANIFEST ?= https://raw.githubusercontent.com/projectcalico/calico/$(CALI
 CALICO_CLUSTER ?= coxswain-calico
 CALICO_IP_POOL ?= 10.244.0.0/16
 # The KubeArmor posture, images and memory limit are in
-# config/kubearmor/kubearmorconfig.yaml (T-208). They must be there BEFORE the
-# node agent starts — see the finding below why it must NOT be a post-install
-# edit + agent restart.
+# config/kubearmor/kubearmorconfig.yaml (T-208). Set the posture before the first
+# Loop. A later change of the posture works for new containers, without a restart
+# of the agent. A changed image or limit restarts the agent, and that can block the
+# node (ADR-0007, F2).
 AGENT_SANDBOX_MANIFEST ?= https://github.com/kubernetes-sigs/agent-sandbox/releases/download/$(AGENT_SANDBOX_VERSION)/sandbox.yaml
 # The controller image the release manifest references (pre-loaded into the
 # kind node so an offline host doesn't depend on the node reaching

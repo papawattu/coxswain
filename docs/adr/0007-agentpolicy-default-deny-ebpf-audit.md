@@ -308,7 +308,9 @@ operated. They amend the Q3 install story, not the ADR's decisions.
   rejects the `-viz` shorthand; only `-b`/`-a`/`-i` have shorthands).
   *Since T-208 (2026-12-29)* `make kind-up` applies
   `config/kubearmor/kubearmorconfig.yaml` before the first start instead. It sets
-  the same posture. It sets visibility `none` for the cluster, and the namespace
+  the same posture. A later change from `audit` to `block` also works for new
+  containers, without a restart of the agent (KubeArmor v1.7.5,
+  `.samples/t216/RESULT.md`). It sets visibility `none` for the cluster, and the namespace
   of the Loops has an annotation. The exec list blocks without visibility too.
 - **F2 — a KubeArmor agent stop/restart can wedge the node's BPF subsystem
   (kernel 6.1).** Observed: an agent process exiting through SIGKILL hung in

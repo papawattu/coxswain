@@ -112,9 +112,10 @@ echo "==> KubeArmor default posture is block? (required for exec blocking)"
 FILE_POSTURE=$($KUBECTL -n kubearmor get configmap kubearmor-config -o jsonpath='{.data.defaultFilePosture}' 2>/dev/null || true)
 if [ "$FILE_POSTURE" != "block" ]; then
   echo "   FAIL: defaultFilePosture is '${FILE_POSTURE:-unset}', not 'block' — a disallowed exec would be logged but ALLOWED."
-  echo "   Set the posture to block: kubectl apply -f config/kubearmor/kubearmorconfig.yaml. New containers take it without a restart of the agent."
-  echo "   Do NOT patch the config + rollout-restart the agent: on kernel 6.1 an agent restart can wedge the node's BPF subsystem (ADR-0007 finding F2)."
-  echo "   (make kind-up does this automatically)"
+  echo "   Set only the posture. New containers take it, and KubeArmor does not restart:"
+  echo "   kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{\"spec\":{\"defaultFilePosture\":\"block\",\"defaultNetworkPosture\":\"block\"}}'"
+  echo "   Do not restart the KubeArmor agent for it: on kernel 6.1 an agent restart can wedge the node's BPF subsystem (ADR-0007 finding F2)."
+  echo "   (make kind-up sets the posture to block on a new cluster)"
   exit 1
 fi
 echo "   defaultFilePosture=block (exec allowlist will actually block)"

@@ -22,9 +22,19 @@ kubectl -n kubearmor get kubearmorconfig kubearmorconfig-default -o jsonpath='{.
 kubectl get ns -o custom-columns='NAMESPACE:.metadata.name,VISIBILITY:.metadata.annotations.kubearmor-visibility'
 ```
 
+Check the posture as well. With `audit` KubeArmor only records, and the lists do not
+hold. An annotation on a namespace wins over the setting of the cluster:
+
+```sh
+kubectl -n kubearmor get kubearmorconfig kubearmorconfig-default -o jsonpath='{.spec.defaultFilePosture} {.spec.defaultNetworkPosture}{"\n"}'
+kubectl get ns -o custom-columns='NAMESPACE:.metadata.name,FILE:.metadata.annotations.kubearmor-file-posture,NETWORK:.metadata.annotations.kubearmor-network-posture'
+```
+
 Nothing to do if no image has the tag `:stable` or `:latest`, each
-`kubearmor-bpf-...` pod has `2Gi`, the cluster has `none`, and each namespace
-that runs Loops has `process,file,network`.
+`kubearmor-bpf-...` pod has `2Gi`, the cluster has the visibility `none` and the
+posture `block block`, and each namespace that runs Loops has the visibility
+`process,file,network` and no posture other than `block`. If a namespace has another
+posture, set both annotations to `block`; do not remove them.
 
 **Change it.** This restarts KubeArmor on every node, and the lists do not hold
 in that time. So pause the Loops first.

@@ -629,6 +629,8 @@ dns_and_reach_probes
 #    steps 3). The model Secret is the P2b shape (model-key + MODEL_BASE_URL).
 # ---------------------------------------------------------------------------
 kc get ns "$NS" >/dev/null 2>&1 || kc create ns "$NS" >/dev/null
+# KubeArmor visibility is off for the cluster (config/kubearmor/kubearmorconfig.yaml).
+kc annotate ns "$NS" kubearmor-visibility=process,file,network --overwrite >/dev/null
 kc -n "$NS" create secret generic "$MODEL_SECRET" \
 	--from-literal="model-key=$MODEL_KEY" \
 	--from-literal="MODEL_BASE_URL=http://$MODEL_ENDPOINT" \

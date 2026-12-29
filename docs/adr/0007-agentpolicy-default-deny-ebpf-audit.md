@@ -306,6 +306,10 @@ operated. They amend the Q3 install story, not the ADR's decisions.
   starts** — hence `make kind-up` passes `-b all --viz process,file,network`
   to `karmor install` rather than editing the config afterwards (karmor v1.4.9
   rejects the `-viz` shorthand; only `-b`/`-a`/`-i` have shorthands).
+  *Since T-208 (2026-12-29)* `make kind-up` applies
+  `config/kubearmor/kubearmorconfig.yaml` before the first start instead. It sets
+  the same posture. It sets visibility `none` for the cluster, and the namespace
+  of the Loops has an annotation. The exec list blocks without visibility too.
 - **F2 — a KubeArmor agent stop/restart can wedge the node's BPF subsystem
   (kernel 6.1).** Observed: an agent process exiting through SIGKILL hung in
   D state at `bpf_trampoline_unlink_prog → unregister_ftrace_direct_multi →

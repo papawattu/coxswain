@@ -43,8 +43,8 @@ ADR-0007's F1/F2 findings.
 ## Recommendations
 
 1. **kind-up / fresh clusters:** a default-deny Block posture only takes effect
-   when the node agent *first starts* under it (F1). `make kind-up` already passes
-   `-b all --viz process,file,network` to `karmor install`; a bare `karmor install`
+   when the node agent *first starts* under it (F1). `make kind-up` sets it
+   before the first start, with `config/kubearmor/kubearmorconfig.yaml`; a bare `karmor install`
    defaults `defaultFilePosture: audit`, so a cluster built that way silently
    downgrades to audit. Post-start `KubeArmorConfig` edits are not the canonical
    way to establish Block.

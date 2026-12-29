@@ -9,9 +9,9 @@
 #
 # Prerequisites (set up by `make kind-up` + the operator deploy):
 #   - a kind cluster (KIND_CLUSTER) with the agent-sandbox controller
-#   - KubeArmor installed (karmor install --tag v1.7.5)
-#   - KubeArmor's default posture set to block (defaultFilePosture: block +
-#     process in visibility). KubeArmor v1.7.5 gates the exec allowlist's
+#   - KubeArmor installed (hack/install-kubearmor.sh)
+#   - KubeArmor's default posture set to block (defaultFilePosture: block).
+#     KubeArmor v1.7.5 gates the exec allowlist's
 #     block-vs-audit on defaultFilePosture (NOT spec.action); karmor install
 #     defaults it to audit, so a disallowed exec is logged but ALLOWED unless
 #     the posture is block. `make kind-up` sets this; if it is missing here the

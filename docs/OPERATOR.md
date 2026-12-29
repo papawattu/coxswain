@@ -1943,9 +1943,19 @@ kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o custom-columns='POD:
 KubeArmor is then not killed at a fixed value, but it can take memory from
 every other pod of the node, and the kernel chooses what it kills.
 
-Less visibility gives KubeArmor less to write. Turn it on only for the
-namespaces that run Loops, as [QUICKSTART.md](QUICKSTART.md) shows. We have not
-measured how much memory this saves.
+**Visibility matters more than the limit.** `config/kubearmor/kubearmorconfig.yaml`
+turns it off for the cluster. Turn it on only for the namespaces that run Loops,
+as [QUICKSTART.md](QUICKSTART.md) shows. The same test with two busy Loops:
+
+| Visibility | Limit | Highest memory of an agent | Killed |
+|------------|-------|----------------------------|--------|
+| the namespace of the Loops | 600Mi | 364 MiB (423 MiB while the Loops started) | no |
+| the namespace of the Loops | 2Gi | 358 MiB | no |
+| none | 600Mi | 216 MiB | no |
+
+So 2Gi is a reserve, also for a cluster that needs visibility everywhere. With
+no visibility at all, learn mode records little or nothing, and the count of
+blocked actions is too low.
 
 ## Upgrade
 

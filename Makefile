@@ -566,8 +566,8 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 		&& VP=$$(kubectl -n "$$KA_NS" get configmap kubearmor-config -o jsonpath='{.data.visibility}' 2>/dev/null) \
 		&& echo "   defaultFilePosture=$$FP visibility=$$VP" \
 		&& [ "$$FP" = "block" ] \
-		&& case "$$VP" in *process*) true;; *) echo "process visibility missing"; false;; esac \
 		|| { echo "Posture is not block (defaultFilePosture=$$FP): a disallowed exec would be logged but allowed. Check config/kubearmor/kubearmorconfig.yaml."; exit 1; }
+	@echo "KubeArmor visibility is off for the cluster. Before the first Loop, run: kubectl annotate ns <namespace> kubearmor-visibility=process,file,network"
 	@echo "Building the proxy stand-in image and loading it into the kind node..."
 	$(MAKE) proxy-build
 	$(KIND) load docker-image "$(PROXY_IMG)" --name $(KIND_CLUSTER)

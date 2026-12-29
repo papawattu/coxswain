@@ -199,7 +199,12 @@ guide writes it as `<namespace>`:
 
 ```sh
 kubectl create namespace <namespace>
+kubectl annotate namespace <namespace> kubearmor-visibility=process,file,network
 ```
+
+The annotation turns KubeArmor visibility on for this namespace. Do it before
+the first Loop. Without it learn mode records little or nothing, and the count
+of blocked actions (`PolicyBlocked`) is too low.
 
 There are two ways to create the Secret:
 
@@ -810,8 +815,8 @@ curl -sfSL https://raw.githubusercontent.com/kubearmor/kubearmor-client/main/ins
 # configuration and does not apply it; the next command applies ours.
 karmor install --operator-tag v1.7.8 --skip-deploy
 
-# Our configuration: the pinned images, block posture, visibility, the log on
-# stdout, and a memory limit of 2Gi for each KubeArmor agent
+# Our configuration: the pinned images, block posture, visibility off for the
+# cluster, the log on stdout, and a memory limit of 2Gi for each KubeArmor agent
 kubectl apply -f config/kubearmor/kubearmorconfig.yaml
 
 # Verify: the pinned images, and memory 2Gi for each kubearmor-bpf-... pod
@@ -859,17 +864,16 @@ kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | gr
 # Expected: LogPath:stdout
 ```
 
-Cluster-wide visibility makes the agent log a visibility event for every pod
-on the node — with the agent logging to stdout, the log rotated about every
-20s on the kind-ref cluster — so turn visibility on only where Loops run.
-With `defaultVisibility: none`, KubeArmor emits no alerts at all,
-not even the policy-matched Audit ones, so learn mode records nothing. The
-fix keeps cluster-wide visibility off and turns it on only for namespaces
-that run Loops:
+**Turn visibility on for each namespace that runs Loops**, before the first
+Loop. The configuration sets `defaultVisibility: none`, so it is off for all
+other namespaces. With visibility on for the whole cluster, two busy Loops got
+KubeArmor killed for its memory use (see
+[OPERATOR.md](OPERATOR.md#the-memory-limit-of-kubearmor)). Without visibility
+the lists still hold, but KubeArmor reports only a few of the blocked actions.
+In one test it reported 6, and more than 1000 were refused. Learn mode then
+records little or nothing.
 
 ```bash
-# Keep cluster-wide visibility off, and turn it on only for namespaces that run Loops
-kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"defaultVisibility":"none"}}'
 kubectl annotate ns <loop-namespace> kubearmor-visibility=process,file,network --overwrite
 # Verify: the latest line for the namespace shows File/Process/Network true
 kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | grep -o 'Namespace <loop-namespace> visibility configured {[^}]*}' | tail -1
@@ -1109,6 +1113,7 @@ scp hack/github-secret.sh <vm>:/tmp/github-secret.sh
 ssh <vm> "
   NS=d61
   kubectl --context kind-coxswain-ref create namespace $NS
+  kubectl --context kind-coxswain-ref annotate namespace $NS kubearmor-visibility=process,file,network
   # Model secret (vLLM is no-auth; the metering proxy needs a non-empty key)
   kubectl --context kind-coxswain-ref -n $NS create secret generic beta-model-creds \
     --from-literal='model-key=d61-dummy-key' \

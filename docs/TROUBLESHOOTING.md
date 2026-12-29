@@ -1900,12 +1900,10 @@ and check the agent log's `Final Configuration` line, which shows `LogPath:stdou
 Two notes here: before D118 (#426), the relay dropped out-of-order KubeArmor
 lines; and cluster-wide visibility makes the agent log a visibility event for
 every pod on the node, so keep it scoped to the Loop namespaces to limit the
-volume. With `defaultVisibility: none`,
-KubeArmor emits no alerts at all — not even the policy-matched Audit ones — so
-learn mode records nothing. Keep cluster-wide visibility off and turn it on
-only for the namespaces that run Loops: patch the KubeArmorConfig to
-defaultVisibility none and annotate each Loop namespace with
-`kubearmor-visibility=process,file,network` (QUICKSTART Step 3).
+volume. With `defaultVisibility: none` and no annotation on the namespace, KubeArmor
+reports only a few of the blocked actions, and learn mode records little or
+nothing. Keep cluster-wide visibility off, and annotate each namespace that runs
+Loops with `kubearmor-visibility=process,file,network` (QUICKSTART Step 3).
 
 The message also names how many alerts could not be attributed to **any** Loop:
 a sandbox pod without the operator's `coxswain.io/loop` label (hand-created, or

@@ -469,6 +469,8 @@ kc -n coxswain-system get deploy coxswain-controller-manager -o jsonpath='{.spec
 # path) must reach the endpoint. Unreachable => STOP with the failing probe
 # pasted (no silent stub fallback).
 kc get ns "$NS" >/dev/null 2>&1 || kc create ns "$NS" >/dev/null
+# KubeArmor visibility is off for the cluster (config/kubearmor/kubearmorconfig.yaml).
+kc annotate ns "$NS" kubearmor-visibility=process,file,network --overwrite >/dev/null
 cat >"$EVIDENCE/reach-eth0.yaml" <<EOF
 apiVersion: v1
 kind: Pod

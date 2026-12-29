@@ -18,7 +18,13 @@ spec:
   defaultFilePosture: block
   defaultNetworkPosture: block
   defaultCapabilitiesPosture: block
-  defaultVisibility: process,file,network
+  # Visibility is off for the cluster. Turn it on for each namespace that runs
+  # Loops, before the first Loop:
+  #   kubectl annotate ns <namespace> kubearmor-visibility=process,file,network
+  # Without it learn mode records little or nothing, and the count of blocked
+  # actions is too low. With visibility on for the whole cluster, two busy Loops
+  # got KubeArmor killed for its memory use (T-203).
+  defaultVisibility: none
   # The same values that "karmor install" sets.
   alertThrottling: true
   maxAlertPerSec: 10
@@ -31,8 +37,9 @@ spec:
     image: kubearmor/kubearmor:v1.7.5
     imagePullPolicy: Always
     # When KubeArmor is killed for its memory use, the exec, files and DNS
-    # lists of an AgentPolicy do not hold until it is back. Two Loops that open
-    # files as fast as they can need about 1.1 GiB. 600Mi (the default of the
+    # lists of an AgentPolicy do not hold until it is back. 2Gi is a reserve:
+    # with visibility on for the whole cluster, two Loops that open files as
+    # fast as they can needed about 1.1 GiB, and 600Mi (the default of the
     # operator) and 1Gi were not enough.
     resources:
       limits:

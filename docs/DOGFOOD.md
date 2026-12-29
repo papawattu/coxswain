@@ -123,8 +123,13 @@ declares no CPU or memory.
 
 ```console
 $ kubectl --context kind-ref create namespace <run-ns>
+$ kubectl --context kind-ref annotate namespace <run-ns> kubearmor-visibility=process,file,network
 $ kubectl --context kind-ref -n <run-ns> run probe --rm -it --image=busybox --restart=Never -- sh -c 'wget -qO- --timeout=5 http://192.168.1.20:8000/v1/models && echo MODEL_UP || echo MODEL_DOWN'
 ```
+
+The annotation turns KubeArmor visibility on for this namespace. Without it
+learn mode records little or nothing, and the count of blocked actions is too
+low. The sample sets it too.
 
 Go on only if it prints `MODEL_UP`. Record the model and endpoint in the README.
 

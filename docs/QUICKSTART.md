@@ -1214,7 +1214,7 @@ blocked-egress and egress-proxy SNI logs) is under
 | kindest/node  | v1.34.0 | `kindest/node:v1.34.0`, passed with `--image` |
 | kubectl       | v1.34.0 | `dl.k8s.io` (client) |
 | Calico        | v3.30.1 | `projectcalico/calico/manifests/calico.yaml` |
-| KubeArmor     | agent v1.7.5, operator and controller v1.7.8, relay v1.5.0 | `config/kubearmor/kubearmorconfig.yaml`; the operator with `karmor install --operator-tag v1.7.8` |
+| KubeArmor     | agent v1.7.5, operator and controller v1.7.8, relay v1.5.0 | both steps of "Install KubeArmor" above, or `hack/install-kubearmor.sh`. The posture `block` comes from `config/kubearmor/kubearmorconfig.yaml`; `karmor install` alone sets `audit` |
 | karmor CLI    | v1.4.9  | `kubearmor/kubearmor-client/main/install.sh` |
 | agent-sandbox | v1.0.4  | release `sandbox.yaml`; Deployment `agent-sandbox-controller` (the original VM proof ran v0.5.2) |
 

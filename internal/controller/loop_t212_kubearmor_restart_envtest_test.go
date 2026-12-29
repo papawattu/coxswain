@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,44 @@ func newT212Loop() *t212Loop {
 	l.expectRuns(l.pass())
 	l.restarts, l.warnings, l.deleted = nil, nil, nil
 	return l
+}
+
+// learn puts the Loop in learn mode. Its agent runs, and its condition is AuditOnly.
+func (l *t212Loop) learn() {
+	GinkgoHelper()
+	Expect(k8sClient.Create(ctx, &coxv1alpha1.AgentPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "learn", Namespace: l.loop.Namespace},
+		Spec:       coxv1alpha1.AgentPolicySpec{AuditOnly: true},
+	})).To(Succeed())
+	loop := &coxv1alpha1.Loop{}
+	Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+	loop.Spec.PolicyRefs = []string{"learn"}
+	Expect(k8sClient.Update(ctx, loop)).To(Succeed())
+	l.pass() // applies the changed KubeArmorPolicy
+	// Learn mode needs the egress proxy, and envtest starts no pod.
+	proxies := &corev1.PodList{}
+	Expect(k8sClient.List(ctx, proxies, client.InNamespace(l.loop.Namespace), client.MatchingLabels(egressProxyLabels(l.loop.Name)))).To(Succeed())
+	Expect(proxies.Items).To(HaveLen(1))
+	proxies.Items[0].Status.Phase = corev1.PodRunning
+	proxies.Items[0].Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	Expect(k8sClient.Status().Update(ctx, &proxies.Items[0])).To(Succeed())
+	cond := findCondition(l.pass(), PolicyEnforcedCondition)
+	Expect(cond.Reason).To(Equal(engine.ReasonAuditOnly))
+	Expect(l.mode()).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
+}
+
+// failingReader fails the next lists.
+type failingReader struct {
+	client.Reader
+	failures int
+}
+
+func (f *failingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if f.failures > 0 {
+		f.failures--
+		return errors.New("t212: the list fails")
+	}
+	return f.Reader.List(ctx, list, opts...)
 }
 
 // started is a running container that started some time after the clock of the spec.
@@ -248,24 +287,7 @@ var _ = Describe("T-212: KubeArmor restarts while the agent runs", func() {
 
 	It("does not stop a Loop in learn mode, where nothing is refused", func() {
 		l := newT212Loop()
-		Expect(k8sClient.Create(ctx, &coxv1alpha1.AgentPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: "learn", Namespace: l.loop.Namespace},
-			Spec:       coxv1alpha1.AgentPolicySpec{AuditOnly: true},
-		})).To(Succeed())
-		loop := &coxv1alpha1.Loop{}
-		Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
-		loop.Spec.PolicyRefs = []string{"learn"}
-		Expect(k8sClient.Update(ctx, loop)).To(Succeed())
-		l.pass() // applies the changed KubeArmorPolicy
-		// Learn mode needs the egress proxy, and envtest starts no pod.
-		proxies := &corev1.PodList{}
-		Expect(k8sClient.List(ctx, proxies, client.InNamespace(l.loop.Namespace), client.MatchingLabels(egressProxyLabels(l.loop.Name)))).To(Succeed())
-		Expect(proxies.Items).To(HaveLen(1))
-		proxies.Items[0].Status.Phase = corev1.PodRunning
-		proxies.Items[0].Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-		Expect(k8sClient.Status().Update(ctx, &proxies.Items[0])).To(Succeed())
-		l.pass()
-		Expect(l.mode()).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning), "control: the Loop runs before the restart")
+		l.learn()
 		l.kubeArmor("ka", l.started(time.Second))
 		cond := findCondition(l.pass(), PolicyEnforcedCondition)
 		Expect(cond.Reason).To(Equal("AuditOnly"))
@@ -275,12 +297,19 @@ var _ = Describe("T-212: KubeArmor restarts while the agent runs", func() {
 
 	It("a change of the KubeArmor pod starts a pass for the Loops that it concerns", func() {
 		here, held, elsewhere, finished := newT212Loop(), newT212Loop(), newT212Loop(), newT212Loop()
+		learning, heldLearning := newT212Loop(), newT212Loop()
+		learning.learn()
+		heldLearning.learn()
 		held.kubeArmor("ka", held.started(time.Second))
 		held.expectStopped(held.pass())
 		loop := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, finished.loop, loop)).To(Succeed())
 		loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
 		meta.SetStatusCondition(&loop.Status.Conditions, metav1.Condition{Type: PolicyEnforcedCondition, Status: metav1.ConditionFalse, Reason: "NodeNotEnforcing"})
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		loop = &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, heldLearning.loop, loop)).To(Succeed())
+		meta.SetStatusCondition(&loop.Status.Conditions, metav1.Condition{Type: PolicyEnforcedCondition, Status: metav1.ConditionFalse, Reason: engine.ReasonNodeNotEnforcing})
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 
 		pods, err := NewKubeArmorPods(cfg, k8sClient.Scheme(), here.loop.Namespace, "kubearmor-app=kubearmor")
@@ -302,22 +331,32 @@ var _ = Describe("T-212: KubeArmor restarts while the agent runs", func() {
 			for queue.Len() > 0 {
 				req, _ := queue.Get()
 				queue.Done(req)
-				if slices.Contains([]types.NamespacedName{here.loop, held.loop, elsewhere.loop, finished.loop}, req.NamespacedName) {
+				if slices.Contains([]types.NamespacedName{here.loop, held.loop, elsewhere.loop, finished.loop, learning.loop, heldLearning.loop}, req.NamespacedName) {
 					got.Insert(req.NamespacedName)
 				}
 			}
 			return got.UnsortedList()
 		}
-		Eventually(seen, "10s", "200ms").Should(ConsistOf(here.loop, held.loop), "the pod that is there at the start")
-		Consistently(seen, "1s", "200ms").Should(HaveLen(2))
+		Eventually(seen, "10s", "200ms").Should(ConsistOf(here.loop, held.loop, heldLearning.loop), "the pod that is there at the start")
+		Consistently(seen, "1s", "200ms").Should(HaveLen(3))
 		got.Clear()
 
 		here.setAgent(corev1.PodRunning, here.started(0)) // another pod in that namespace
 		Consistently(seen, "1s", "200ms").Should(BeEmpty())
 
 		here.kubeArmor("ka", here.started(time.Second))
-		Eventually(seen, "10s", "200ms").Should(ConsistOf(here.loop, held.loop), "KubeArmor restarted")
-		Consistently(seen, "1s", "200ms").Should(HaveLen(2))
+		Eventually(seen, "10s", "200ms").Should(ConsistOf(here.loop, held.loop, heldLearning.loop), "KubeArmor restarted")
+		Consistently(seen, "1s", "200ms").Should(HaveLen(3))
+	})
+
+	It("lists the sandbox pods again when the first list fails", func() {
+		l := newT212Loop()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ka", Namespace: l.loop.Namespace}, Spec: corev1.PodSpec{NodeName: l.node}}
+		request := reconcile.Request{NamespacedName: l.loop}
+		l.r.apiReader = &failingReader{Reader: k8sClient, failures: 1}
+		Expect(l.r.kubeArmorPodToLoopRequests(ctx, pod)).To(ContainElement(request))
+		l.r.apiReader = &failingReader{Reader: k8sClient, failures: 2}
+		Expect(l.r.kubeArmorPodToLoopRequests(ctx, pod)).NotTo(ContainElement(request), "control: the reader makes the list fail")
 	})
 
 	It("changes nothing when the KubeArmorPolicy is missing", func() {

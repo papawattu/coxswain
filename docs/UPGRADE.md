@@ -22,8 +22,10 @@ operator sees the restart only afterwards.
   them when all KubeArmor pods are Ready.
 - **The upgrade of the operator can stop a Loop once.** This happens when KubeArmor
   restarted earlier under an agent that still runs.
-- The start times are not compared with `--allow-unenforced`, or for a Loop in learn
-  mode. A Loop in learn mode still waits while KubeArmor is away, as before.
+- **A Loop in learn mode is stopped more often than before,** when it runs on the node
+  of the restart. The start times are not compared for it. But the operator now looks
+  at once when KubeArmor changes, and it stops the Loop when it sees KubeArmor away.
+- With `--allow-unenforced` nothing changes.
 
 ## The DNS forwarder answers only the names that a Loop needs (T-204)
 

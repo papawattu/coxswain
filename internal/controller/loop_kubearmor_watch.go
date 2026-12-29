@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/engine"
 	"github.com/papawattu/coxswain/internal/policy"
 )
 
@@ -62,7 +63,9 @@ func (r *LoopReconciler) kubeArmorPodSource(c cache.Cache) source.Source {
 // kubeArmorPodToLoopRequests names the Loops that a change of a KubeArmor pod
 // concerns: those with a sandbox pod on its node, and those that the operator holds
 // because the engine does not enforce. The others get no pass, because the gate
-// holds every Loop that has a pass while KubeArmor on any node is not Ready.
+// holds every Loop that has a pass while KubeArmor on any node is not Ready. A Loop
+// that runs in learn mode is one of the others: its condition is False too, but with
+// the reason AuditOnly, and a held one has another reason.
 func (r *LoopReconciler) kubeArmorPodToLoopRequests(ctx context.Context, obj client.Object) []reconcile.Request {
 	log := logf.FromContext(ctx)
 	pod, ok := obj.(*corev1.Pod)
@@ -76,8 +79,16 @@ func (r *LoopReconciler) kubeArmorPodToLoopRequests(ctx context.Context, obj cli
 			reader = r.apiReader // the cache of the manager has no sandbox pods
 		}
 		sandboxPods := &corev1.PodList{}
-		if err := reader.List(ctx, sandboxPods, client.MatchingFields{"spec.nodeName": pod.Spec.NodeName},
-			client.MatchingLabels{policy.ComponentLabelKey: policy.ComponentAgentLabel}); err != nil {
+		list := func() error {
+			return reader.List(ctx, sandboxPods, client.MatchingFields{"spec.nodeName": pod.Spec.NodeName},
+				client.MatchingLabels{policy.ComponentLabelKey: policy.ComponentAgentLabel})
+		}
+		// A running Loop has no regular pass, so a failed list gets a second try.
+		err := list()
+		if err != nil {
+			err = list()
+		}
+		if err != nil {
 			log.Error(err, "Could not list the sandbox pods on the node of a KubeArmor pod", "node", pod.Spec.NodeName)
 		}
 		for i := range sandboxPods.Items {
@@ -93,7 +104,7 @@ func (r *LoopReconciler) kubeArmorPodToLoopRequests(ctx context.Context, obj cli
 	for i := range list.Items {
 		loop := &list.Items[i]
 		cond := meta.FindStatusCondition(loop.Status.Conditions, PolicyEnforcedCondition)
-		if cond != nil && cond.Status != metav1.ConditionTrue && !isTerminalPhase(loop.Status.Phase) {
+		if cond != nil && cond.Status != metav1.ConditionTrue && cond.Reason != engine.ReasonAuditOnly && !isTerminalPhase(loop.Status.Phase) {
 			loops.Insert(client.ObjectKeyFromObject(loop))
 		}
 	}

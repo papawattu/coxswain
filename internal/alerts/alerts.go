@@ -135,6 +135,34 @@ type Alert struct {
 	// Detail is free-form correlation data (the policy name/hash, the
 	// resolved IP, the HTTP status).
 	Detail string
+	// ProofRefusal marks a refusal of one of the two proof files (ADR-0017). It
+	// is the runner's own check only if the pod is also the Loop's sandbox pod,
+	// which the relay decides.
+	ProofRefusal bool
+}
+
+// The files that the operator mounts so that the runner can prove that KubeArmor
+// enforces the policy (ADR-0017). The runner uses the same two paths.
+const (
+	proofExecPath = "/coxswain-proof/exec"
+	proofFilePath = "/coxswain-proof/file"
+)
+
+// isProofRefusal reports whether an engine record is the refusal of a proof file.
+// The paths must match exactly, so nothing else is dropped. KubeArmor takes them
+// from the kernel, not from the name that a program gives itself. With a files
+// list, the refused start can also appear as a File record.
+func isProofRefusal(blocked bool, operation, resource, process string) bool {
+	if !blocked {
+		return false
+	}
+	switch operation {
+	case "Process":
+		return resource == proofExecPath && process == proofExecPath
+	case "File":
+		return resource == proofExecPath || resource == proofFilePath
+	}
+	return false
 }
 
 // Verdict renders the alert's verdict for the Q4 envelope: the engine says
@@ -306,6 +334,8 @@ func parseKubeArmor(raw map[string]json.RawMessage) (Alert, bool) {
 		Container: str(raw, "ContainerName", "containerName"),
 		Source:    SourceKubeArmor,
 	}
+	al.ProofRefusal = isProofRefusal(al.Blocked, al.Operation,
+		str(raw, "Resource", "resource"), str(raw, "ProcessName", "processName"))
 	al.Target = firstNonEmpty(str(raw, "Resource", "resource"), str(raw, "Source", "source"), str(raw, "Operation", "operation"))
 	// P6b-2: the operation (Process/File/Network) is kept first in the detail,
 	// so `cox policy suggest` can tell an exec path from a file path (the

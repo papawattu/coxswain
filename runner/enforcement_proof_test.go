@@ -37,6 +37,9 @@ func (n *fakeNode) proof(limit time.Duration, lists ...string) enforcementProof 
 		lists: lists, limit: limit,
 		now: func() time.Time { return epoch.Add(n.elapsed) },
 		wait: func(_ context.Context, d time.Duration) {
+			if d <= 0 || len(n.waits) >= 10000 {
+				panic("the proof waits " + d.String() + ", so it would try without an end")
+			}
 			n.elapsed += d
 			n.waits = append(n.waits, d)
 			if n.onWait != nil {

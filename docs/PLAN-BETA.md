@@ -45,7 +45,7 @@ with `approval.mode: Manual`, and:
 
 ### B1. Checkpoints (PLAN.md Phase 3, part 1). Needs **D59**
 - **What:**
-  - a VolumeSnapshot of the workspace PVC after each successful verify,
+  - a VolumeSnapshot of the workspace PVC after each verify, passed or failed,
     named `checkpoint-<loop>-iter-<N>`, recorded in `status.checkpoint`;
   - retention: the last 3 plus every milestone checkpoint; GC the rest;
   - finalizers clean up snapshots and sandboxes in `CleaningUp`.

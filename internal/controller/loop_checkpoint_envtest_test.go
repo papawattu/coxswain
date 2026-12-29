@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// B1 (PLAN-BETA): the workspace checkpoints. After each successful verify the
-// operator takes a VolumeSnapshot of the Loop's workspace PVC
+// B1 (PLAN-BETA): the workspace checkpoints. After each verify, passed or
+// failed, the operator takes a VolumeSnapshot of the Loop's workspace PVC
 // (checkpoint-<loop>-iter-<N>), records it in status.checkpoint and
 // status.checkpoints, applies retention (the last 3 plus every milestone),
 // and — via the finalizer — deletes the Loop's snapshots in CleaningUp.
@@ -400,6 +400,68 @@ var _ = Describe("B1: workspace checkpoints (PLAN-BETA)", func() {
 		c = b1CheckpointCondition(fresh)
 		Expect(c.Status).To(Equal(metav1.ConditionTrue), "the support is available again on the retry")
 		Expect(c.Reason).To(Equal(CheckpointReasonAvailable))
+	})
+
+	It("replaces the old message of CheckpointsAvailable once: one status write, no Event, the same transition time (T-181)", func() {
+		ns := "b1-message-" + nowSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+		b1CreateVSC()
+
+		name := "msgloop"
+		Expect(k8sClient.Create(ctx, &coxv1alpha1.Loop{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       b1LoopSpec(),
+		})).To(Succeed())
+		r := b1NewReconciler(true, false)
+		b1DriveToSucceeded(ctx, r, ns, name)
+		steady := b1Reconcile(r, ns, name)
+		for range 5 {
+			steady = b1Reconcile(r, ns, name)
+		}
+		Expect(b1Reconcile(r, ns, name).ResourceVersion).To(Equal(steady.ResourceVersion),
+			"the Loop is steady before the old message goes in")
+
+		By("storing the message of an operator before T-181")
+		old := b1CheckpointCondition(steady)
+		Expect(old).NotTo(BeNil())
+		old.Message = "volume-snapshot checkpoints are being taken after each successful verify (driver " + b1Driver + ")"
+		old.LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+		since := old.LastTransitionTime
+		Expect(k8sClient.Status().Update(ctx, steady)).To(Succeed())
+
+		rec := record.NewFakeRecorder(64)
+		r.Recorder = rec
+		statusWrites := 0
+		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		r.Client = interceptor.NewClient(watching, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := obj.(*coxv1alpha1.Loop); ok && sub == "status" {
+					statusWrites++
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})
+
+		By("the first pass stores the new message")
+		loop := b1Reconcile(r, ns, name)
+		got := b1CheckpointCondition(loop)
+		Expect(got).NotTo(BeNil())
+		Expect(got.Message).To(Equal("checkpoints are available: the operator takes a volume snapshot of the workspace after each verify, passed or failed (driver " + b1Driver + ")"))
+		Expect(got.Status).To(Equal(metav1.ConditionTrue))
+		Expect(got.Reason).To(Equal(CheckpointReasonAvailable))
+		Expect(got.LastTransitionTime.Equal(&since)).To(BeTrue(), "only the message changed, so the transition time stays")
+		Expect(statusWrites).To(Equal(1))
+
+		By("the next passes write nothing")
+		for range 3 {
+			Expect(b1Reconcile(r, ns, name).ResourceVersion).To(Equal(loop.ResourceVersion))
+		}
+		Expect(statusWrites).To(Equal(1), "the new message must not cause a loop of status updates")
+		Expect(rec.Events).To(BeEmpty(), "a change of the message alone sends no Event")
 	})
 
 	It("takes the checkpoint for a FAILED verify on the iterate path: checkpoint-<loop>-iter-N with Milestone=false on a later reconcile, and NO checkpoint for iter-(N+1) (the iterate increments to N+1 and persists it; the checkpoint create for N may have failed or been skipped; must FAIL against 06767ac which keys off the current iteration)", func() {

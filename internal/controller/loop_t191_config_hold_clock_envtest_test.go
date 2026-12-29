@@ -231,6 +231,40 @@ var _ = Describe("T-191: the time of a hold for a wrong configuration is not act
 		Entry("invalid policy", "policy/cox pause", invalidPolicy),
 		Entry("missing Secret", "Secret/cox pause", missingSecret),
 	)
+
+	DescribeTable("the advice for users: pause the Loop before the configuration changes",
+		func(name string, hold t191Hold) {
+			l := newT191Loop(name, hold, coxv1alpha1.BudgetConfig{MaxWallClock: "1h", OnExceeded: coxv1alpha1.BudgetExceededActionFail})
+			l.work()
+			l.suspend(true)
+			loop := l.pass("cox pause", 0)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
+
+			hold.breakIt(l.key.Namespace)
+			for _, d := range []time.Duration{0, time.Minute, 3 * time.Hour} {
+				loop = l.pass("paused and held", d)
+				Expect(conditionFalseAny(loop, hold.condition)).To(BeTrue(), "control: the Loop is held")
+				Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
+				Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "the agent stays stopped")
+			}
+			hold.repair(l.key.Namespace)
+			loop = l.pass("repaired", time.Minute)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
+
+			l.suspend(false)
+			loop = l.pass("cox resume", 0)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning), "the Loop goes on")
+			Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
+			Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3000), "without the hold")
+			loop = l.pass("works", 9*time.Minute)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
+			Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3540), "the clock runs again")
+		},
+		Entry("invalid policy", "policy/pause first", invalidPolicy),
+		Entry("missing Secret", "Secret/pause first", missingSecret),
+	)
 })
 
 // conditionFalseAny reports whether the condition is False, for any reason.

@@ -142,6 +142,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# T-154: the e2e scripts that create Loops make the D102 Secret opt-in, and stop without it (the real
 	@# blocks of each script, stubbed kubectl, no cluster).
 	$(MAKE) secret-opt-in-test
+	@# T-208: every KubeArmor install is pinned and has a memory limit (real script, stubbed karmor and kubectl, no cluster).
+	$(MAKE) kubearmor-install-test
 	@# F29: the Helm chart's manager role and CRDs must not drift from config/ (serviceaccounts rule, lessonsAvailable were missing).
 	$(MAKE) chart-drift-test
 	@# T-94: the test-impact selector runs its execution test (stubbed git, no cluster, <30s).
@@ -251,6 +253,10 @@ lint: golangci-lint ## Run golangci-lint linter
 .PHONY: secret-opt-in-test
 secret-opt-in-test: ## T-154: the execution test of hack/secret-opt-in.sh and of its use in the e2e scripts (stubbed kubectl).
 	./hack/secret-opt-in-test.sh
+
+.PHONY: kubearmor-install-test
+kubearmor-install-test: ## T-208: the execution test of hack/install-kubearmor.sh, its config and our install steps (stubbed karmor and kubectl, no cluster).
+	@bash hack/kubearmor-install-test.sh
 
 .PHONY: hack-guard-test
 hack-guard-test: ## Run the I290 shell guard's execution test.

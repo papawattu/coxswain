@@ -338,8 +338,11 @@ type kubectlMemoryStore struct {
 const memoryListScript = `for f in /memory/*.txt; do [ -f "$f" ] || continue; printf '%s ' "${f#/memory/}"; base64 "$f" | tr -d '\n'; echo; done`
 
 // memoryWriteScript decodes <name> <base64> argument pairs into /memory,
-// never overwriting an existing file (no-clobber via a temp file + ln).
-const memoryWriteScript = `set -e; while [ $# -gt 0 ]; do printf '%s' "$2" | base64 -d > "/memory/$1.tmp"; if [ -e "/memory/$1" ]; then rm -f "/memory/$1.tmp"; else mv "/memory/$1.tmp" "/memory/$1"; fi; shift 2; done`
+// never overwriting an existing file (no-clobber via a temp file + mv). The temp
+// file has a memkey.TempPrefix name with the pod's host name in it, so two
+// imports at the same time do not share one, and the trap removes it after an
+// error (T-198).
+const memoryWriteScript = `set -e; t=; trap 'rm -f "$t"' EXIT; while [ $# -gt 0 ]; do t="/memory/.tmp-$1-$(hostname)-$$"; printf '%s' "$2" | base64 -d > "$t"; if [ -e "/memory/$1" ]; then rm -f "$t"; else mv "$t" "/memory/$1"; fi; shift 2; done`
 
 func (k *kubectlMemoryStore) ListFiles(ctx context.Context, pvcName string) (map[string][]byte, error) {
 	out, _, err := k.pod.runPod(ctx, pvcName, true, []string{memShell, "-c", memoryListScript})

@@ -624,11 +624,41 @@ bytes. A check that printed nothing shows `(no output)`.
 | `SecretsUsable=False reason=NamespaceNotEnabled` | The namespace has no D102 `RoleBinding` for the `coxswain-secret-reader` ClusterRole; the Loop is held (no sandbox) until it is added (Secret opt-in, below). |
 | `SecretsUsable=False reason=SecretNotOptedIn` | A named Secret is missing the `coxswain.io/usable: "true"` label; the message names the Secret and the field that references it. |
 | `SecretsUsable=False reason=SecretNotFound` | A named Secret does not exist in the Loop's namespace. |
+| `SecretsUsable=Unknown reason=SecretReadFailed` | The operator could not read a named Secret because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
+| `PolicyValid=Unknown reason=PolicyReadFailed` | The operator could not read a referenced policy because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
 | `PodUnschedulable=True reason=Unschedulable` | A Loop pod (proxy or sandbox) is rejected by the scheduler (`PodScheduled=False` with reason `Unschedulable`). The message names the stuck pod and the scheduler's own message. The Loop is held while the stuck state lasts less than 10 minutes; past the bound, the Loop **fails** with `reason=PodUnschedulable` (phase `Failed`). While the Loop is Paused, the bound's clock is reset (a paused Loop does not fail on resume). |
 | `PhaseBlocked=True reason=PhaseBlocked` | The runner's last claim for the current phase is `status=blocked` and the advance waits for the next agent run's claim (the blocked-claim hold, I47 follow-up). The message names the runner's blockedReason (the offender). The hold is indefinite by design (the remedy is agent or human action on the workspace) but visible and bounded: the count is keyed to the termination's identity (`status.phaseBlock`: a re-read of the same termination never counts, a new blocked run counts), and at 3 distinct blocked terminations for the phase+iteration episode the Loop **fails** with `reason=PhaseBlocked`. A step-budget episode (the runner's `maxSteps reached without a final answer` refusal) is held and fails the same way but carries the distinct `reason=StepBudgetExhausted` (T-111) so the remedy is readable from the reason. |
 | `Failed=True reason=PhaseBlocked` | The blocked-claim hold's bound was exhausted: 3 distinct blocked terminations for the phase+iteration episode (I47 follow-up). The message names the offender (the runner's blockedReason). The `status.phaseBlock` count is kept on the status as the audit trail; the remedy is agent or human action on the workspace, then re-running the Loop. If the offender is `maxSteps reached without a final answer`, the terminal reason is `StepBudgetExhausted` instead (the row below). |
 | `Failed=True reason=StepBudgetExhausted` | The blocked-claim hold's bound was exhausted by the runner's step-budget exhaustion (`maxSteps reached without a final answer`; T-111): 3 distinct blocked terminations carrying that reason for the phase+iteration episode. The phase ran out of model rounds before finishing: raise the budget with `spec.loop.maxSteps` (1-500, runner default 25; T-28) and re-run, or reduce the goal so the phase fits the budget. The `status.phaseBlock` count is kept on the status as the audit trail. |
 | `VerifyScratchValid=False reason=VerifyScratchLimit` | `spec.verify.tmpSizeLimit` (ADR-0013, T-20; default 8Gi since T-91, immutable) exceeds the user-set ephemeral-storage limit in `spec.verify.resources.limits.ephemeral-storage`: the pod's limit would fire before the scratch's sizeLimit, so the scratch could never use the space the field asks for. The Loop is held with no sandbox and no verify Job; one Warning Event (`VerifyScratchLimit`) names both values and the fix (lower the scratch to at most the limit, or raise the limit). The condition returns to `True reason=ScratchWithinLimit` on the next clean reconcile. |
+
+### A hold for a wrong configuration (T-191)
+
+The operator holds a Loop while its configuration is wrong. A condition names the
+cause:
+
+| Condition | Cause | When the operator stops the agent |
+|---|---|---|
+| `PolicyValid=False` | a policy is missing or invalid | at once |
+| `SecretsUsable=False` | a Secret is missing or not opted in | after one minute |
+| `ModelConfigValid=False` | the model fields are not set | after one minute |
+| `RunnerAvailable=False reason=UnknownHarness` | the operator does not list the harness | after one minute |
+| `VerifyScratchValid=False` | the scratch size is above the storage limit | after one minute |
+
+During a hold the operator does not check the token, cost and time limits. That is
+why it stops the agent. After the repair the phase (`Planning` or `Implementing`)
+starts again, and the files in the workspace stay. A verify Job that already runs
+goes on.
+
+`status.configurationHold` shows when the hold started and when the operator stopped
+the agent. The time until the stop is active time. The time after it is not. If the
+operator then cannot read the Secret or the policy, the hold stays and the agent stays
+stopped.
+
+**Which time counts for `spec.budget.maxWallClock`:** the time counts, except when the
+Loop is paused, finished, waits for an approval, or waits for you to repair its
+configuration. While the Loop waits for the Judge or for its delivery, the limit does
+not stop it.
 
 ### Secret opt-in (D76/D102)
 
@@ -666,7 +696,8 @@ objects) until the label or the binding is added; labelling the Secret or
 creating the RoleBinding releases the SAME Loop on its next reconcile (no
 restart). A Loop that names no Secret is unaffected (`SecretsUsable=True
 reason=NoSecrets`). Unlabelling a Secret, deleting it, or removing the
-RoleBinding re-holds the Loop on its next reconcile (fail-closed). See
+RoleBinding re-holds the Loop on its next reconcile (fail-closed). If an agent
+runs then, the operator stops it after one minute (see the section above). See
 `docs/UPGRADE.md` (the D76/D102 section) and `docs/TROUBLESHOOTING.md`.
 
 ---
@@ -1313,9 +1344,11 @@ deduplicated and sorted — and it never contains a deny:
   in `detail`); init containers' records in that pod still count, while the
   verify pod and the proxies do not (D112);
 - KubeArmor process records become `exec`, keeping only the executable's
-  absolute path (the command's arguments are dropped); a path under a
-  writable mount (/workspace, /scratch, /tmp) or not canonical is listed as
-  a comment instead, because the CRD rejects it (R15);
+  absolute path (the command's arguments are dropped). A path that the
+  AgentPolicy refuses is printed as a comment instead, with the reason: it is
+  under a writable mount (/workspace, /scratch, /tmp), has `//`, a `.` or `..`
+  segment or a character that is not allowed, or is longer than 512 characters
+  (R15);
 - KubeArmor file records become `files`: a directory with more than 5
   distinct paths becomes one `dir/` entry (recursive, D113); otherwise
   the exact paths are kept;

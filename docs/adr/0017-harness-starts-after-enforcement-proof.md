@@ -80,8 +80,9 @@ so that a long wait does not add many records to KubeArmor.
 ### 3. When there is no proof
 
 After 120 s the runner writes the reason to its termination message and ends with
-an exit code of its own. The kubelet starts the container again, and the runner
-tries again. The harness never starts without a proof.
+exit code 75 (`EX_TEMPFAIL`: a later try can succeed). No other path of the runner
+ends with this code. The kubelet starts the container again, and the runner tries
+again. The harness never starts without a proof.
 
 The limit is about four times the longest delay that we measured. It is an
 operator flag, `--enforcement-proof-timeout`, because we have no upper limit.
@@ -98,6 +99,16 @@ This is a hold, like `SandboxFenceNotReady`. It is not a failure of the agent. T
 exit code must not reach the two paths that end a Loop: the malformed claim
 (`failClosedTerminatedClaim`) and the count of sandbox failures
 (`applySandboxFailure`).
+
+**A pod that is deleted during the proof.** The runner stops, starts nothing, and ends
+with exit code 0 and without a message. This is not a finished phase, because an
+empty message is not a valid claim. While the pod is being deleted, the operator
+decides nothing from it: the Loop does not advance and does not fail, there is no
+Warning Event, and the condition does not become True because of it. The next pod does
+its own proof. The rules of T-183 for each deleted sandbox pod stay: a valid claim
+still counts, one Normal Event names the deleted pod, and the Loop fails if the pod is
+still there 5 minutes after its deletion time. A pod that is not being deleted and ends
+with exit code 0 and no claim still fails the Loop.
 
 The condition becomes False in these cases:
 
@@ -330,6 +341,9 @@ alerts per second. So the check does not make KubeArmor drop alerts of the agent
   Build task 5 checks it. A fix would be a separate task.
 - **Another security module** that refuses only these two files would look like a
   proof. We know of none in our setup.
+- **`EPERM` for another reason.** If the kernel refuses each new process with `EPERM`
+  for a reason other than KubeArmor, the runner takes that for a refusal of the `exec`
+  list. `access()` checks only the file, so it does not show this.
 - **More start time.** A Loop waits for the delay at each phase. In the experiment
   the first refusal came after 1.91 s (middle value).
 

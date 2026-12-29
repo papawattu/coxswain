@@ -421,6 +421,8 @@ lesson (`cmd/memory-writer/main.go`), in this shape:
 ```
 summary: total=11 written=2 dropped=9
 evicted <sha12> cap
+rescreened <sha12> <static rule>
+kept <sha12> the text (0 bytes) does not fit the file name
 truncated 3 lessons over the batch cap 20
 lesson-001 <sha12> written eligible
 lesson-002 <sha12> dropped curator: <free model text>
@@ -437,6 +439,14 @@ to enforce the per-PVC cap (100 lessons). The `<sha12>` is the evicted
 file's name truncated to 12 hex chars. Eviction happens after a
 successful write, oldest-first by file mtime (ties by name), and never
 touches a lesson written in the same run.
+- `rescreened <sha12> <static rule>` — the writer deleted a saved lesson
+that breaks a current rule.
+- `kept <sha12> the text (N bytes) does not fit the file name` — the text
+of a saved lesson is empty, cut or changed: its SHA-256 is not the file
+name. The writer read it twice, 0.5 seconds apart, and did not delete it.
+If the line comes back in each Loop, the file is damaged. The writer
+repairs it when a Loop proposes the same lesson again. A damaged file with
+a secret in it is deleted, with a `rescreened` line.
 - `truncated N lessons over the batch cap 20` — the input had more than
 the per-write cap (20 lessons) and the surplus was not processed (the
 lessons file is writable by the agent, so the count is untrusted).
@@ -1923,8 +1933,9 @@ requeues until it is fixed:
 | Reason | Means |
 |---|---|
 | `NamespaceNotEnabled` | the namespace has no `RoleBinding` from the `coxswain-secret-reader` ClusterRole to the operator's ServiceAccount (the D102 per-namespace opt-in is missing) |
-| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) — or the operator could not read it (a transient read error fails closed to this reason) |
+| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) |
 | `SecretNotFound` | the named Secret does not exist in the Loop's namespace |
+| `SecretReadFailed` (the condition is `Unknown`) | the API server gave an error, so the operator does not know the state of the Secret |
 
 **What it means:** the D76 confused-deputy fix. A Loop author could previously
 name ANY Secret in their namespace, and the operator mounted it and presented
@@ -1939,15 +1950,18 @@ never the data), and re-checks on every reconcile, so labelling the Secret or
 creating the RoleBinding releases the SAME Loop on its next reconcile (no
 restart), and unlabelling or removing the binding re-holds it (fail-closed).
 
-**While a sandbox is already running:** the gate runs before any object is
-created, so removing the label (or the namespace's RoleBinding) holds LATER
-steps (verify, deliver, proxy objects) but does not suspend a sandbox that is
-already running. Re-adding the label releases the later steps.
+**While the agent is already running:** if the Secret is not usable for one minute,
+the operator stops the agent, because it does not check the token, cost and time
+limits during the hold (T-191). After the repair the phase starts again. The files in
+the workspace stay, and the time after the stop does not count for
+`spec.budget.maxWallClock`. A Secret that you replace within a minute does not stop
+the agent. For a longer change, pause the Loop first: `kubectl cox pause <loop>`.
 
-**`SecretNotOptedIn` on a label that is there:** a transient read error on the
-operator's metadata read of the Secret also fails closed to this reason
-(re-hold; it clears on the next reconcile) — before you unlabel or re-bind,
-wait one reconcile and check the label again.
+**`SecretsUsable=Unknown reason=SecretReadFailed`:** you do not need to change the
+Secret. The operator reads it again, at the latest after one minute. An agent that works
+goes on in the meantime. If the message says that the operator stopped the agent, the
+Loop was on hold before, and the agent stays stopped until the operator can read the
+Secret. If the condition stays, look at the API server.
 
 **What to do:**
 

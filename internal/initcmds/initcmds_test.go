@@ -3,6 +3,7 @@ package initcmds
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -179,6 +180,35 @@ func TestApplyMemoryCopyInEmptySrcLeavesNoDestDir(t *testing.T) {
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Errorf("empty src must leave NO dest dir (stat err=%v)", err)
+	}
+}
+
+// T-198: a temporary file of a writer is not a lesson. It does not reach the
+// agent, and alone it does not make a memory.
+func TestApplyMemoryCopyInSkipsTemporaryFiles(t *testing.T) {
+	name := strings.Repeat("ab", 32) + ".txt"
+	temps := []string{".tmp-" + name + "-1", name + ".tmp"}
+	src, root := t.TempDir(), t.TempDir()
+	dest := filepath.Join(root, "memory")
+	for _, n := range temps {
+		plant(t, filepath.Join(src, n), "half a les")
+	}
+	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Errorf("only temporary files: want no dest dir (stat err=%v)", err)
+	}
+	plant(t, filepath.Join(src, name), "a lesson")
+	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Errorf("copied %v, want only %s", entries, name)
 	}
 }
 

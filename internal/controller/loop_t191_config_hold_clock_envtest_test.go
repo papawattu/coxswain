@@ -481,6 +481,22 @@ var _ = Describe("T-191: the time of a hold for a wrong configuration is not act
 		Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
 	})
 
+	It("the time before the hold counts when a cluster gate had stopped the agent already", func() {
+		l := newT191Loop("Secret/gate", missingSecret, pauseAtOneHour)
+		l.work()
+		l.r.AllowUnenforced = false
+		l.pass("gate", 0)
+		Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "control")
+		missingSecret.breakIt(l)
+		loop := l.pass("held", 5*time.Minute)
+		Expect(l.message(missingSecret.condition)).NotTo(ContainSubstring("The operator stop"), "the hold did not stop the agent")
+		Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3300), "the wait for the cluster counts")
+		l.pass("held", time.Hour)
+		missingSecret.repair(l)
+		loop = l.pass("repaired", 0)
+		Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3300), "the hold does not")
+	})
+
 	It("a finished Loop records no hold and gains no time", func() {
 		l := newT191Loop("Secret/finished", missingSecret, pauseAtOneHour)
 		l.work()

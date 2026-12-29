@@ -1231,8 +1231,11 @@ policy enforces, as before.
 Learn mode applies only when **every** policy the Loop references is
 `auditOnly`. Then the Loop's pod-level KubeArmorPolicy for the agent renders
 with `spec.action: Audit` — KubeArmor records the agent's activity but never
-blocks. The model and egress proxies' policies stay `Block`, and the DNS forwarder
-still refuses names that are not on its list. The Loop shows
+blocks. So learn mode does not block the exec, the file access and the connections of the
+agent. DNS is different: the Loop's DNS forwarder refuses every name outside the
+platform list, also in learn mode (see
+[Reading the DNS forwarder log](#reading-the-dns-forwarder-log)). The model and egress
+proxies' policies stay `Block`. The Loop shows
 `PolicyEnforced=False` with reason `AuditOnly`. The D30 gate is unchanged: a
 learn-mode Loop still needs a working engine (KubeArmor installed and the node
 enforcing), otherwise the usual hold applies (e.g. `NodeNotEnforcing`).

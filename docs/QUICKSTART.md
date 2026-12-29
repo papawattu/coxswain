@@ -1201,8 +1201,8 @@ blocked-egress and egress-proxy SNI logs) is under
   exec-deny:** the operator's KubeArmorPolicy for the agent is `action: Block`
   (default-deny) with a DNS Allow for **only** `<loop>-proxy.<ns>.svc` +
   `model-endpoint`. The eBPF engine (BPF-LSM) enforces that fence, and since T-204 the
-  Loop's DNS forwarder refuses the same names without KubeArmor too: a direct DNS
-  lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
+  Loop's DNS forwarder, which does not need KubeArmor, refuses every name that is not on
+  its own list: a direct DNS lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
   (`getent`/`curl` fail, and the KubeArmor audit emits an `Action: Block` /
   `Result: "Permission denied"` alert for `Operation: Network`). Agent **exec**
   is **unrestricted by design** — the policy has no exec-deny rule, so a

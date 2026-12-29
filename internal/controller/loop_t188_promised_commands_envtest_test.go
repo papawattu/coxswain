@@ -201,7 +201,7 @@ var _ = Describe("T-188: a command that we promise to the user works", func() {
 	})
 
 	DescribeTable("resume, for a Loop that its budget paused, after the user raised the limit",
-		func(budget *coxv1alpha1.BudgetConfig, raise func(*coxv1alpha1.BudgetConfig), refused bool) {
+		func(budget *coxv1alpha1.BudgetConfig, raise func(*coxv1alpha1.BudgetConfig)) {
 			l := newT188Loop(func(s *coxv1alpha1.LoopSpec) {
 				s.Budget = budget
 				s.Agent = coxv1alpha1.AgentConfig{Image: runnerImage, Model: testModel,
@@ -226,9 +226,7 @@ var _ = Describe("T-188: a command that we promise to the user works", func() {
 			l.annotate(resumeAnnotation, resumeAnnotationTrue)
 			loop = l.pass(time.Second)
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
-			if refused {
-				Expect(drainEvents(l.rec)).To(ContainElement(ContainSubstring(resumeRefusedEventReason)))
-			}
+			Expect(drainEvents(l.rec)).To(ContainElement(ContainSubstring(resumeRefusedEventReason)))
 
 			By("with a higher limit it runs again and keeps running")
 			l.change(func(loop *coxv1alpha1.Loop) { raise(loop.Spec.Budget) })
@@ -239,12 +237,10 @@ var _ = Describe("T-188: a command that we promise to the user works", func() {
 			Expect(l.pass(time.Second).Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
 		},
 		Entry("maxWallClock", &coxv1alpha1.BudgetConfig{MaxWallClock: "1h"},
-			func(b *coxv1alpha1.BudgetConfig) { b.MaxWallClock = "2h" }, true),
-		// The operator does not check the cost before it resumes. It resumes the Loop and
-		// pauses it again in the same pass, without a ResumeRefused Event.
+			func(b *coxv1alpha1.BudgetConfig) { b.MaxWallClock = "2h" }),
 		Entry("maxCostUsd", &coxv1alpha1.BudgetConfig{MaxCostUsd: p2dCostCap,
 			ModelPrices: &coxv1alpha1.ModelPrices{PromptUsdPerMtok: "1", CompletionUsdPerMtok: "1"}},
-			func(b *coxv1alpha1.BudgetConfig) { b.MaxCostUsd = "1" }, false),
+			func(b *coxv1alpha1.BudgetConfig) { b.MaxCostUsd = "1" }),
 	)
 
 	Describe("a plan that waits for approval", func() {

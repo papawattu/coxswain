@@ -890,10 +890,10 @@ type BudgetConfig struct {
 	MaxTokens *int64 `json:"maxTokens,omitempty"`
 
 	// maxWallClock is the accumulated ACTIVE time cap as a Go duration
-	// string (e.g. "1h30m"). It does not count time spent Paused (the
-	// budget clock stops while the Loop is paused; see P2d's
-	// status.budget.activeSeconds accumulation). nil means no wall-clock
-	// cap. The pattern admits only Go duration parts (no commas, no signs,
+	// string (e.g. "1h30m"). The time counts, except when the Loop is
+	// paused, finished, waits for an approval, or waits for you to repair
+	// its configuration. While the Loop waits for the Judge or for its
+	// delivery, the limit does not stop it. nil means no wall-clock cap. The pattern admits only Go duration parts (no commas, no signs,
 	// no bare numbers — the operator seam's ParseMaxWallClock is the final
 	// gate and rejects sub-second caps).
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
@@ -1408,6 +1408,12 @@ type LoopStatus struct {
 	// +optional
 	Budget *BudgetStatus `json:"budget,omitempty"`
 
+	// configurationHold is set while the Loop waits for the user to repair its
+	// configuration: a policy, a Secret, the model fields, the harness or the
+	// scratch size for verify. A condition names the cause.
+	// +optional
+	ConfigurationHold *ConfigurationHoldStatus `json:"configurationHold,omitempty"`
+
 	// stallHistory is the ring of the last 10 verify-failure iterations
 	// (one StallEntry per failed verify Job, atomic list, P2c/P2e). The
 	// stall detector (P2e) needs only the recent consecutive run.
@@ -1734,6 +1740,17 @@ type JudgeProxyUsage struct {
 	// lastUnmeteredRequests is the last-read cumulative unmetered-request counter.
 	// +optional
 	LastUnmeteredRequests int64 `json:"lastUnmeteredRequests,omitempty"`
+}
+
+// ConfigurationHoldStatus is the operator's record of a hold for a wrong configuration.
+type ConfigurationHoldStatus struct {
+	// since is when the hold started.
+	Since metav1.Time `json:"since"`
+
+	// agentStoppedAt is when the operator stopped the agent. The time from then
+	// until the repair is not active time.
+	// +optional
+	AgentStoppedAt *metav1.Time `json:"agentStoppedAt,omitempty"`
 }
 
 // BudgetStatus is the operator's record of the Loop's accumulated budget
@@ -2282,6 +2299,9 @@ const (
 	// SecretsUsableReasonSecretNotOptedIn: the named Secret exists but its
 	// coxswain.io/usable label is missing or not "true".
 	SecretsUsableReasonSecretNotOptedIn = "SecretNotOptedIn"
+	// SecretsUsableReasonSecretReadFailed: the operator could not read a named
+	// Secret, so the condition is Unknown.
+	SecretsUsableReasonSecretReadFailed = "SecretReadFailed"
 )
 
 // B2 restore condition reasons (the RestoreCondition's named reasons;

@@ -135,6 +135,8 @@ type secretUsability struct {
 	field string
 	// usable is true when the Secret exists and carries the opt-in label.
 	usable bool
+	// readFailed is true when the operator could not tell (an API error).
+	readFailed bool
 	// reason is the SecretsUsable reason to surface when usable is false
 	// (NamespaceNotEnabled / SecretNotFound / SecretNotOptedIn).
 	reason string
@@ -168,16 +170,14 @@ func checkSecretUsable(ctx context.Context, reader client.Reader, ns string, nam
 				ns, named.name, named.field),
 		}
 	case err != nil:
-		// A transient read error (not a NotFound / Forbidden) is treated as
-		// not opted in (fail closed): the Loop holds with the read error
-		// named, and the next requeue retries. It is NOT surfaced as a
-		// distinct reason — the condition reasons are the four owner-named
-		// values, and a transient error must not masquerade as an opt-in
-		// state.
+		// Another read error says nothing about the Secret. The Loop is held (fail
+		// closed) and the next requeue tries again, but the condition is Unknown
+		// and the agent goes on (T-191).
 		return secretUsability{
-			name:   named.name,
-			field:  named.field,
-			reason: coxv1alpha1.SecretsUsableReasonSecretNotOptedIn,
+			name:       named.name,
+			field:      named.field,
+			readFailed: true,
+			reason:     coxv1alpha1.SecretsUsableReasonSecretReadFailed,
 			message: fmt.Sprintf("the Secret %s named by %s could not be read through the API reader: %v (the Loop is held until the read succeeds and the Secret is opted in)",
 				named.name, named.field, err),
 		}
@@ -251,10 +251,10 @@ func (r *LoopReconciler) applySecretsGateEnabled(ctx context.Context, loop *coxv
 		}
 	}
 
-	lastStatus := metav1.ConditionUnknown
+	warn := false
 	for i := range loop.Status.Conditions {
-		if loop.Status.Conditions[i].Type == coxv1alpha1.SecretsUsableCondition {
-			lastStatus = loop.Status.Conditions[i].Status
+		if c := loop.Status.Conditions[i]; c.Type == coxv1alpha1.SecretsUsableCondition {
+			warn = c.Status == metav1.ConditionTrue || c.Reason == coxv1alpha1.SecretsUsableReasonSecretReadFailed
 		}
 	}
 
@@ -268,11 +268,17 @@ func (r *LoopReconciler) applySecretsGateEnabled(ctx context.Context, loop *coxv
 		return ctrl.Result{}, false
 	}
 
-	setCondition(loop, coxv1alpha1.SecretsUsableCondition, metav1.ConditionFalse, blocker.reason, blocker.message)
-	if err := r.Status().Update(ctx, loop); err != nil {
-		return ctrl.Result{}, true // the write failed; hold and retry
+	if blocker.readFailed {
+		setCondition(loop, coxv1alpha1.SecretsUsableCondition, metav1.ConditionUnknown, blocker.reason, blocker.message)
+		r.logHoldError(ctx, loop, r.endConfigurationHold(ctx, loop))
+		r.logHoldError(ctx, loop, r.Status().Update(ctx, loop))
+		return ctrl.Result{RequeueAfter: secretHoldRequeue}, true
 	}
-	if lastStatus == metav1.ConditionTrue {
+	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.SecretsUsableCondition, blocker.reason, blocker.message, configHoldGrace); err != nil {
+		r.logHoldError(ctx, loop, err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true // hold and retry
+	}
+	if warn {
 		// The transition True -> False (a labelled Secret became unlabelled,
 		// or a binding was removed): a Warning Event, per the gate's event
 		// rule. A False -> False message change does NOT re-emit.

@@ -400,7 +400,10 @@ var _ = Describe("P2d: budget decision (read + delta, wall clock, cost, onExceed
 		})
 		// activeSeconds 30m, a lastActiveStamp 60s in the past: this
 		// reconcile adds 60s -> 1860s; the remaining time is 3600-1860=1740s.
-		past := metav1.NewTime(time.Now().Add(-60 * time.Second))
+		// The clock of the reconciler stands still since newP2dReconciler, so the
+		// stamp comes from it too. With time.Now() the time that it took to create
+		// the Loop is missing in activeSeconds (T-195).
+		past := metav1.NewTime(nowPtr.Add(-60 * time.Second))
 		seedBudget(loop, func(b *coxv1alpha1.BudgetStatus) {
 			b.ActiveSeconds = 1800
 			b.LastActiveStamp = &past

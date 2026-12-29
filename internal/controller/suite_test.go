@@ -185,10 +185,8 @@ var _ = BeforeSuite(func() {
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, latest); err != nil {
 			return
 		}
-		for _, c := range latest.Status.Conditions {
-			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-				return
-			}
+		if isPodReady(latest) {
+			return
 		}
 		latest.Status.Conditions = append(latest.Status.Conditions, corev1.PodCondition{
 			Type: corev1.PodReady, Status: corev1.ConditionTrue,
@@ -216,12 +214,12 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	_, err = markInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			if pod, ok := obj.(*corev1.Pod); ok {
+			if pod, ok := obj.(*corev1.Pod); ok && !isPodReady(pod) {
 				markOne(ctx, pod.Name, pod.Namespace)
 			}
 		},
 		UpdateFunc: func(_, obj any) {
-			if pod, ok := obj.(*corev1.Pod); ok {
+			if pod, ok := obj.(*corev1.Pod); ok && !isPodReady(pod) {
 				markOne(ctx, pod.Name, pod.Namespace)
 			}
 		},
@@ -242,6 +240,11 @@ var _ = BeforeSuite(func() {
 				continue
 			}
 			for i := range list.Items {
+				// The pods of earlier specs stay in the API server. Without this
+				// check, each tick reads every one of them again (T-195).
+				if isPodReady(&list.Items[i]) {
+					continue
+				}
 				markOne(ctx, list.Items[i].Name, list.Items[i].Namespace)
 			}
 		}

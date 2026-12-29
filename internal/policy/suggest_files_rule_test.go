@@ -131,7 +131,10 @@ func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
 	if len(parts) < 7 {
 		t.Fatalf("only %d texts in the rule: %q", len(parts), parts)
 	}
-	cases := []string{"", "/", "/etc/hosts", "/a/", "/..data/x", "/a/...", "/a.b/.c", "/a\tb", "/a\nb"}
+	const randomCases = 20000
+	fixed := []string{"", "/", "/etc/hosts", "/a/", "/..data/x", "/a/...", "/a.b/.c", "/a\tb", "/a\nb"}
+	cases := make([]string, 0, len(fixed)+5*len(parts)+6+randomCases)
+	cases = append(cases, fixed...)
 	for _, part := range parts {
 		cases = append(cases, part, "/a"+part, "/a"+part+"b", part+"b", "/a"+part+"/")
 	}
@@ -142,7 +145,7 @@ func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(174, 1))
 	pieces := append(slices.Clone(parts), "/", "a", ".", "..", "é", "\t")
-	for range 20000 {
+	for range randomCases {
 		p := "/"
 		for range 1 + rng.IntN(5) {
 			p += pieces[rng.IntN(len(pieces))]
@@ -200,7 +203,7 @@ func TestSuggestLeavesOutRefusedFiles(t *testing.T) {
 // TestRefusedFilesDoNotTakeAPlace (T-174): only paths that can be allowed count
 // for the 64 places of the list, and the overflow holds no refused path.
 func TestRefusedFilesDoNotTakeAPlace(t *testing.T) {
-	var targets []string
+	targets := make([]string, 0, suggestLimit+5)
 	for i := range suggestLimit {
 		targets = append(targets, fmt.Sprintf("/d%02d/x", i))
 	}
@@ -231,7 +234,8 @@ func TestRefusedFilesAndBusyDirs(t *testing.T) {
 // TestRefusedFilesCommentIsSafe (T-174): the comment has the limits of the
 // relative paths, and a path cannot add a line to the policy.
 func TestRefusedFilesCommentIsSafe(t *testing.T) {
-	targets := []string{"/a \n    - \"/etc/shadow\"\nx", "/b \r\v", "/c " + strings.Repeat("c", 198)}
+	targets := make([]string, 0, 21)
+	targets = append(targets, "/a \n    - \"/etc/shadow\"\nx", "/b \r\v", "/c "+strings.Repeat("c", 198))
 	for i := range 18 {
 		targets = append(targets, fmt.Sprintf("/d%02d/my file", i))
 	}

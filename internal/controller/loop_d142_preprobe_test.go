@@ -123,6 +123,27 @@ var _ = Describe("D142 new leader before its first CNI probe (I273)", func() {
 		Expect(cond("d142-new", "fresh").Reason).To(Equal("Unknown"))
 	})
 
+	// T-168: the Loop above has no recorded True either, so it cannot show that
+	// the state of the Sandbox counts. These two Loops have the recorded True.
+	It("holds a Loop with NetworkEnforced=True recorded when its sandbox is gone before the first probe", func() {
+		setup("d142-gone", "l1")
+		Expect(k8sClient.Delete(ctx, &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "l1-sandbox", Namespace: "d142-gone"}})).To(Succeed())
+		reconcile1("d142-gone", "l1")
+		Expect(mode("d142-gone", "l1")).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"a new sandbox must wait for the first probe, also when the Loop has a recorded True")
+	})
+
+	It("does not start a Suspended sandbox with NetworkEnforced=True recorded before the first probe", func() {
+		setup("d142-susp", "l1")
+		sbx := &sandboxv1beta1.Sandbox{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "d142-susp", Name: "l1-sandbox"}, sbx)).To(Succeed())
+		sbx.Spec.OperatingMode = sandboxv1beta1.SandboxOperatingModeSuspended
+		Expect(k8sClient.Update(ctx, sbx)).To(Succeed())
+		reconcile1("d142-susp", "l1")
+		Expect(mode("d142-susp", "l1")).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"only a sandbox that already runs may continue before the first probe")
+	})
+
 	It("does not keep a sandbox running when the recorded condition is not True (nothing was proven)", func() {
 		setup("d142-nottrue", "l1")
 		// Overwrite the record as the old code would have (Unknown).

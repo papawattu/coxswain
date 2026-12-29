@@ -352,9 +352,9 @@ func TestSuggestFromRecordsCapsAt64(t *testing.T) {
 	}
 }
 
-// R15/D112: execAllowable is the Go copy of the AgentPolicy exec XValidation
+// R15/D112: execRefusal is the Go copy of the AgentPolicy exec XValidation
 // rule; it must accept exactly the paths the CRD accepts.
-func TestExecAllowable(t *testing.T) {
+func TestExecRefusal(t *testing.T) {
 	cases := []struct {
 		path string
 		want bool
@@ -384,8 +384,8 @@ func TestExecAllowable(t *testing.T) {
 		{"/workspace/@x", false},
 	}
 	for _, tc := range cases {
-		if got := execAllowable(tc.path); got != tc.want {
-			t.Errorf("execAllowable(%q) = %v, want %v", tc.path, got, tc.want)
+		if got := execRefusal(tc.path) == ""; got != tc.want {
+			t.Errorf("execRefusal(%q) allows it: %v, want %v", tc.path, got, tc.want)
 		}
 	}
 }
@@ -460,7 +460,7 @@ func TestRenderSuggestionOverflowComment(t *testing.T) {
 		}
 	}
 	// Every listed entry that is an exec path (an absolute path) satisfies
-	// execAllowable, the Go copy of the AgentPolicy exec XValidation rule
+	// execRefusal, the Go copy of the AgentPolicy exec XValidation rule
 	// (api/v1alpha1/agentpolicy_types.go:66) — a full command line and a
 	// path the CRD rejects are never listed.
 	listed := map[string]bool{}
@@ -478,7 +478,7 @@ func TestRenderSuggestionOverflowComment(t *testing.T) {
 			continue
 		}
 		listed[v] = true
-		if strings.HasPrefix(v, "/") && !execAllowable(v) {
+		if strings.HasPrefix(v, "/") && execRefusal(v) != "" {
 			t.Errorf("listed exec entry %q is rejected by the AgentPolicy exec rule", v)
 		}
 	}

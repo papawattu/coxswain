@@ -729,6 +729,12 @@ func (r *Relay) accept(ctx context.Context, peer Peer, al Alert) {
 		r.emit(al, "", "", unattributedDetail(loopName, al))
 		return
 	}
+	if al.ProofRefusal && al.Pod == loopName+"-sandbox" {
+		// ADR-0017: the runner's own check caused this refusal, not the agent, so
+		// it goes to no count, no summary and no audit line. The caller has already
+		// taken the line as accepted, so a re-attach still finds it (ADR-0016).
+		return
+	}
 	r.Holder.observe(uid, al)
 	// D119 = (b) (R51 I236): the learns-relevant records (the sandbox pod's
 	// Process/File and the egress connects) are kept in the limited per-Loop

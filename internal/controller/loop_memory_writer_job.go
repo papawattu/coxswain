@@ -31,7 +31,7 @@
 //     (the ADR-0007 fence: a lesson must not be exfiltrated during the
 //     write).
 //
-// A failed memory write does NOT fail the Loop (ADR-0004): the Loop still
+// A failed memory write does NOT fail the Loop (docs/PLAN-PHASE5.md): the Loop still
 // Succeeds (the memory is best-effort; the work is what the Loop is for).
 // The condition is the durable record (cox describe shows it; the review
 // can see a memory write was attempted and why it failed).
@@ -115,7 +115,7 @@ func memoryWriterNetPolName(loopName string) string {
 // memoryWriterConditionType is the Loop condition the memory-writer outcome
 // is recorded on (the durable record: cox describe shows whether a memory
 // write was attempted and why it failed — a failed write does NOT fail the
-// Loop, ADR-0004, but it IS surfaced).
+// Loop, docs/PLAN-PHASE5.md, but it IS surfaced).
 const memoryWriterConditionType = "MemoryWriteDone"
 
 // memoryWriterConditionReasons are the condition reasons the memory-writer
@@ -125,7 +125,7 @@ const memoryWriterConditionType = "MemoryWriteDone"
 //     memory PVC — the Job ran and wrote them, whether or not any was
 //     eligible; a zero-eligible write is a valid "nothing to write").
 //   - MemoryWriteFailed: the Job failed (a failed write — the Loop still
-//     Succeeds, ADR-0004, but the condition + a Warning Event surface it).
+//     Succeeds, docs/PLAN-PHASE5.md, but the condition + a Warning Event surface it).
 //   - MemoryWriteSkipped: the Loop did not end in a qualifying outcome
 //     (a non-terminal phase, or a terminal reason other than Succeeded /
 //     Failed:Stalled — the eligibility rule; the Job is not created) or the
@@ -238,7 +238,7 @@ func (r *LoopReconciler) ensureMemoryWriterJobAndNetPolicy(ctx context.Context, 
 	// PVC (or a Terminating PVC) and hold it via kubernetes.io/pvc-protection,
 	// stalling the restore. The restore must complete (the hold clears with the
 	// True/Restored marker) before the Job is created. (The memory write is
-	// best-effort — ADR-0004 — so deferring it while the restore is in
+	// best-effort — docs/PLAN-PHASE5.md — so deferring it while the restore is in
 	// progress is safe: the write happens once the restore completes and the
 	// Loop is still at its terminal phase.)
 	if r.b2RestoreHoldSuspended(loop) {
@@ -334,7 +334,7 @@ func (r *LoopReconciler) ensureMemoryWriterJobAndNetPolicy(ctx context.Context, 
 	}
 	// T-79: the Job is deleted 24h after it finishes. A recorded outcome, of
 	// any reason, stands: do not create the Job again (the write is
-	// best-effort, ADR-0004, and a finished Loop's helper pods are gone). A
+	// best-effort, docs/PLAN-PHASE5.md, and a finished Loop's helper pods are gone). A
 	// rollback clears the condition (resetAfterRollback).
 	if memoryOutcomeRecorded(loop) {
 		return false, nil
@@ -757,7 +757,7 @@ func (r *LoopReconciler) ensureMemoryWriterServiceAccount(ctx context.Context, n
 // any lesson was eligible; a zero-eligible write is a valid "nothing to
 // write", the Job's own eligibility decision). A Failed Job is
 // MemoryWriteFailed (a Warning Event surfaces the failure; the Loop still
-// Succeeds, ADR-0004).
+// Succeeds, docs/PLAN-PHASE5.md).
 func (r *LoopReconciler) recordMemoryWriterOutcome(ctx context.Context, loop *coxv1alpha1.Loop, job *batchv1.Job) bool {
 	if jobTerminalCondition(job, batchv1.JobFailed) != nil {
 		// F73(a): a Job the batch controller failed is decided here, before the
@@ -821,7 +821,7 @@ func (r *LoopReconciler) recordMemoryWriterOutcome(ctx context.Context, loop *co
 
 	case corev1.PodFailed:
 		// The Job's pod failed: a write failure (the Loop still Succeeds,
-		// ADR-0004). The Job's own Failed condition is not stamped yet in this
+		// docs/PLAN-PHASE5.md). The Job's own Failed condition is not stamped yet in this
 		// branch (the batch controller lags the pod), so the message is the
 		// generic one; recordMemoryWriterFailure reads the condition anyway and
 		// names the reason when the batch controller has caught up.
@@ -893,13 +893,14 @@ func podOwnedByJobUID(pod *corev1.Pod, jobUID types.UID) bool {
 // (F73(c); the metric was already gated by F30).
 func (r *LoopReconciler) recordMemoryWriterFailure(loop *coxv1alpha1.Loop, job *batchv1.Job) {
 	cond := jobTerminalCondition(job, batchv1.JobFailed)
+	const rule = "; a failed memory write does not fail the Loop"
 	var msg, detail string
 	switch {
 	case cond == nil:
-		msg = "memory write failed (the Job's pod failed; the Loop still Succeeds — ADR-0004 a failed memory write does not fail the Loop)"
+		msg = "memory write failed (the Job's pod failed)" + rule
 		detail = "the memory-writer Job's pod failed"
 	case cond.Reason == batchv1.JobReasonDeadlineExceeded:
-		msg = "memory write failed (the Job hit its activeDeadlineSeconds deadline — the pod never became terminal; the Loop still Succeeds — ADR-0004 a failed memory write does not fail the Loop)"
+		msg = "memory write failed (the Job hit its activeDeadlineSeconds deadline — the pod never became terminal)" + rule
 		detail = "the memory-writer Job hit its activeDeadlineSeconds deadline"
 	default:
 		reason := cond.Reason
@@ -910,7 +911,7 @@ func (r *LoopReconciler) recordMemoryWriterFailure(loop *coxv1alpha1.Loop, job *
 		if cond.Message != "" {
 			reasonDetail = ": " + cond.Message
 		}
-		msg = fmt.Sprintf("memory write failed (the Job failed with reason %s%s; the Loop still Succeeds — ADR-0004 a failed memory write does not fail the Loop)", reason, reasonDetail)
+		msg = fmt.Sprintf("memory write failed (the Job failed with reason %s%s)", reason, reasonDetail) + rule
 		detail = fmt.Sprintf("the memory-writer Job failed (reason %s)", reason)
 	}
 	if setMemoryWriterCondition(loop, memoryWriteFailedReason, msg) {
@@ -925,7 +926,7 @@ func (r *LoopReconciler) recordMemoryWriterFailure(loop *coxv1alpha1.Loop, job *
 // setMemoryWriterCondition records the memory-writer outcome on the Loop's
 // MemoryWriteDone condition (the durable record: cox describe shows whether
 // a memory write was attempted and why it failed — a failed write does NOT
-// fail the Loop, ADR-0004, but it IS surfaced). The condition is a
+// fail the Loop, docs/PLAN-PHASE5.md, but it IS surfaced). The condition is a
 // status-only change (the operator updates it via Status().Update; it does
 // NOT change the phase machine — ADR-0005: the claim channel is the only
 // thing that advances). Returns true when the condition was created or

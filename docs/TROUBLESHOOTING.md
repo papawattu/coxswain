@@ -318,6 +318,39 @@ Loop can mean that the agent tries to fill the operator's log or memory. The
 requests count as blocked in `status.policy.blockedCount`, and `suggest` leaves
 them out.
 
+## A DNS lookup in the sandbox or in a check is refused
+
+**What you see:** a program says `Could not resolve host`, `REFUSED` or `Temporary failure
+in name resolution`. The log of the DNS forwarder has the name with
+`"verdict":"blocked"`, and `PolicyBlocked` can name it with the source `dns-forwarder`.
+
+**Cause:** the Loop's DNS forwarder answers only the names that the operator puts into the
+pods. A host of `spec.network` is not one of them, because the egress proxy looks it up.
+
+**What to do:**
+
+1. If the host is in `spec.network`, make the program use the proxy in `HTTPS_PROXY` or
+   `HTTP_PROXY`. A program that ignores them cannot reach the host, also without this
+   refusal.
+2. If the host is not in `spec.network` and the work needs it, add it there.
+3. Otherwise do nothing: the refusal is right. In an Alpine image a refused lookup takes
+   about 5 seconds.
+
+## `DNSForwarderNotReady=True`
+
+The sandbox and the verify Job wait for the DNS forwarder. The message says why:
+
+- **`the forwarder pod is not Ready yet: …`** The text after the colon is the last
+  message of the forwarder. If it names `DNS_FORWARDER_ALLOW`, the forwarder could not read
+  its list. Use the operator and the forwarder image of the same release.
+- **`the forwarder pod is older than …`** or **`is being deleted`:** the operator replaces
+  the pod. Wait.
+- **`it answers every name and cannot be replaced: …`** The forwarder is from an older
+  operator, and the text says what failed. The operator stopped the sandbox and the verify
+  Job. Repair what the text names. The operator tries again by itself.
+- **`a foreign forwarder pod occupies the name`:** a pod that does not belong to the Loop
+  has the name `<loop>-dns`. Delete or rename that pod.
+
 ## `suggest` refuses the learn summary: `is not owned by Loop …; refusing to use it`
 
 **What you see:** `kubectl cox policy suggest <loop> -n <ns>` fails with:
@@ -348,7 +381,7 @@ reason `Stalled`), the operator creates a memory-writer Job
 `internal/controller/loop_memory_writer_job.go`) that screens the
 runner's proposed lessons and writes the survivors to the shared memory
 PVC. The outcome is recorded on the Loop's `MemoryWriteDone`
-condition; a failed write does not fail the Loop (ADR-0004).
+condition; a failed write does not fail the Loop.
 
 ### The MemoryWriteDone condition
 
@@ -374,8 +407,8 @@ them as "starts with".
   read** (`…could not be read: <error>…`) instead (F73): the Job is
   still decided rather than requeued for ever, and the operator does not
   claim a cause it did not observe.
-- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed;
-  …)"** — the Job's pod is `Failed`. A Warning Event is also emitted,
+- **`MemoryWriteFailed` — "memory write failed (the Job's pod failed);
+  …"** — the Job's pod is `Failed`. A Warning Event is also emitted,
   once: both the metric and the Event fire on the condition transition
   (F73), so a re-reconcile of the same failure re-emits neither.
 - **`MemoryWriteFailed` — "memory write failed (the Job hit its
@@ -421,6 +454,8 @@ lesson (`cmd/memory-writer/main.go`), in this shape:
 ```
 summary: total=11 written=2 dropped=9
 evicted <sha12> cap
+rescreened <sha12> <static rule>
+kept <sha12> the text (0 bytes) does not fit the file name
 truncated 3 lessons over the batch cap 20
 lesson-001 <sha12> written eligible
 lesson-002 <sha12> dropped curator: <free model text>
@@ -437,6 +472,14 @@ to enforce the per-PVC cap (100 lessons). The `<sha12>` is the evicted
 file's name truncated to 12 hex chars. Eviction happens after a
 successful write, oldest-first by file mtime (ties by name), and never
 touches a lesson written in the same run.
+- `rescreened <sha12> <static rule>` — the writer deleted a saved lesson
+that breaks a current rule.
+- `kept <sha12> the text (N bytes) does not fit the file name` — the text
+of a saved lesson is empty, cut or changed: its SHA-256 is not the file
+name. The writer read it twice, 0.5 seconds apart, and did not delete it.
+If the line comes back in each Loop, the file is damaged. The writer
+repairs it when a Loop proposes the same lesson again. A damaged file with
+a secret in it is deleted, with a `rescreened` line.
 - `truncated N lessons over the batch cap 20` — the input had more than
 the per-write cap (20 lessons) and the surplus was not processed (the
 lessons file is writable by the agent, so the count is untrusted).
@@ -584,13 +627,50 @@ memory. The default limit is 512 MiB.
   package at a time.
 
 **If the Loop sets `spec.agent.image`** to an image that is not the operator's
-`--runner-image`, `--runner-limits` does not apply to it, although the message
-names that flag. The limit of such a Loop stays at 512 MiB. Make the command use
-less memory, or run the Loop with the reference runner or a listed harness.
+`--runner-image`, no operator flag changes its limit. It stays at 512 MiB, and the
+message ends like this instead:
+
+```
+the container ran out of memory: make the command use less memory. No operator flag raises the memory limit of a Loop that pins spec.agent.image; a new Loop with spec.agent.harness gets the limit from --agent-harness <name>=<image>,memory=<quantity>
+```
+
+Make the command use less memory, or create a new Loop without
+`spec.agent.image`. The new Loop can use the reference runner or a listed harness.
 
 **If the message gives another reason,** such as `(reason Error, exit 1)`, the
 kubelet did not record a memory kill. Exit code 137 alone does not show one: it
 means that something sent SIGKILL. Read the agent container's log.
+
+## A Loop fails and the message says `stuck in deletion`
+
+**What you see:** the Loop is `Failed` with reason `SandboxFailed`. The message
+and the `SandboxFailed` Warning Event say this:
+
+```
+the sandbox pod <loop>-sandbox is stuck in deletion: its agent ended without a claim that completes the phase (exit 0), and the pod is still there 5m0s after its deletion time. [...]
+```
+
+**Cause:** the sandbox pod was deleted, for example by `kubectl drain`. That alone
+does not fail a Loop: it waits until the pod is gone, and the next pod does the
+phase again. This pod did not go away within 5 minutes after its deletion time.
+The wait counts for `spec.budget.maxWallClock`.
+
+**What to do:**
+
+1. Find out why the pod does not go away. A finalizer that nobody removes is one
+   cause: `kubectl get pod <loop>-sandbox -n <ns> -o yaml`.
+2. When the pod is gone, run `kubectl cox retry <loop>`. A retry before that meets
+   the same pod.
+
+**The Normal Event `SandboxPodDeleted`** names a pod that was deleted before its
+phase was done. The phase starts again, and no attempt is used. Many of these
+Events mean that something keeps deleting the pod. Each repeat uses tokens, and
+only `spec.budget` sets a limit.
+
+**In v0.3.10 and earlier,** a deleted sandbox pod could fail the Loop at once,
+with `agent container terminated with a malformed claim`. The operator drops a
+`cox retry` of a Loop that failed with this message, also after an upgrade.
+Create the Loop again.
 
 ## A Loop stuck in Implementing with no model traffic
 
@@ -863,10 +943,10 @@ iteration or the desired phase moved), a phase claim the operator accepts
 (`advancePhaseFromClaim`), a completed restore — the lost-PVC/fork rebuild and
 the rollback — and the A2 empty-workspace rebuild. A UID change does **not**
 reset it: the operator's own retry recreates the sandbox, so a reset there would
-make the bound unreachable (that was the F6/#266 defect). But a Loop already
-`Failed:SandboxFailed` stays `Failed` through a rollback (a rollback never
-changes the phase), so use `cox retry` (it applies only to `SandboxFailed`;
-every other Failed reason is refused).
+make the bound unreachable (that was the F6/#266 defect). Use `cox retry` to
+resume the phase that failed (it applies only to `SandboxFailed`; every other
+Failed reason is refused). A rollback is different: it clears `Failed` and
+sets the phase to `Verifying` for the restored commit (D84b).
 Notes: a wedge that produces no such Event (e.g. a
 node that cannot schedule the pod) is still only surfaced as
 `SandboxNotStarting`, not failed; the kubelet's Events expire with the
@@ -938,7 +1018,7 @@ does not add them for you. In our runs a list without python3 did not stop the
 Loop: `fence-wait` passed in 8 of 8 sandbox pods (T-166, one kind cluster,
 KubeArmor v1.7.5). The reason is that KubeArmor enforced the list only a short
 time after the container started (see
-[OPERATOR.md](OPERATOR.md#when-the-exec-list-starts-to-apply)). If KubeArmor
+[OPERATOR.md](OPERATOR.md#when-the-exec-and-files-lists-start-to-apply)). If KubeArmor
 enforces the list earlier, it can refuse python3. We have not seen that case.
 
 The condition returns to `False` (reason `FenceUp`) once fence-wait passes or
@@ -1148,10 +1228,11 @@ that Loop is deleted.
 
 **What you see:** Warning Events naming the snapshot: setting or removing the
 fork-retention label failed. **They do not retry the same way.** The *remove*
-repeats on every reconcile until the patch succeeds. The *set* is retried only
-while the fork's PVC create keeps failing — it is attempted once per pass, before
-**each** create attempt, until the PVC exists, and a failed set is **not**
-retried after the create succeeds (F76).
+repeats on every reconcile until the patch succeeds. The *set* is attempted in the
+first pass that finds the source snapshot, also when the snapshot is not ready
+yet (T-155). A failed set is tried again on each pass while the fork waits for the
+snapshot or for its PVC. It is **not** retried after the fork's PVC is created
+(F76), or when the fork is in a terminal phase.
 
 **What it means:** the fork's source VolumeSnapshot was not (or could not be)
 marked for retention (`ForkRetentionLabelFailed` / `ForkRetentionLabelRemoveFailed`,
@@ -1170,10 +1251,11 @@ the fork's PVC, which the fork's own GC deletes).
 ServiceAccount>`). With RBAC correct:
 
 - `ForkRetentionLabelRemoveFailed` stops by itself — the remove runs on every
-  reconcile while the completed fork's PVC is present.
-- `ForkRetentionLabelFailed` stops only if the fork's PVC create is still
-  failing (the set is attempted again on each create attempt). If the create has
-  already succeeded, **do not expect a retry**: mark the source snapshot by
+  reconcile while the completed fork's PVC is present, or while the fork is in a
+  terminal phase.
+- `ForkRetentionLabelFailed` stops by itself while the fork still waits for the
+  snapshot or for its PVC (the set is attempted again on each pass). If the PVC
+  has already been created, **do not expect a retry**: mark the source snapshot by
   hand (`kubectl label -n <the fork's namespace> volumesnapshot <snapshot>
   coxswain.wattu.com/fork-of=<the fork Loop's name>` — the snapshot lives in the
   FORK's namespace and the label value is the fork Loop's name; it needs
@@ -1690,10 +1772,11 @@ Loop; it can only hide a checkpoint, which is why the entry is dropped and the
 real checkpoint taken.
 
 **What it means:** a `status.checkpoints` entry named a VolumeSnapshot that
-the operator did not write for this Loop. `status` is user-writable
-(anyone bound to the editor role can write `/status` — `cox approve` /
-`cox reject` use the same path), so the operator does not trust a name it
-read from status. An entry is "trusted" only when **both** of these hold
+the operator did not write for this Loop. Only the operator may write
+`status`: the policy `coxswain-deny-loop-status-writes` refuses every other
+writer (P6c, D114), and `cox approve` / `cox reject` write an annotation. The
+operator still does not trust a name it read from status, because a cluster
+without that policy, or an entry from before it, gives no such protection. An entry is "trusted" only when **both** of these hold
 (`checkpointEntryTrusted` in `internal/controller/loop_checkpoint.go`):
 
 1. the name has exactly the shape `checkpoint-<loop>-iter-<N>` for this
@@ -1883,8 +1966,9 @@ requeues until it is fixed:
 | Reason | Means |
 |---|---|
 | `NamespaceNotEnabled` | the namespace has no `RoleBinding` from the `coxswain-secret-reader` ClusterRole to the operator's ServiceAccount (the D102 per-namespace opt-in is missing) |
-| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) — or the operator could not read it (a transient read error fails closed to this reason) |
+| `SecretNotOptedIn` | the Secret exists but does not carry the label `coxswain.io/usable: "true"` (D76(a)) |
 | `SecretNotFound` | the named Secret does not exist in the Loop's namespace |
+| `SecretReadFailed` (the condition is `Unknown`) | the API server gave an error, so the operator does not know the state of the Secret |
 
 **What it means:** the D76 confused-deputy fix. A Loop author could previously
 name ANY Secret in their namespace, and the operator mounted it and presented
@@ -1899,15 +1983,18 @@ never the data), and re-checks on every reconcile, so labelling the Secret or
 creating the RoleBinding releases the SAME Loop on its next reconcile (no
 restart), and unlabelling or removing the binding re-holds it (fail-closed).
 
-**While a sandbox is already running:** the gate runs before any object is
-created, so removing the label (or the namespace's RoleBinding) holds LATER
-steps (verify, deliver, proxy objects) but does not suspend a sandbox that is
-already running. Re-adding the label releases the later steps.
+**While the agent is already running:** if the Secret is not usable for one minute,
+the operator stops the agent, because it does not check the token, cost and time
+limits during the hold (T-191). After the repair the phase starts again. The files in
+the workspace stay, and the time after the stop does not count for
+`spec.budget.maxWallClock`. A Secret that you replace within a minute does not stop
+the agent. For a longer change, pause the Loop first: `kubectl cox pause <loop>`.
 
-**`SecretNotOptedIn` on a label that is there:** a transient read error on the
-operator's metadata read of the Secret also fails closed to this reason
-(re-hold; it clears on the next reconcile) — before you unlabel or re-bind,
-wait one reconcile and check the label again.
+**`SecretsUsable=Unknown reason=SecretReadFailed`:** you do not need to change the
+Secret. The operator reads it again, at the latest after one minute. An agent that works
+goes on in the meantime. If the message says that the operator stopped the agent, the
+Loop was on hold before, and the agent stays stopped until the operator can read the
+Secret. If the condition stays, look at the API server.
 
 **What to do:**
 

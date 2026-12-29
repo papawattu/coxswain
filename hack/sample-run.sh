@@ -247,6 +247,11 @@ else
 		log "model secret '$MODEL_SECRET' already in the P2b shape (has model-key); leaving it alone."
 	fi
 fi
+# opt-in: begin (T-154)
+# shellcheck disable=SC1091  # make lint checks the helper as its own file
+. "$ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" "$GIT_CRED_SECRET" "$MODEL_SECRET" || die "Secret opt-in in $NS"
+# opt-in: end
 # The vLLM endpoint must be reachable from the operator node.
 VLLM_HOST_PORT=$(python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))["spec"]["agent"]["modelEndpoint"])' "$LOOP_YAML")
 log "vLLM endpoint: $VLLM_HOST_PORT (must be reachable from the kind node)"
@@ -275,6 +280,9 @@ fi
 log "applying the Loop manifest ($LOOP_RENDER${RUNNER_IMG:+, RUNNER_IMG substituted})"
 kubectl --context "$CTX" apply -f "$LOOP_RENDER"
 kubectl --context "$CTX" -n "$NS" get loop "$LOOP"
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || die "Loop $LOOP cannot start"
+# opt-in: end
 
 # ---------------------------------------------------------------------------
 # 3b. I50: snapshot vLLM request_success_total BEFORE the run starts, read

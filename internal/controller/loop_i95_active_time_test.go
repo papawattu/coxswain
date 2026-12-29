@@ -86,7 +86,10 @@ func i95LoopWithBudget(name, ns string, activeSeconds int64, stamp *metav1.Time)
 			Delivery: &coxv1alpha1.DeliveryConfig{Mode: coxv1alpha1.DeliveryModePullRequest},
 		},
 		Status: coxv1alpha1.LoopStatus{
-			Phase:     coxv1alpha1.LoopPhaseSucceeded,
+			// The body is first rendered while the delivery holds the Loop (P5f).
+			Phase: coxv1alpha1.LoopPhaseVerifying,
+			Conditions: []metav1.Condition{{Type: string(coxv1alpha1.LoopPhaseVerifying),
+				Status: metav1.ConditionTrue, Reason: coxv1alpha1.ReasonVerifyingDelivering}},
 			Iteration: 1,
 			CurrentVerify: &coxv1alpha1.CurrentVerifyStatus{
 				VerifiedCommit: s6HeadCommit,
@@ -189,7 +192,7 @@ var _ = Describe("I95 deliver description active time (envtest)", func() {
 		return ns
 	}
 
-	// I95 (PRIMARY): a Succeeded Loop with NO spec.budget (the #166 shape)
+	// I95 (PRIMARY): a Loop held for its delivery with NO spec.budget (the #166 shape)
 	// and a known lastActiveStamp re-reconciles and the deliver description
 	// ConfigMap's body carries the non-zero active time — not 0s. Same-Loop:
 	// the spec mutates the Loop's status (the input) and re-reconciles,
@@ -202,8 +205,7 @@ var _ = Describe("I95 deliver description active time (envtest)", func() {
 		name := "i95task1"
 		r := s6Succeeded(name, ns, inClusterRepoURL)
 
-		// The S5->S6 shape: the Loop is Succeeded and delivery is expected,
-		// but status.budget has a known stamp from a prior reconcile.
+		// Delivery is expected, and status.budget has a known stamp from a prior reconcile.
 		// NO spec.budget (the #166 shape — the Loop never had a cap set).
 		loop := &coxv1alpha1.Loop{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, loop)).To(Succeed())
@@ -216,6 +218,11 @@ var _ = Describe("I95 deliver description active time (envtest)", func() {
 		}
 		stamp := metav1.NewTime(time.Now().Add(-3 * time.Minute))
 		loop.Status.Budget = &coxv1alpha1.BudgetStatus{ActiveSeconds: 0, LastActiveStamp: &stamp}
+		// T-189: a finished Loop gains no active time, so put the Loop back into the
+		// delivery hold, in which the operator renders the first body (P5f).
+		loop.Status.Phase = coxv1alpha1.LoopPhaseVerifying
+		loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseVerifying
+		setCondition(loop, string(coxv1alpha1.LoopPhaseVerifying), metav1.ConditionTrue, coxv1alpha1.ReasonVerifyingDelivering, "held")
 		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
 
 		// Re-reconcile (the deliver step re-ensures the ConfigMap from the

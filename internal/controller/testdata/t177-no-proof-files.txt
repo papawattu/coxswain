@@ -1,0 +1,1 @@
+EnforcementNotProven: the agent was not started, because there was no proof within 1s that KubeArmor enforces the policy. Without a proof: files list (the open of /coxswain-proof/file gave another error: open /coxswain-proof/file: no such file or directory)

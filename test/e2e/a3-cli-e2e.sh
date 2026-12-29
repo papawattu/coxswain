@@ -167,6 +167,11 @@ if ! kube get secret samples-git-cred >/dev/null 2>&1; then
   fail "samples-git-cred secret not found in $NS (the gitea sample is not set up)"
 fi
 log "operator + gitea sample present"
+# opt-in: begin (T-154)
+. "$ROOT/hack/secret-opt-in.sh"
+# shellcheck disable=SC2046  # one word per Secret name
+secret_opt_in "$NS" $(loop_manifest_secrets "$LOOP_SRC") || fail "Secret opt-in in $NS"
+# opt-in: end
 
 # --- apply the Loop ---------------------------------------------------------
 # Applied BEFORE staging the delivery branch: the delivery branch name is now
@@ -183,6 +188,9 @@ kube get loop "$LOOP_NAME" >/dev/null 2>&1 && kube delete loop "$LOOP_NAME" --wa
 kube apply -f "$render" >/dev/null
 rm -f "$render"
 log "applied Loop $LOOP_NAME"
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP_NAME" || fail "Loop $LOOP_NAME cannot start"
+# opt-in: end
 
 # --- stage a FAILED first delivery (the redeliver path) ---------------------
 # Pre-create the delivery branch coxswain/<loop>-<uid8> in the Gitea samples

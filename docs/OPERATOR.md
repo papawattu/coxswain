@@ -16,10 +16,11 @@ see `docs/QUICKSTART.md`.
 - [Uninstall](#uninstall)
 - [What the sandbox can and cannot reach](#what-the-sandbox-can-and-cannot-reach)
   - [ClusterAgentPolicy (P6a)](#clusteragentpolicy-p6a)
-  - [When the exec list starts to apply](#when-the-exec-list-starts-to-apply)
+  - [When the exec and files lists start to apply](#when-the-exec-and-files-lists-start-to-apply)
   - [Learn mode: auditOnly policies (P6b)](#learn-mode-auditonly-policies-p6b)
   - [How the network probe measures enforcement (D103)](#how-the-network-probe-measures-enforcement-d103)
   - [The Judge's own proxy (J5b)](#the-judges-own-proxy-j5b)
+- [Reading the DNS forwarder log](#reading-the-dns-forwarder-log)
 - [Reading the egress proxy log](#reading-the-egress-proxy-log)
 - [Pinning Loops to a node pool (C2)](#pinning-loops-to-a-node-pool-c2)
 - [k3s / flannel / SMB profile (C3)](#k3s--flannel--smb-profile-c3)
@@ -392,7 +393,7 @@ degradation from one it has already announced.
 
 ### If a memory write fails
 
-A failed memory write does **not** fail the Loop (ADR-0004, best-effort):
+A failed memory write does **not** fail the Loop:
 the Loop still Succeeds, and the failure is recorded on the Loop's
 `MemoryWriteDone` condition as `reason=MemoryWriteFailed` (durable; shown by
 `kubectl cox describe`), with a `MemoryWriteFailed` Warning Event fired once
@@ -624,11 +625,41 @@ bytes. A check that printed nothing shows `(no output)`.
 | `SecretsUsable=False reason=NamespaceNotEnabled` | The namespace has no D102 `RoleBinding` for the `coxswain-secret-reader` ClusterRole; the Loop is held (no sandbox) until it is added (Secret opt-in, below). |
 | `SecretsUsable=False reason=SecretNotOptedIn` | A named Secret is missing the `coxswain.io/usable: "true"` label; the message names the Secret and the field that references it. |
 | `SecretsUsable=False reason=SecretNotFound` | A named Secret does not exist in the Loop's namespace. |
+| `SecretsUsable=Unknown reason=SecretReadFailed` | The operator could not read a named Secret because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
+| `PolicyValid=Unknown reason=PolicyReadFailed` | The operator could not read a referenced policy because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
 | `PodUnschedulable=True reason=Unschedulable` | A Loop pod (proxy or sandbox) is rejected by the scheduler (`PodScheduled=False` with reason `Unschedulable`). The message names the stuck pod and the scheduler's own message. The Loop is held while the stuck state lasts less than 10 minutes; past the bound, the Loop **fails** with `reason=PodUnschedulable` (phase `Failed`). While the Loop is Paused, the bound's clock is reset (a paused Loop does not fail on resume). |
 | `PhaseBlocked=True reason=PhaseBlocked` | The runner's last claim for the current phase is `status=blocked` and the advance waits for the next agent run's claim (the blocked-claim hold, I47 follow-up). The message names the runner's blockedReason (the offender). The hold is indefinite by design (the remedy is agent or human action on the workspace) but visible and bounded: the count is keyed to the termination's identity (`status.phaseBlock`: a re-read of the same termination never counts, a new blocked run counts), and at 3 distinct blocked terminations for the phase+iteration episode the Loop **fails** with `reason=PhaseBlocked`. A step-budget episode (the runner's `maxSteps reached without a final answer` refusal) is held and fails the same way but carries the distinct `reason=StepBudgetExhausted` (T-111) so the remedy is readable from the reason. |
 | `Failed=True reason=PhaseBlocked` | The blocked-claim hold's bound was exhausted: 3 distinct blocked terminations for the phase+iteration episode (I47 follow-up). The message names the offender (the runner's blockedReason). The `status.phaseBlock` count is kept on the status as the audit trail; the remedy is agent or human action on the workspace, then re-running the Loop. If the offender is `maxSteps reached without a final answer`, the terminal reason is `StepBudgetExhausted` instead (the row below). |
 | `Failed=True reason=StepBudgetExhausted` | The blocked-claim hold's bound was exhausted by the runner's step-budget exhaustion (`maxSteps reached without a final answer`; T-111): 3 distinct blocked terminations carrying that reason for the phase+iteration episode. The phase ran out of model rounds before finishing: raise the budget with `spec.loop.maxSteps` (1-500, runner default 25; T-28) and re-run, or reduce the goal so the phase fits the budget. The `status.phaseBlock` count is kept on the status as the audit trail. |
 | `VerifyScratchValid=False reason=VerifyScratchLimit` | `spec.verify.tmpSizeLimit` (ADR-0013, T-20; default 8Gi since T-91, immutable) exceeds the user-set ephemeral-storage limit in `spec.verify.resources.limits.ephemeral-storage`: the pod's limit would fire before the scratch's sizeLimit, so the scratch could never use the space the field asks for. The Loop is held with no sandbox and no verify Job; one Warning Event (`VerifyScratchLimit`) names both values and the fix (lower the scratch to at most the limit, or raise the limit). The condition returns to `True reason=ScratchWithinLimit` on the next clean reconcile. |
+
+### A hold for a wrong configuration (T-191)
+
+The operator holds a Loop while its configuration is wrong. A condition names the
+cause:
+
+| Condition | Cause | When the operator stops the agent |
+|---|---|---|
+| `PolicyValid=False` | a policy is missing or invalid | at once |
+| `SecretsUsable=False` | a Secret is missing or not opted in | after one minute |
+| `ModelConfigValid=False` | the model fields are not set | after one minute |
+| `RunnerAvailable=False reason=UnknownHarness` | the operator does not list the harness | after one minute |
+| `VerifyScratchValid=False` | the scratch size is above the storage limit | after one minute |
+
+During a hold the operator does not check the token, cost and time limits. That is
+why it stops the agent. After the repair the phase (`Planning` or `Implementing`)
+starts again, and the files in the workspace stay. A verify Job that already runs
+goes on.
+
+`status.configurationHold` shows when the hold started and when the operator stopped
+the agent. The time until the stop is active time. The time after it is not. If the
+operator then cannot read the Secret or the policy, the hold stays and the agent stays
+stopped.
+
+**Which time counts for `spec.budget.maxWallClock`:** the time counts, except when the
+Loop is paused, finished, waits for an approval, or waits for you to repair its
+configuration. While the Loop waits for the Judge or for its delivery, the limit does
+not stop it.
 
 ### Secret opt-in (D76/D102)
 
@@ -666,7 +697,8 @@ objects) until the label or the binding is added; labelling the Secret or
 creating the RoleBinding releases the SAME Loop on its next reconcile (no
 restart). A Loop that names no Secret is unaffected (`SecretsUsable=True
 reason=NoSecrets`). Unlabelling a Secret, deleting it, or removing the
-RoleBinding re-holds the Loop on its next reconcile (fail-closed). See
+RoleBinding re-holds the Loop on its next reconcile (fail-closed). If an agent
+runs then, the operator stops it after one minute (see the section above). See
 `docs/UPGRADE.md` (the D76/D102 section) and `docs/TROUBLESHOOTING.md`.
 
 ---
@@ -852,20 +884,27 @@ kubectl cox redeliver <loop>
 This sets the `coxswain.io/redeliver` annotation, which the operator picks
 up on the next reconcile and re-runs the deliver Job.
 
-**Redeliver the EXISTING instance across review rounds (T-104, ruling 3).**
-When a delivered task needs another delivery round (e.g. after a review
-round lands changes on the same work), redeliver the existing Loop
-instance: its delivery branch — and the open PR for that branch — carry
-over, and the per-branch reuse opens no second PR. A NEW instance of the
-same-named Loop delivers to a new branch; the deliver Job then closes the
-previous open PR(s) of that Loop name (the invariant: at most one open PR
-per Loop name after a successful delivery) and records each closure in a
-`SupersededPRClosed` event and the new PR body. A new instance of a
-differently-NAMED Loop (a per-round naming scheme, as the 2026-12-12
-dogfood used) is a different Loop name: the close does not fire across
-names, and its old PR lingers — the redeliver path is what keeps a task's
-PRs from accumulating. The deliver Job knows an earlier instance by its
-branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
+This works only after a failed delivery: the Loop is `Succeeded` and
+`Delivered=False`. For any other Loop, `cox redeliver` refuses and says why. If
+you set the annotation by hand on such a Loop, the operator removes it and sends
+one Warning Event, `RedeliverIgnored`, with the reason.
+
+**A new review round needs a new Loop (T-190).** A delivered Loop cannot deliver
+again: its verified commit is still the same. Delete the old Loop and create a
+new one with the same name.
+
+- The new Loop starts from the newest commit of `spec.workspace.ref` at the time
+  of the clone. When `ref` is empty, it starts from the default branch of the
+  repo.
+- It does not contain the work of the old PR, unless that work is merged into
+  this ref.
+- It delivers to a new branch and opens a new PR. The deliver Job first closes
+  the open PR of the old Loop. It records this in a `SupersededPRClosed` Event
+  and in the body of the new PR.
+
+The invariant is: at most one open PR for each Loop name after a successful
+delivery. A new Loop with a different name does not close the old PR.
+The deliver Job knows an earlier instance by its branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
 (T-137). So Loop `x` never closes the PR of Loop `x-2`. v0.3.10 does close
 it: with that release, do not run two Loops on one repo when one name is the
 other name plus `-` and more text.
@@ -977,8 +1016,14 @@ enforces the `host:port` allowlist at the CONNECT / SNI / Host layer
 (ADR-0007, "I42 resolution": the per-Loop proxy decision and the CONNECT +
 SNI/Host enforcement point; `ensureEgressProxy` creates the proxy for both
 cases, and 0006-A1 row 16).
-DNS is allowed to the agent pod (the `dnsPeer()` egress rule built in
-`ensureNetworkPolicy`; 0006-A1 row 16).
+DNS, but only for the names that the agent needs. For DNS, the agent pod and the verify
+Job can reach only the Loop's own forwarder (`<loop>-dns`). It answers the names of the
+Loop's model proxy, egress proxy and tool proxies, and of an in-cluster repository. It
+refuses all other names, also in learn mode and with `--allow-unenforced`. A host of
+`spec.network` is not on this list: the egress proxy looks it up. So a program must use
+the proxy, as `HTTPS_PROXY` tells it. When a policy change adds or removes a proxy, the
+operator replaces the forwarder, and DNS is away for about 10 seconds. See
+[Reading the DNS forwarder log](#reading-the-dns-forwarder-log).
 
 The allowlist is phase-invariant (ADR-0014): it is a function of the Loop's
 configuration — the network allows, the workspace repo, the delivery
@@ -1140,16 +1185,42 @@ it **watches** the kind: an edit to a `ClusterAgentPolicy` re-reconciles every
 Loop in every namespace that names it, including a narrowing edit (the
 watch's map, `clusterAgentPolicyToLoopRequests`, lists all namespaces).
 
-### When the exec list starts to apply
+<a id="when-the-exec-list-starts-to-apply"></a>
 
-KubeArmor enforces the `exec` list of an AgentPolicy on a new container only
-after a short time. Until then, a command that is not in the list can run.
+### When the exec and files lists start to apply
 
-We measured this in three probe pods (T-166, one kind cluster, KubeArmor
-v1.7.5). KubeArmor first refused a command that was not in the list 0.12 s,
-0.47 s and 0.59 s after the container's first process began. This is a
-measurement, not an upper limit. We have not measured the agent container yet.
-The probe covered only the `exec` list, not the `files` list.
+KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a
+new container only after a delay. The largest delay that we measured is 31 s.
+Until then, the agent can start a program or open a file that the lists do not
+allow. A command that the model chooses can run in that time. The gap comes back
+each time the agent container restarts.
+
+We measured the time from the start of the container to the first refusal
+(T-170, one kind cluster, operator v0.3.10, KubeArmor v1.7.5, Block mode):
+
+| Containers | Number | Smallest | Middle | Largest |
+| --- | --- | --- | --- | --- |
+| Probe pods, `exec` list | 20 | 0.27 s | 0.82 s | 1.96 s |
+| Probe pods, `files` list | 20 | 0.22 s | 0.69 s | 1.17 s |
+| Probe pods, `exec` list, node under CPU load | 12 | 0.51 s | 1.03 s | 1.65 s |
+| Probe pods, `files` list, node under CPU load | 12 | 0.45 s | 0.72 s | 2.04 s |
+| Agent container of a Loop, `exec` list | 22 | 0.28 s | 0.65 s | 1.55 s |
+| Agent container after a restart in the same pod, `exec` list | 5 | 0.29 s | 1.09 s | 3.89 s |
+| Probe pods that start many processes, an `exec` list, a `files` list or both | 27 | 0.41 s | 1.91 s | 30.96 s |
+| The same pods after a restart in the same pod | 27 | 0.42 s | 2.44 s | 29.64 s |
+
+These numbers are measurements, not upper limits. The first shell command of a
+real model came 1.14 s to 8.01 s after the start (10 agent containers), so it can
+come before the first refusal.
+
+The last two rows are from a separate run (T-172, same cluster and versions).
+Its pods had an `exec` list, a `files` list or both. All values above 5 s came
+from one node, while KubeArmor wrote many records there. We have not proved that
+the many records are the cause.
+
+The network fence does not depend on this. In all 29 agent containers that we
+tested, connections to another pod and to the API server failed from the first
+try.
 
 ### Learn mode: auditOnly policies (P6b)
 
@@ -1160,7 +1231,11 @@ policy enforces, as before.
 Learn mode applies only when **every** policy the Loop references is
 `auditOnly`. Then the Loop's pod-level KubeArmorPolicy for the agent renders
 with `spec.action: Audit` — KubeArmor records the agent's activity but never
-blocks. The model and egress proxies' policies stay `Block`. The Loop shows
+blocks. So learn mode does not block the exec, the file access and the connections of the
+agent. DNS is different: the Loop's DNS forwarder refuses every name outside the
+platform list, also in learn mode (see
+[Reading the DNS forwarder log](#reading-the-dns-forwarder-log)). The model and egress
+proxies' policies stay `Block`. The Loop shows
 `PolicyEnforced=False` with reason `AuditOnly`. The D30 gate is unchanged: a
 learn-mode Loop still needs a working engine (KubeArmor installed and the node
 enforcing), otherwise the usual hold applies (e.g. `NodeNotEnforcing`).
@@ -1280,9 +1355,11 @@ deduplicated and sorted — and it never contains a deny:
   in `detail`); init containers' records in that pod still count, while the
   verify pod and the proxies do not (D112);
 - KubeArmor process records become `exec`, keeping only the executable's
-  absolute path (the command's arguments are dropped); a path under a
-  writable mount (/workspace, /scratch, /tmp) or not canonical is listed as
-  a comment instead, because the CRD rejects it (R15);
+  absolute path (the command's arguments are dropped). A path that the
+  AgentPolicy refuses is printed as a comment instead, with the reason: it is
+  under a writable mount (/workspace, /scratch, /tmp), has `//`, a `.` or `..`
+  segment or a character that is not allowed, or is longer than 512 characters
+  (R15);
 - KubeArmor file records become `files`: a directory with more than 5
   distinct paths becomes one `dir/` entry (recursive, D113); otherwise
   the exact paths are kept;
@@ -1293,7 +1370,11 @@ deduplicated and sorted — and it never contains a deny:
   first; the rest are printed as a comment under the list;
 - a relative file path is printed as a comment under the `files` list. KubeArmor
   reports some file actions with a relative path, and an AgentPolicy accepts only
-  absolute paths.
+  absolute paths;
+- a file path that the AgentPolicy refuses is also printed as a comment there,
+  with the reason: a space, `//`, a `.` or `..` segment, or more than 512
+  characters. To allow a path with a space or a long path, add an entry for a
+  directory above it (`dir/`).
 
 An AgentPolicy `files` entry ending in "/" grants that directory recursively
 (KubeArmor matchDirectories); any other entry is an exact path (D113).
@@ -1386,7 +1467,12 @@ secret itself.
   quotes;
 - a value that starts with `-` in the form `--password VALUE`. The relay reads
   it as the next argument. Use `--password=VALUE` for such a value;
-- a value that looks like a shell reference, such as `$secret`.
+- a value that looks like a shell reference, such as `$secret`;
+- the later words of a value with spaces that is not one simple quoted text: joined
+  quotes (`"a b"'c d'`), an escaped space (`a\ b`), `$'a b'`, or a quote that never
+  closes. The relay removes the first part only;
+- a value after a name that has its own quotes, such as `"--password" "VALUE"`;
+- text directly after a command reference, such as `"$(cat file)VALUE"`.
 
 So give a secret to a program in a file or in its environment, not as an
 argument. The relay changes only what the operator writes. The log of the
@@ -1440,6 +1526,20 @@ logs (0005-A1 row 8). What the agent receives depends on
 - Domain fronting through an allowlisted CDN hostname is a recorded limit of
   the tunnel-only egress proxy, not solved (ADR-0007, "Known limits of
   tunnel-only mode").
+
+## Reading the DNS forwarder log
+
+Every Loop has a DNS forwarder:
+
+```
+kubectl logs -n <ns> -l coxswain.io/dns-forwarder-for=<loop> --tail=20
+```
+
+A line has the name (`target`) and the answer (`detail`). A refused name also has
+`"verdict":"blocked"` and `rcode=REFUSED`. Refused names count in
+`status.policy.blockedCount` and can set `PolicyBlocked`, with the source
+`dns-forwarder`. The same query in a short time gives one line with `count=N`. A program
+that asks for very many different names gets one shared line for the rest of them.
 
 ## Reading the egress proxy log
 

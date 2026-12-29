@@ -536,6 +536,12 @@ GIT_CRED_KEYS=$(kc -n "$NS" get secret git-cred -o go-template='{{ range $k, $v 
 } >"$EVIDENCE/git-cred.txt"
 log secrets "git-cred present in $NS (type=$GIT_CRED_TYPE, keys=$GIT_CRED_KEYS) — values never dumped (D55)"
 
+# The Loops name these two Secrets. The metrics Secret of step 6 is not one of them.
+# opt-in: begin (T-154)
+. "$ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" "$MODEL_SECRET" git-cred || die "Secret opt-in in $NS"
+# opt-in: end
+
 # The cox CLI (local build — the CLI is not part of the release image set).
 build_cox
 cox --help >"$EVIDENCE/cox-help.log" 2>&1
@@ -575,6 +581,9 @@ spec:
 $extra
 EOF
 	kc apply -f "$EVIDENCE/loop-$name.yaml" >/dev/null
+	# opt-in: begin (T-154)
+	secrets_usable "$NS" "$name" || die "Loop $name cannot start"
+	# opt-in: end
 }
 phase_of() { k get loop "$1" -o jsonpath='{.status.phase}' 2>/dev/null || echo ""; }
 

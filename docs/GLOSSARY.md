@@ -146,6 +146,8 @@ Alphabetical; each entry links to where the docs define the term.
   path or error signature, no secrets, dedup) and the curator's judgment,
   then gets written to the memory PVC. Existing lessons are re-screened
   against the current rules on every write and removed if they fail (D73).
+  A lesson whose text does not fit its file name (an empty or cut read)
+  stays, except when it holds a secret.
   Dropped lessons show up as
   `curator-drop` or `static-drop` in `coxswain_memory_lessons_total`.
   See: [ADR-0002,

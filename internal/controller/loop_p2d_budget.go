@@ -171,7 +171,7 @@ func (r *LoopReconciler) applyBudget(ctx context.Context, loop *coxv1alpha1.Loop
 	// P5f: a Loop held for delivery (Verifying+Delivering) already passed
 	// verify; its clock is stopped like a terminal Loop's, and no budget
 	// decision may fail it (it would lose the delivery result).
-	if !loopPaused(loop) && !isTerminalPhase(loop.Status.Phase) && !loopHeldAfterVerify(loop) {
+	if !wallClockStopped(loop) {
 		b := loop.Status.Budget
 		// D79(b): a Loop waiting at AwaitingApproval does not use up its wall
 		// clock. Nothing is added, but the stamp below is still refreshed, so
@@ -458,6 +458,21 @@ func (r *LoopReconciler) resolveProxyUsageRead(ctx context.Context, loop *coxv1a
 		return nil, err
 	}
 	return &reading, nil
+}
+
+// wallClockStopped reports whether the time that passes now is not active time.
+func wallClockStopped(loop *coxv1alpha1.Loop) bool {
+	return loopPaused(loop) || isTerminalPhase(loop.Status.Phase) || loopHeldAfterVerify(loop)
+}
+
+// restartWallClock is called just before a Loop leaves a phase in which its clock
+// was stopped. The stamp is still from before that phase, so the next pass would
+// count the whole time as active (T-189). The stamp of a running Loop stays: the time
+// since its last pass is active time.
+func restartWallClock(loop *coxv1alpha1.Loop, now metav1.Time) {
+	if loop.Status.Budget != nil && wallClockStopped(loop) {
+		loop.Status.Budget.LastActiveStamp = &now
+	}
 }
 
 // ensureBudgetStatus creates status.budget when absent and applies the
@@ -825,6 +840,7 @@ func (r *LoopReconciler) capName(spec *coxv1alpha1.BudgetConfig, tokens, activeS
 // changed.
 func (r *LoopReconciler) fireBudgetExceeded(ctx context.Context, loop *coxv1alpha1.Loop, spec *coxv1alpha1.BudgetConfig, capName string, reason coxv1alpha1.BudgetExceededReason, value string) bool {
 	_ = ctx
+	value += missingProofNote(loop)
 	b := loop.Status.Budget
 	b.Exceeded = true
 	b.ExceededReason = reason

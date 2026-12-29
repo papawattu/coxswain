@@ -211,6 +211,7 @@ var _ = Describe("I42b: ensureEgressProxy", func() {
 		// (loop_i42_env_test.go); the literal must stay a constant (goconst).
 		loop := buildLoop(i42dAllowLoop, ns, []string{i42bPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, i42dAllowLoop, ns) // T-168: the clone gate must not hold the sandbox too
 
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: i42dAllowLoop}})
 		Expect(err).NotTo(HaveOccurred())
@@ -468,6 +469,7 @@ var _ = Describe("I42b: ensureEgressProxy", func() {
 
 		loop := buildLoop("conflict-loop", ns, []string{i42bPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "conflict-loop", ns) // T-168: the clone gate must not hold the sandbox too
 
 		// Pre-create a FOREIGN pod with the egress proxy name (not owned by the Loop).
 		foreignPod := &corev1.Pod{

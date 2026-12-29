@@ -459,9 +459,7 @@ same derivation as the Makefile's `ENVTEST_VERSION`). The image also sets
 budget cannot run the 876-spec controller suite (~22m on a loaded devbox),
 `go test` honours both flags from GOFLAGS and `go build`/`go vet` ignore
 them, so the `go build ./...` check is unaffected; the verify Job's
-`activeDeadline` remains the hard outer bound. `-short` (T-102, below) skips
-the two real-internet specs that cannot dial from the default-deny verify
-env. The bake is amd64-only: the kind/hermes verify
+`activeDeadline` remains the hard outer bound. `-short` is explained below. The bake is amd64-only: the kind/hermes verify
 nodes are amd64 today, and if the release matrix (T-86) grows architectures
 the `setup-envtest` fetch in the image build must follow the target arch.
 
@@ -473,20 +471,12 @@ registry. Build/load the image under a non-`latest` tag (the T-100 kind
 proof used `coxswain-verify-go:t100`), or push it to a registry the nodes
 can reach.
 
-**Two real-internet specs are skipped in verify (T-102).** `cmd/egress-proxy`
-has two specs — `TestConnectSNIShortHello` and `TestConnectSNISNIPastByte512`
-— that dial the real upstream `151.101.0.223:443`: the CONNECT path
-(`handleConnect`) dials the resolved IP with a direct `net.DialTimeout`
-rather than through the `p.dialer` test seam, so no mock can intercept that
-hop. On a host with internet they pass in ~10ms; in the verify env —
-default-deny, no direct egress — the dial blocks its 10s timeout and the
-specs' allow-assertion fails. Both specs gate on `testing.Short()` and the
-verify-go image sets `GOFLAGS=-short`, so they skip in-cluster (the other two
-CONNECT-SNI specs, which assert the block outcome, pass either way and are
-not gated). A plain host/CI `go test` (no `-short`) still runs and passes
-them — the positive control. A Loop that overrides `spec.verify.image` with
-an image that does not set `-short` will still fail on those two specs; the
-image override is the Loop's choice.
+**`-short` in verify (T-102, T-187).** The verify env has no direct egress, so a
+spec that needs the internet fails there. Such a spec can skip on
+`testing.Short()`, because the verify-go image sets `GOFLAGS=-short`. No spec of
+coxswain skips this way: the `cmd/egress-proxy` specs, which once dialled
+`151.101.0.223:443`, use a local listener since T-187. If a Loop checks out an
+older commit with an image that does not set `-short`, two of those specs fail.
 
 **The optional Judge, and the `Judge` column.** `spec.verify.judge` opts the
 Loop into an advisory Judge (ADR-0011): after the checks pass, a Judge Job
@@ -565,7 +555,7 @@ kubectl cox approve <loop>      # approve the plan (write the one-shot approve a
 kubectl cox reject <loop> --reason <reason>  # reject the plan (write the one-shot reject annotation; the operator sets the PlanRejected condition)
 kubectl cox pause <loop>        # set spec.suspend=true
 kubectl cox resume <loop>       # clear spec.suspend (set coxswain.io/resume for a Stall/Budget pause)
-kubectl cox redeliver <loop>    # re-trigger delivery for a failed Loop (I52 annotation)
+kubectl cox redeliver <loop>    # run a failed delivery again (the Loop is Succeeded, Delivered=False)
 kubectl cox fork <name> --loop <source> --iteration <n>  # fork from a checkpoint
 kubectl cox memory export <repo-url> -o backup.tar.gz  # back up the memory PVC (import/delete: OPERATOR.md)
 ```
@@ -1081,7 +1071,7 @@ pieces make it work:
    **If the flag is unset**, the operator leaves the memory PVC's class to
    the cluster, the apiserver defaults it to the cluster default class, and
    on kind that is `standard` — RWO-only — so the memory PVC stays Pending
-   and every memory write fails (the Loop still Succeeds; ADR-0004).
+   and every memory write fails (the Loop still Succeeds).
    A failed write shows up as the `MemoryWriteDone=True reason=MemoryWriteFailed`
    condition on the Loop plus a `MemoryWriteFailed` Warning Event; the writer
    Job's pod log says why (Pending PVC vs. `permission denied` on a root-755
@@ -1169,6 +1159,8 @@ and `Delivered` (draft PR on the sandbox repo). Evidence:
   - the KubeArmor audit emits the Block alert: `Enforcer: BPFLSM`, `Action:
     Block`, `Result: "Permission denied"`, `Operation: Network`, `Resource:
     github.com` (see `karmor-dns-fence-block.txt` / `karmor-dns-fence-logs.json`)
+  - since T-204 KubeArmor is the second layer here: the Loop's DNS forwarder refuses every
+    name that is not on its list, with or without KubeArmor
   - **allowed control**: `getent hosts <loop>-proxy.<ns>.svc` → resolves to the
     model proxy's ClusterIP, **exit 0** (the in-fence name resolves)
   This is the KubeArmor DNS fence — **not** an exec-deny: agent exec is
@@ -1208,8 +1200,9 @@ blocked-egress and egress-proxy SNI logs) is under
 - **`PolicyEnforced` is the KubeArmor-enforced DNS/network fence, not an
   exec-deny:** the operator's KubeArmorPolicy for the agent is `action: Block`
   (default-deny) with a DNS Allow for **only** `<loop>-proxy.<ns>.svc` +
-  `model-endpoint`. The eBPF engine (BPF-LSM) enforces that fence: a direct DNS
-  lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
+  `model-endpoint`. The eBPF engine (BPF-LSM) enforces that fence, and since T-204 the
+  Loop's DNS forwarder, which does not need KubeArmor, refuses every name that is not on
+  its own list: a direct DNS lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
   (`getent`/`curl` fail, and the KubeArmor audit emits an `Action: Block` /
   `Result: "Permission denied"` alert for `Operation: Network`). Agent **exec**
   is **unrestricted by design** — the policy has no exec-deny rule, so a

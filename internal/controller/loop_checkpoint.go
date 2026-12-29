@@ -15,10 +15,10 @@ limitations under the License.
 */
 
 // B1 (PLAN-BETA, PLAN.md Phase 3): workspace checkpoints after each
-// successful verify.
+// verify, passed or failed.
 //
 // The operator takes a VolumeSnapshot of the Loop's workspace PVC after each
-// successful verify, named checkpoint-<loop>-iter-<N>, records the latest in
+// verify with a recorded outcome, passed or failed, named checkpoint-<loop>-iter-<N>, records the latest in
 // status.checkpoint and keeps the full status list (status.checkpoints).
 // Retention is the last 3 plus every milestone (successful-verify)
 // checkpoint; the rest are GC'd (their VolumeSnapshots deleted). A finalizer
@@ -193,18 +193,10 @@ func (r *LoopReconciler) checkpointEntryTrusted(ctx context.Context, loop *coxv1
 	return checkpointTrusted, snap
 }
 
-// deleteCheckedSnapshot deletes a VolumeSnapshot only while it is still the
-// object whose owner was checked (the same UID). A snapshot that took over the
-// name in between is left alone: the apiserver answers Conflict (I123).
-func (r *LoopReconciler) deleteCheckedSnapshot(ctx context.Context, snap *unstructured.Unstructured) error {
-	uid := snap.GetUID()
-	return r.Delete(ctx, snap, client.Preconditions{UID: &uid})
-}
-
 // deleteUnchangedSnapshot deletes a VolumeSnapshot only while it is still the
-// version that was read (the same UID and resourceVersion). A fork can label the
-// snapshot after the read: the apiserver then answers Conflict, and the snapshot
-// stays (T-148).
+// version that was read (the same UID and resourceVersion). Otherwise the
+// apiserver answers Conflict and the snapshot stays: another object took over the
+// name (I123), or a fork labelled the snapshot after the read (T-148, T-155).
 func (r *LoopReconciler) deleteUnchangedSnapshot(ctx context.Context, snap *unstructured.Unstructured) error {
 	uid, version := snap.GetUID(), snap.GetResourceVersion()
 	return r.Delete(ctx, snap, client.Preconditions{UID: &uid, ResourceVersion: &version})
@@ -361,7 +353,7 @@ func (r *LoopReconciler) workspaceDriver(ctx context.Context, loop *coxv1alpha1.
 // correct here — the honest answer is Unknown until the PVC exists. But the
 // operator only needs the check to be right at two moments: (1) at start,
 // for the Required gate (where the PVC exists — ensureLoopArtifacts runs
-// before the gate), and (2) after a successful verify, to decide whether to
+// before the gate), and (2) after a verify, passed or failed, to decide whether to
 // take a checkpoint (where the PVC has existed since Planning). So the
 // no-PVC case cannot occur at those moments; it is reported as
 // (False, NoSnapshotClassForDriver, "the workspace PVC does not exist yet")
@@ -380,7 +372,7 @@ func (r *LoopReconciler) checkpointSupport(ctx context.Context, loop *coxv1alpha
 		// is DEFERRED (the condition is Unknown, not False — the operator has
 		// not yet been able to verify support; a False here would be a claim
 		// of "not possible" the operator has not made). By the time a
-		// checkpoint is due (after the first successful verify) the PVC and
+		// checkpoint is due (after the first verify) the PVC and
 		// its StorageClass exist (ensureLoopArtifacts created them at start),
 		// so the check resolves on the next reconcile.
 		return metav1.ConditionUnknown, CheckpointReasonNoSnapshotClass,
@@ -392,7 +384,7 @@ func (r *LoopReconciler) checkpointSupport(ctx context.Context, loop *coxv1alpha
 				" (spec.checkpoints=" + string(policy) + ": " + checkpointPolicyCarryOn(policy) + ")"
 	}
 	return metav1.ConditionTrue, CheckpointReasonAvailable,
-		"volume-snapshot checkpoints are being taken after each successful verify (driver " + driver + ")"
+		"checkpoints are available: the operator takes a volume snapshot of the workspace after each verify, passed or failed (driver " + driver + ")"
 }
 
 // effectiveCheckpointPolicy returns the Loop's effective checkpoint policy
@@ -522,7 +514,8 @@ func (r *LoopReconciler) snapshotClassForDriver(ctx context.Context, driver stri
 	return nil, false
 }
 
-// ensureCheckpoint runs after a successful verify (B1): it takes the
+// ensureCheckpoint runs on every reconcile and acts once a verify outcome is
+// recorded, passed or failed (B1): it takes the
 // VolumeSnapshot for the just-completed iteration when support is present,
 // records it in status.checkpoint + status.checkpoints, applies retention
 // (GCs the non-kept checkpoints' VolumeSnapshots), and surfaces
@@ -629,8 +622,8 @@ func (r *LoopReconciler) ensureCheckpoint(ctx context.Context, loop *coxv1alpha1
 		if !isAlreadyExists(err) {
 			// A create failure (other than AlreadyExists) is surfaced (I90:
 			// fallbacks surface their failure) via the condition and
-			// requeued; the Loop still Succeeds (B1: a checkpoint failure
-			// does not fail the Loop — the verify succeeded; the durability
+			// requeued; the Loop carries on (B1: a checkpoint failure
+			// does not change the outcome of the verify; the durability
 			// record is best-effort under BestEffort, and under Required the
 			// Loop only got here because support WAS present at start, so a
 			// late create failure is a degrade, surfaced, not a silent skip).
@@ -887,9 +880,10 @@ func isAdmissionInvalid(err error) bool {
 // the finalizer); error is a real delete failure (the finalizer stays, the
 // reconcile requeues).
 //
-// B2 FORK-RETENTION: a checkpoint that a FORK Loop has seeded from (the
+// B2 FORK-RETENTION: a checkpoint that a FORK Loop restores from (the
 // fork's spec.forkOf names it) is NOT GC'd by the source's finalizer while
-// the fork's restore is incomplete. The source's GC lists the snapshots by
+// the fork's restore is incomplete, also while the fork waits for the snapshot
+// to become ready (T-155). The source's GC lists the snapshots by
 // the source's loop label; a fork-seeded snapshot carries an additional
 // label coxswain.wattu.com/fork-of = the fork's Loop name, and the source's
 // GC SKIPS it. The fork adds the label on its OWN Loop (the fork writes its
@@ -955,29 +949,26 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		return false, fmt.Errorf("list checkpoint VolumeSnapshots for GC: %w", err)
 	}
 	logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint list was read", "loop", loop.Name, "namespace", loop.Namespace, "snapshots", len(list.Items))
-	replaced := false
+	conflict := false
 	for i := range list.Items {
 		item := list.Items[i].DeepCopy()
-		// B2 FORK-RETENTION: a fork-seeded snapshot carries the label
-		// coxswain.wattu.com/fork-of = the fork's Loop name (the fork's
-		// operator added it when it seeded from the source's checkpoint). The
-		// source's GC SKIPS it (the fork still needs it — the fork's restore
-		// is incomplete, and deleting the source's snapshot now would break
-		// the fork's PVC dataSource). The label is REMOVED by the fork once
-		// the fork's restore is complete (the fork's operator removes it in
-		// b2ApplyRestoreStep's ready-branch), after which the source's GC is
-		// free to delete the snapshot (the fork's PVC is self-sufficient).
-		// A snapshot WITHOUT the label is deleted (B1 unchanged).
+		// B2 FORK-RETENTION: a snapshot that a fork needs carries the label
+		// coxswain.wattu.com/fork-of = the fork's Loop name (set by
+		// markForkRetentionLabel when the fork first finds the snapshot). The
+		// source's GC SKIPS it: the fork's restore is incomplete, and deleting
+		// the snapshot now would break it. forkDoneWithSource names the cases in
+		// which the fork removes the label again. A snapshot WITHOUT the label
+		// is deleted (B1 unchanged).
 		if forkRetained(item) {
 			continue // a fork still needs this snapshot: skip it
 		}
-		delErr := r.deleteCheckedSnapshot(ctx, item)
+		delErr := r.deleteUnchangedSnapshot(ctx, item)
 		if apierrors.IsConflict(delErr) {
-			// The snapshot was replaced after the list was read (I123): keep the
-			// finalizer, so that the next pass lists the snapshots again and
-			// sees whether the new one is this Loop's.
-			replaced = true
-			logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint VolumeSnapshot was replaced after the list was read; the new one is not deleted",
+			// The snapshot was replaced (I123) or changed, for example labelled
+			// by a fork (T-155), after the list was read: keep the finalizer, so
+			// that the next pass lists the snapshots again and decides again.
+			conflict = true
+			logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint VolumeSnapshot was replaced or changed after the list was read; it is not deleted in this pass",
 				"snapshot", item.GetName(), "loop", loop.Name)
 			continue
 		}
@@ -1030,7 +1021,7 @@ func (r *LoopReconciler) gcLoopCheckpoints(ctx context.Context, loop *coxv1alpha
 		}
 	}
 	logf.FromContext(ctx).Info("CleaningUp GC: the checkpoint re-list was read", "loop", loop.Name, "namespace", loop.Namespace, "snapshots", len(list.Items), "non-fork-retained", remaining)
-	return remaining == 0 && !replaced, nil
+	return remaining == 0 && !conflict, nil
 }
 
 // applyLoopFinalizer adds the checkpoint finalizer to the Loop (B1). It

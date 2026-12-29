@@ -42,7 +42,7 @@ import (
 // and reports a bounded summary via its termination message. A successful
 // Job records MemoryWritten; a failed Job records MemoryWriteFailed + a
 // Warning Event (the Loop stays Succeeded — a failed memory write does not
-// fail the Loop, ADR-0004). A Loop that ends in a non-qualifying terminal
+// fail the Loop, docs/PLAN-PHASE5.md). A Loop that ends in a non-qualifying terminal
 // reason (e.g. Failed:BudgetExceeded) or a non-terminal phase records the
 // MemoryWriteSkipped condition (no Job is created). The claim's
 // lessonsAvailable boolean (the writer Job's gate input — the plan: "the
@@ -71,7 +71,7 @@ import (
 // the Job's container spec (image, entrypoint, SA, mounts, hardening), the
 // NetworkPolicy (deny-all), the operator-created ServiceAccount, the
 // outcome recording (MemoryWritten on a Succeeded Job; MemoryWriteFailed on
-// a Failed Job; the Loop stays Succeeded — ADR-0004), the eligibility
+// a Failed Job; the Loop stays Succeeded — docs/PLAN-PHASE5.md), the eligibility
 // trigger (a non-qualifying terminal reason — Failed:BudgetExceeded —
 // records MemoryWriteSkipped, no Job), the lessonsAvailable gate (a
 // Succeeded Loop whose claim did not carry lessonsAvailable gets NO Job —
@@ -269,7 +269,7 @@ var _ = Describe("P5b memory-writer Job (Phase 5, R28 P2-7 transport)", func() {
 			"the MemoryWritten condition carries the completion message")
 
 		// The Loop is still Succeeded (the memory write is best-effort —
-		// ADR-0004: a successful write does not change the phase).
+		// a successful write does not change the phase).
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseSucceeded))
 
 		// The MemoryWritten condition is visible (the kubectl describe path
@@ -312,7 +312,7 @@ var _ = Describe("P5b memory-writer Job (Phase 5, R28 P2-7 transport)", func() {
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Reason).To(Equal(memoryWrittenReason))
 		// The Loop is still Failed (the memory write is best-effort —
-		// ADR-0004: a successful write does not change the phase).
+		// a successful write does not change the phase).
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 	})
 
@@ -424,11 +424,11 @@ var _ = Describe("P5b memory-writer Job (Phase 5, R28 P2-7 transport)", func() {
 		Expect(cond.Reason).To(Equal(memoryWriteSkippedReason))
 	})
 
-	It("records MemoryWriteFailed on a Failed Job (and the Loop stays Succeeded — ADR-0004)", func() {
+	It("records MemoryWriteFailed on a Failed Job (and the Loop stays Succeeded)", func() {
 		// Drive a Loop to Succeeded, create the Job (as in the first spec),
 		// then mark the Job's pod FAILED. The operator records
 		// MemoryWriteFailed + a Warning Event. The Loop stays Succeeded (a
-		// failed memory write does NOT fail the Loop — ADR-0004).
+		// failed memory write does NOT fail the Loop — docs/PLAN-PHASE5.md).
 		name := "p5b-mw-fail"
 		r := s6SucceededLessonsAvailable(name, ns)   // the standard path + lessonsAvailable claim
 		res := p5bMemoryWriterReconcile(r, ns, name) // creates the Job
@@ -453,7 +453,7 @@ var _ = Describe("P5b memory-writer Job (Phase 5, R28 P2-7 transport)", func() {
 			"the MemoryWriteFailed condition carries the failure message")
 
 		// The Loop is still Succeeded (a failed memory write does NOT fail
-		// the Loop — ADR-0004).
+		// the Loop — docs/PLAN-PHASE5.md).
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseSucceeded))
 	})
 
@@ -610,7 +610,7 @@ var _ = Describe("P5b memory-writer Job (Phase 5, R28 P2-7 transport)", func() {
 		Expect(cond.Message).To(ContainSubstring("activeDeadlineSeconds"),
 			"the MemoryWriteFailed message must name the deadline (the hung-writer-pod fix)")
 		// The Loop is still Succeeded (a failed memory write does NOT fail the
-		// Loop — ADR-0004).
+		// Loop — docs/PLAN-PHASE5.md).
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseSucceeded))
 	})
 

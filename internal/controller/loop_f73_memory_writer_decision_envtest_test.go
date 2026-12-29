@@ -86,7 +86,7 @@ var _ = Describe("F73 memory-writer outcome decision", func() {
 		Expect(cond.Message).NotTo(ContainSubstring("injected"),
 			"the deadline branch keeps its own fixed wording, not the batch controller's condition message")
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseSucceeded),
-			"a failed memory write does not fail the Loop (ADR-0004)")
+			"a failed memory write does not fail the Loop")
 
 		events := f73DrainWarningEvents(rec)
 		Expect(events).To(HaveLen(1), "exactly one Warning Event across two reconciles; got %v", events)

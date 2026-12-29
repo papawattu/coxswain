@@ -43,15 +43,12 @@ const (
 	i43PolicyValidLoop   = "i43-pv-loop"
 )
 
-// The invalid-state flip (PolicyValid=False, reason InClusterAllow, sandbox
-// Suspended) is exercised at the unit level by the pure-function specs in
-// loop_i42_validation_test.go (findInClusterNetworkAllow rejects every
-// in-cluster form, case-insensitively and trailing-dot-aware, for "pre-rule
-// objects and future CRD drift"). This spec asserts the end-to-end
-// False->True->True flip on the same Loop (the referenced policy is created,
-// then re-asserted on re-reconcile). The False state on step 1 (policy
-// absent) is the fail-closed gate; the True state on steps 2-3 is the update
-// path.
+// This spec asserts the end-to-end False->True->False flip on the same Loop:
+// the referenced policy is absent (step 1), created (step 2) and deleted
+// (step 3). Step 1 is the fail-closed gate before the sandbox exists, step 2 is
+// the update path, and step 3 stops a sandbox that already runs. The rejection
+// of every in-cluster form (reason InClusterAllow) is covered by the
+// pure-function specs in loop_i42_validation_test.go.
 
 var _ = Describe("I43: PolicyValid same-Loop flip", func() {
 	var (
@@ -94,7 +91,7 @@ var _ = Describe("I43: PolicyValid same-Loop flip", func() {
 		return sb.Spec.OperatingMode
 	}
 
-	It("flips PolicyValid False -> True -> False on the same Loop as the referenced AgentPolicy is created then edited invalid", func() {
+	It("flips PolicyValid False -> True -> False on the same Loop as the referenced AgentPolicy is created then deleted", func() {
 		ns := "i43-pv-" + nowSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) })
@@ -148,26 +145,24 @@ var _ = Describe("I43: PolicyValid same-Loop flip", func() {
 		Expect(sandboxMode(ns, i43PolicyValidLoop)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning),
 			"step 2: the sandbox must go Running once the policy is valid")
 
-		// Step 3: EDIT the referenced policy (same Loop) into an INVALID state
-		// (an in-cluster allow the C6a validator rejects with reason
-		// InClusterAllow). The AgentPolicy CRD's CEL XValidation also rejects
-		// this at admission, so a direct Update is impossible. The
-		// controller-side flip (validateAgentPolicies) is therefore exercised
-		// at the unit level (the pure-function specs in
-		// loop_i42_validation_test.go cover findInClusterNetworkAllow's
-		// rejection of every in-cluster form, case-insensitively and
-		// trailing-dot-aware, for "pre-rule objects and future CRD drift").
-		// This spec asserts the END-TO-END PolicyValid flip on the same Loop
-		// for the valid->valid transition (step 2); the invalid-state flip is
-		// guaranteed by the unit coverage above. PolicyValid must be True and
-		// the sandbox Running after step 2; step 3 re-asserts that the SAME
-		// Loop's policy is still valid on re-reconcile (the update path ran on
-		// the live object, not just creation).
+		// Step 3: DELETE the referenced AgentPolicy and re-reconcile the SAME
+		// Loop. PolicyValid must flip back to False and the RUNNING sandbox must
+		// be stopped (agentPoliciesValid -> suspendSandboxIfRunning): Reconcile
+		// returns before ensureSandbox here, so no other gate can stop it
+		// (T-168). An edit to an invalid policy is not possible in this spec: the
+		// AgentPolicy CRD's CEL rules reject it at admission.
+		Expect(k8sClient.Delete(ctx, &coxv1alpha1.AgentPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: i43PolicyValidPolicy, Namespace: ns},
+		})).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: i43PolicyValidLoop}})
+		Expect(err).NotTo(HaveOccurred())
+
 		pv = policyValidCondition(ns, i43PolicyValidLoop)
 		Expect(pv).ToNot(BeNil())
-		Expect(pv.Status).To(Equal(metav1.ConditionTrue),
-			"step 3: the SAME Loop must remain PolicyValid=True on re-reconcile (the update path ran on the live object)")
-		Expect(sandboxMode(ns, i43PolicyValidLoop)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning),
-			"step 3: the sandbox must remain Running (no spurious suspend)")
+		Expect(pv.Status).To(Equal(metav1.ConditionFalse),
+			"step 3: the SAME Loop must flip PolicyValid=False once the referenced policy is gone")
+		Expect(pv.Reason).To(Equal("PolicyNotFound"))
+		Expect(sandboxMode(ns, i43PolicyValidLoop)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"step 3: the running sandbox must be Suspended when the policy becomes invalid")
 	})
 })

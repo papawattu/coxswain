@@ -142,6 +142,7 @@ func (r *LoopReconciler) applyRetry(ctx context.Context, loop *coxv1alpha1.Loop)
 	// the phase move. The checkpoint and the branch (status.currentVerify's
 	// pinned commit + the workspace PVC) are untouched — the Loop resumes in
 	// the phase it failed in.
+	restartWallClock(loop, r.operatorNow())
 	clearSandboxInfraEpisode(loop)
 	clearCondition(loop, string(coxv1alpha1.LoopPhaseFailed))
 	loop.Status.Phase = coxv1alpha1.LoopPhase(phase)

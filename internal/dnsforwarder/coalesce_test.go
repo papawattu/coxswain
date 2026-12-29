@@ -229,3 +229,17 @@ func TestCoalesceDistinctClientsStaySeparate(t *testing.T) {
 		}
 	}
 }
+
+func TestLongNameIsCut(t *testing.T) {
+	c, _ := testCoalescer(t)
+	fits := strings.Repeat("a", maxTargetLen)
+	c.Record(tuple(fits, ""))
+	c.Record(tuple(fits+"bcd", ""))
+	got := map[string]bool{}
+	for _, r := range c.Flush() {
+		got[r.Target] = true
+	}
+	if len(got) != 2 || !got[fits] || !got[fits+"..."] {
+		t.Errorf("targets %v, want the name that fits and the name that is cut", got)
+	}
+}

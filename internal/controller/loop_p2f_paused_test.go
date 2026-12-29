@@ -397,6 +397,7 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 		recorder := record.NewFakeRecorder(64)
 		r := newP2fReconciler(recorder, nil)
 		loop := createLoop(ns, "p2f-s6", nil)
+		seedLoopBaseCommit(ctx, k8sClient, "p2f-s6", ns) // T-168: the clone gate must not hold the sandbox too
 		primeProxy(r, loop)
 		reconcile(r, ns, "p2f-s6")
 		setPhase(getLoop(ns, "p2f-s6"), coxv1alpha1.LoopPhaseImplementing)
@@ -523,6 +524,8 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 		events := drainEvents(recorder)
 		Expect(events).To(ContainElement(ContainSubstring("ResumeRefused")),
 			"a Warning ResumeRefused Event must fire: %v", events)
+		Expect(events).To(ContainElement(ContainSubstring("run cox resume again")),
+			"T-190: the Event names the command that works (cox retry refuses a paused Loop): %v", events)
 
 		By("(b) caps raised (an I43 same-Loop update): resume clears the exceedance")
 		got = getLoop(ns, "p2f-s8")

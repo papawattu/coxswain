@@ -80,7 +80,7 @@
 #      annotation resume) re-pauses immediately (the fail-closed re-fire).
 #
 # The workspace: each Loop's repo is a per-Loop bare repo on the in-kind
-# Gitea (gitea.samples.svc:3000, the d41/p2e pattern). The seed is a
+# Gitea (gitea.samples.svc:3000, the d41 pattern). The seed is a
 # minimal go.mod-only module + a README.md (the implement-instruction's
 # target). The acceptance check for the three spinning Loops is `test -f
 # /nonexistent` (fails with the SAME message every iteration — the
@@ -149,6 +149,9 @@ p2h_stall="p2h-stall-${TS}"; p2h_budget="p2h-budget-${TS}"; p2h_ctrl="p2h-ctrl-$
 # P2H_OPERATOR_IMAGE overrides the built image (the gate mutations).
 CTRL_IMG="${P2H_OPERATOR_IMAGE:-coxswain-controller:main-${COMMIT:0:7}-${TIMESTAMP}}"
 RUNNER_IMG="coxswain-runner:main-${COMMIT:0:7}-${TIMESTAMP}"
+# The operator's default model and egress proxy images.
+PROXY_IMG="coxswain-proxy:metering"
+EGRESS_IMG="coxswain-egress-proxy:standin"
 STUB_PORT=8444
 MODEL_ENDPOINT=""   # the node-IP stub endpoint (filled in STEP 2; read from the live Loops in a STEP 4+ run)
 REAL_VLLM="192.168.1.20:8000"   # the REAL vLLM LB (the cross-check Loop)
@@ -248,7 +251,8 @@ assert_missing() { # assert_missing <n>; called from the summary for each n
   case "$ASSERT_STATE" in *" $1:"*) return 1 ;; *" $1:run"*) return 0 ;; *) return 0 ;; esac
 }
 
-trap 'echo; echo "=== P2h run log: $LOG ==="; exit $FAILED' EXIT
+# A FATAL stop keeps its own exit code; `exit $FAILED` alone turned it into 0.
+trap 'rc=$?; echo; echo "=== P2h run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 exec > >(tee "$LOG") 2>&1
 
 STEPS="${P2H_STEPS:-0,1,2,3,4,5,6}"   # comma list of steps to run (4+ only = the assert pass)
@@ -283,10 +287,13 @@ if [ "${P2H_OPERATOR_IMAGE:-}" = "" ]; then
 fi
 echo "--- STEP 0b: build the reference runner image (this branch) ---"
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$RUNNER_IMG" -f cmd/runner/Dockerfile .) || die "runner build failed"
+echo "--- STEP 0b: build the model proxy and egress proxy images (this branch) ---"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) || die "model proxy build failed"
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || die "egress proxy build failed"
 BUILT_SHA="$(docker image inspect "$CTRL_IMG" --format '{{.Id}}' 2>/dev/null | sed 's/.*sha256://')"
 [ -n "$BUILT_SHA" ] || die "could not read the built operator digest"
 echo "   operator image: $CTRL_IMG (sha256:$BUILT_SHA)" | tee "$LOG_DIR/built-digest.txt"
-for img in "$CTRL_IMG" "$RUNNER_IMG" "$STUB_IMG" "$GIT_IMG" "$CHECK_IMG"; do
+for img in "$CTRL_IMG" "$RUNNER_IMG" "$PROXY_IMG" "$EGRESS_IMG" "$STUB_IMG" "$GIT_IMG" "$CHECK_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || die "kind load $img failed"
 done
@@ -300,11 +307,8 @@ docker image prune -f >/dev/null 2>&1 || echo "   (prune failed; continuing)"
 # RunnerImage; isRunner is true only when spec.agent.image == RunnerImage).
 # The P2h Loops' spec.agent.image is $RUNNER_IMG, so the operator's
 # --runner-image must ALSO be $RUNNER_IMG or the agents run 'sleep infinity'
-# (isRunner false). The dev overlay REPLACES the manager container env (the
-# base manifest carried no env before P2b), so the --runner-image flag is
-# added to the overlay's args patch: the script re-applies the dev overlay
-# with the flag set to $RUNNER_IMG (the operator's own knob; a Loop cannot
-# set it).
+# (isRunner false). Step 1 changes that argument in the rendered overlay (the
+# operator's own knob; a Loop cannot set it).
 
 fi
 # ===========================================================================
@@ -317,22 +321,18 @@ echo "--- STEP 1: deploy the operator (dev overlay) + roll + digest-verify ---"
 make -C "$REPO_ROOT" kustomize >/dev/null 2>&1 || die "make kustomize failed"
 KUSTOMIZE_BIN="$REPO_ROOT/bin/kustomize"
 TMP_OVERLAY=$(mktemp -d)
-trap 'rm -rf "$TMP_OVERLAY"; rm -f "$LOCK_FILE"; echo; echo "=== P2h run log: $LOG ==="; exit $FAILED' EXIT
+trap 'rc=$?; rm -rf "$TMP_OVERLAY"; rm -f "$LOCK_FILE"; echo; echo "=== P2h run log: $LOG ==="; [ "$rc" -ne 0 ] || rc=$FAILED; exit "$rc"' EXIT
 cp -r "$REPO_ROOT/config" "$TMP_OVERLAY/config"
 (cd "$TMP_OVERLAY/config/manager" && "$KUSTOMIZE_BIN" edit set image controller="$CTRL_IMG") || die "kustomize set image failed"
-(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/dev | K apply -f -) || die "controller deploy failed"
+# The P2h Loops' spec.agent.image is $RUNNER_IMG; the operator's --runner-image
+# must be the same, or the agents run 'sleep infinity' (isRunner is true only
+# when spec.agent.image == RunnerImage). Only that argument is changed: the
+# operator exits without the others, for example --memory-writer-image (T-154).
+RENDERED=$(cd "$TMP_OVERLAY" && "$KUSTOMIZE_BIN" build config/dev) || die "kustomize build config/dev failed"
+RENDERED=${RENDERED//--runner-image=coxswain-runner:dev/--runner-image=$RUNNER_IMG}
+[[ "$RENDERED" == *"--runner-image=$RUNNER_IMG"* ]] || die "the dev overlay has no --runner-image=coxswain-runner:dev to change"
+printf '%s\n' "$RENDERED" | K apply -f - || die "controller deploy failed"
 K -n "$E2E_NS" set image deploy/coxswain-controller-manager manager="$CTRL_IMG" >/dev/null || die "set image failed"
-# The P2h Loops' spec.agent.image is $RUNNER_IMG; the dev overlay's
-# --runner-image=coxswain-runner:dev (the operator's RunnerImage) must ALSO be
-# $RUNNER_IMG or the agents run 'sleep infinity' (isRunner is true only when
-# spec.agent.image == RunnerImage). The script adds the flag to the dev
-# overlay's args (the operator's own knob; a Loop cannot set it) and rolls.
-# the dev overlay sets --runner-image as the LAST arg; replace it in place
-# (this kubectl has no `kubectl set args` — `set` only has image/env/
-# resources/selector/serviceaccount/subject): patch the arg list directly.
-PATCH='{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--metrics-bind-address=:8443","--leader-elect","--health-probe-bind-address=:8081","--allow-unenforced","--allow-unenforced-network","--runner-image=coxswain-runner:dev"]}]}}}}'
-PATCH=$(printf '%s' "$PATCH" | sed "s#--runner-image=coxswain-runner:dev#--runner-image=$RUNNER_IMG#")
-K -n "$E2E_NS" patch deploy/coxswain-controller-manager -p "$PATCH" >/dev/null || die "set --runner-image arg failed"
 K -n "$E2E_NS" rollout status deploy/coxswain-controller-manager --timeout=180s || die "controller not ready"
 RUNNING_IMAGEID=""
 for i in $(seq 1 60); do
@@ -357,9 +357,9 @@ if in_steps 2; then
 echo
 echo "--- STEP 2: the in-kind stub model server + git-cred secret ---"
 K create ns "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
-NODE_IP="$(K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null | head -1)"
+read -r NODE NODE_IP <<< "$(K get node -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
 MODEL_ENDPOINT="${NODE_IP}:${STUB_PORT}"
-echo "   stub model at $MODEL_ENDPOINT (node $NODE_IP)"
+echo "   stub model at $MODEL_ENDPOINT (node $NODE)"
 K -n "$NS" delete pod "$STUB_POD" --ignore-not-found >/dev/null 2>&1 || true
 sleep 2
 K create configmap p2h-stub-model --from-file=p2h-stub-model.py="$REPO_ROOT/test/e2e/p2h-stub-model.py" -n "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
@@ -372,6 +372,7 @@ metadata:
   labels: {app: p2h-stub-model}
 spec:
   hostNetwork: true
+  nodeName: $NODE
   containers:
   - name: stub-model
     image: $STUB_IMG
@@ -519,6 +520,9 @@ create_loop_wait_pvc() { # create_loop_wait_pvc <loop-name>; stdin: Loop YAML
   }
   sleep 2
   echo "$yaml" | K -n "$NS" apply -f - >/dev/null || die "apply Loop $loop failed"
+  # opt-in: begin (T-154)
+  secrets_usable "$NS" "$loop" || die "Loop $loop cannot start"
+  # opt-in: end
   for i in $(seq 1 120); do
     st="$(K -n "$NS" get pvc "$loop-workspace" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
     [ "$st" = "Bound" ] && break
@@ -570,6 +574,10 @@ K -n "$NS" create secret generic p2h-model-creds \
   --from-literal=model-key="p2h-dummy-key" \
   --from-literal=MODEL_BASE_URL="http://$REAL_VLLM" \
   --dry-run=client -o yaml | K apply -f - >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" git-credentials p2h-model-creds || die "Secret opt-in in $NS"
+# opt-in: end
 
 # --- the Loops ---
 FAIL_CHECK='test -f /nonexistent'

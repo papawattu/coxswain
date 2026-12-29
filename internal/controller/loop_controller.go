@@ -728,7 +728,7 @@ type LoopReconciler struct {
 // agent code).
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=create;get;list;watch;delete
 // B1 (D59): the operator creates the per-Loop checkpoint VolumeSnapshot after
-// each successful verify (ensureCheckpoint) and deletes them in CleaningUp
+// each verify, passed or failed (ensureCheckpoint), and deletes them in CleaningUp
 // (the finalizer's GC). I86: the manager's CACHE reads VolumeSnapshots
 // (ensureCheckpoint's AlreadyExists re-read, applyCheckpointRetention's list
 // and delete, gcLoopCheckpoints' label list) — the cache lazily watches a
@@ -781,13 +781,12 @@ func (r *LoopReconciler) agentPoliciesValid(ctx context.Context, loop *coxv1alph
 		r.emitPolicyNameCollision(ctx, loop, polResult.policyNameCollisions)
 		return true
 	}
-	setCondition(loop, "PolicyValid", metav1.ConditionFalse, polResult.reason, polResult.message)
-	if err := r.suspendSandboxIfRunning(ctx, loop); err != nil {
+	if polResult.transientReadError {
+		// The policy may be right, so an agent that works goes on (T-191).
+		r.configurationUnreadable(ctx, loop, "PolicyValid", policyReadFailedReason, polResult.message)
 		return false
 	}
-	if err := r.Status().Update(ctx, loop); err != nil {
-		return false
-	}
+	r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "PolicyValid", polResult.reason, polResult.message, 0))
 	return false
 }
 
@@ -809,21 +808,16 @@ func (r *LoopReconciler) modelConfigInvalid(ctx context.Context, loop *coxv1alph
 		// spec.agent.modelEndpoint is immutable once set (the CRD's XValidation
 		// self == oldSelf), so the only fix is a recreated Loop with the model
 		// fields.
-		setCondition(loop, "ModelConfigValid", metav1.ConditionFalse, "NoModelEndpoint",
-			"spec.agent.endpointSecretRef and spec.agent.modelEndpoint are both empty; the runner needs the operator-set model proxy URL — recreate the Loop with spec.agent.modelEndpoint and spec.agent.endpointSecretRef set")
-		if err := r.Status().Update(ctx, loop); err != nil {
-			return true // still invalid; the error is the caller's
-		}
+		r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "ModelConfigValid", "NoModelEndpoint",
+			"spec.agent.endpointSecretRef and spec.agent.modelEndpoint are both empty; the runner needs the operator-set model proxy URL — recreate the Loop with spec.agent.modelEndpoint and spec.agent.endpointSecretRef set",
+			configHoldGrace))
 		return true
 	}
 	if loop.Spec.Agent.EndpointSecretRef == "" || loop.Spec.Agent.ModelEndpoint != "" {
 		return false
 	}
-	setCondition(loop, "ModelConfigValid", metav1.ConditionFalse, "MissingModelEndpoint",
-		"spec.agent.endpointSecretRef is set but spec.agent.modelEndpoint is empty; the pair is required")
-	if err := r.Status().Update(ctx, loop); err != nil {
-		return true // still invalid; the error is the caller's
-	}
+	r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "ModelConfigValid", "MissingModelEndpoint",
+		"spec.agent.endpointSecretRef is set but spec.agent.modelEndpoint is empty; the pair is required", configHoldGrace))
 	return true
 }
 
@@ -908,11 +902,24 @@ func (r *LoopReconciler) phaseBootstrap(ctx context.Context, loop *coxv1alpha1.L
 // (result, true) when the validation fails (the caller returns the result),
 // or (zero, false) when the validation passes (the caller continues).
 func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool) {
+	if res, done := r.validateConfiguration(ctx, loop); done {
+		return r.holdRequeue(loop, res), true
+	}
+	if err := r.endConfigurationHold(ctx, loop); err != nil {
+		r.logHoldError(ctx, loop, err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
+	}
+	return ctrl.Result{}, false
+}
+
+// validateConfiguration runs the checks of validateStep in their order.
+func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool) {
 	// C6a (R15 round 3): validate the referenced AgentPolicies BEFORE
 	// creating the sandbox (defence in depth: the CRD CEL catches the common
 	// case at admission; this catches anything that slips through, including
-	// missing/unreadable policies). If validation fails, set
-	// PolicyValid=False and suspend the sandbox (if running).
+	// missing policies). If validation fails, set PolicyValid=False and suspend
+	// the sandbox (if running). A policy that cannot be read gives
+	// PolicyValid=Unknown, and an agent that works goes on (T-191).
 	if !r.agentPoliciesValid(ctx, loop) {
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
 	}
@@ -943,6 +950,22 @@ func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loo
 		return res, true
 	}
 	return ctrl.Result{}, false
+}
+
+// fenceAndValidate replaces an outdated DNS forwarder (fenceDNS) and then runs
+// validateStep. The order matters: a Loop that validateStep holds must not keep a
+// forwarder that answers every name. An error of fenceDNS does not hide the hold.
+// done is true when the caller must return the result and the error.
+func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (res ctrl.Result, done bool, err error) {
+	fenceErr := r.fenceDNS(ctx, loop)
+	res, held := r.validateStep(ctx, loop)
+	if !held {
+		return ctrl.Result{}, fenceErr != nil, fenceErr
+	}
+	if fenceErr != nil {
+		logf.FromContext(ctx).Error(fenceErr, "Could not replace the DNS forwarder of a held Loop; retrying", "loop", loop.Name)
+	}
+	return r.terminalHoldResult(ctx, loop, res), true, nil
 }
 
 // applyBudgetStep is the P2d budget step extracted from Reconcile to keep
@@ -1261,8 +1284,8 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
-	if res, done := r.validateStep(ctx, &loop); done {
-		return r.terminalHoldResult(ctx, &loop, res), nil
+	if res, done, err := r.fenceAndValidate(ctx, &loop); done {
+		return res, err
 	}
 
 	kaptCRDMissing, err := r.applyEffectivePolicyAndConditions(ctx, &loop)
@@ -1386,7 +1409,7 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// The operator gates the Job on a qualifying terminal outcome
 	// (Succeeded or Failed:Stalled) and records the outcome on the
 	// MemoryWriteDone condition. A failed write does NOT fail the Loop
-	// (ADR-0004: the memory is best-effort) — the MemoryWriteDone condition
+	// (docs/PLAN-PHASE5.md: the memory is best-effort) — the MemoryWriteDone condition
 	// + a Warning Event surface it. The Job is owned by the Loop
 	// (controller ref, so deleting the Loop garbage-collects it).
 	// The agent's handoff claims (docs/PLAN-VOYAGES.md M2). Before the memory
@@ -2449,8 +2472,8 @@ func (r *LoopReconciler) harnessUnknown(ctx context.Context, loop *coxv1alpha1.L
 	was := conditionFalse(loop, coxv1alpha1.RunnerAvailableCondition, HarnessUnknownEventReason)
 	msg := fmt.Sprintf("spec.agent.harness %q is not one of the operator's harnesses (%s): the Loop is held with no sandbox; "+
 		"list it with --agent-harness %s=<image>, or recreate the Loop with a listed harness", h, harnessNames(r.AgentHarnesses), h)
-	setCondition(loop, coxv1alpha1.RunnerAvailableCondition, metav1.ConditionFalse, HarnessUnknownEventReason, msg)
-	if err := r.Status().Update(ctx, loop); err != nil {
+	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.RunnerAvailableCondition, HarnessUnknownEventReason, msg, configHoldGrace); err != nil {
+		r.logHoldError(ctx, loop, err)
 		return true // still held; the requeue retries the write
 	}
 	if !was && r.Recorder != nil {
@@ -2504,8 +2527,8 @@ func (r *LoopReconciler) verifyScratchLimitHeld(ctx context.Context, loop *coxv1
 	}
 	was := conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason)
 	msg := fmt.Sprintf("spec.verify.tmpSizeLimit %s exceeds the check containers' ephemeral-storage limit %s (spec.verify.resources.limits.ephemeral-storage): the pod limit fires before the scratch sizeLimit, so the scratch can never use the space the field asks for — the Loop is held with no sandbox and no verify Job; lower the scratch to at most %s, or raise limits.ephemeral-storage", scratch, limit.String(), limit.String())
-	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionFalse, verifyScratchLimitEventReason, msg)
-	if err := r.Status().Update(ctx, loop); err != nil {
+	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason, msg, configHoldGrace); err != nil {
+		r.logHoldError(ctx, loop, err)
 		return true // still held; the requeue retries the write
 	}
 	if !was && r.Recorder != nil {
@@ -2816,8 +2839,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
 		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
 		// DNS route; the netpol fence blocks the direct kube-dns path). The
-		// forwarder records every query (the Q4 audit) and forwards to the
-		// cluster DNS. The searches are the ClusterFirst defaults — with
+		// forwarder records every query (the Q4 audit), forwards the names of
+		// its list to the cluster DNS and refuses all others. The searches are the ClusterFirst defaults — with
 		// dnsPolicy None the kubelet does not inject them, and without them
 		// a short in-cluster name (gitea.samples.svc) never gets the
 		// resolvable cluster.local expansion (the I284B kind finding: the
@@ -2835,7 +2858,7 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 			desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
 			desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
 				Nameservers: []string{dnsClusterIP},
-				Searches:    dnsSearchesClusterFirst(loop.Namespace),
+				Searches:    dnsSearchesClusterFirst(loop.Namespace, r.clusterDomain()),
 				Options:     dnsNdotsOneOption(),
 			}
 		}
@@ -5072,7 +5095,7 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	// I284 part 2 / D146 (a) routing: the agent's DNS egress goes to the
 	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
 	// netpol fence blocks the direct route; the forwarder records every query
-	// and forwards to the cluster DNS). The forwarder pod is in the same
+	// and answers only the names of its list). The forwarder pod is in the same
 	// namespace as the agent; the podSelector selects it by component + the
 	// per-Loop for-label.
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
@@ -5680,8 +5703,8 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 // (gitea.samples.svc) has no resolvable expansion and is NXDOMAIN — the
 // shipped sample's repo URL is exactly such a short name (the I284B kind
 // finding).
-func dnsSearchesClusterFirst(ns string) []string {
-	return []string{ns + ".svc.cluster.local", "svc.cluster.local", "cluster.local"}
+func dnsSearchesClusterFirst(ns, clusterDomain string) []string {
+	return []string{ns + ".svc." + clusterDomain, "svc." + clusterDomain, clusterDomain}
 }
 
 // dnsNdotsOneOption returns the ndots:1 dnsConfig option. ndots:1 keeps the
@@ -5870,7 +5893,7 @@ func workspaceRepoPort(repoURL string) int {
 // ensureNetworkPolicy creates the per-Loop NetworkPolicies (D34):
 //  1. Agent pod: ingress deny-all; egress only to THIS Loop's proxy on 8080
 //     and the per-Loop DNS forwarder pod on 5353 (I284 part 2 / D146 (a) —
-//     the forwarder records and forwards every query to cluster DNS; the
+//     the forwarder records every query and answers only the names of its list; the
 //     agent's direct kube-dns path is fenced off).
 //  2. Proxy pod: ingress only from THIS Loop's agent on 8080; egress only to
 //     the model endpoint peer (pod selector or ipBlock) and cluster DNS.
@@ -6919,9 +6942,9 @@ func kaptGVKStr(gvk schema.GroupVersionKind) string {
 }
 
 // suspendSandboxIfRunning sets the sandbox's operatingMode to Suspended if it
-// is currently Running. Called when a Loop's AgentPolicy becomes invalid
-// (R15 round 3: an already-running sandbox must be suspended, not left
-// as-is). If the sandbox doesn't exist, this is a no-op.
+// is currently Running. Called when a hold for a wrong configuration stops
+// the agent (R15 round 3 for an invalid policy; T-191 for the other causes).
+// If the sandbox doesn't exist, this is a no-op.
 func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv1alpha1.Loop) error {
 	sb := &sandboxv1beta1.Sandbox{}
 	key := client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}
@@ -6938,7 +6961,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("suspended sandbox (policy invalid)", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended Sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 
@@ -7044,8 +7067,9 @@ func toolUpstreamHost(upstream string) string {
 // Returns a policyValidationResult. The
 // transientReadError field is true when the policy could not be read due to a
 // transient error (not a NotFound), in which case the caller should requeue.
-// R15 round 3: a missing or unreadable referenced policy is treated as
-// not-valid (PolicyNotFound), not ignored (fail-closed).
+// R15 round 3: a missing referenced policy is not valid (PolicyNotFound), not
+// ignored (fail-closed). A policy that cannot be read holds the Loop with
+// PolicyValid=Unknown (T-191).
 // I42e: an in-cluster network allow (localhost / IP in pod/service CIDR) is
 // rejected with reason InClusterAllow (PolicyValid=False + sandbox suspend,
 // same fail-closed pattern as C6a's PolicyNotFound).
@@ -7066,8 +7090,9 @@ func (r *LoopReconciler) validateAgentPolicies(ctx context.Context, loop *coxv1a
 			return policyValidationResult{valid: false, reason: "PolicyNotFound",
 				message: fmt.Sprintf("%s not found (referenced by policyRefs)", rerr.Error())}
 		}
-		// Unreadable (transient error): fail closed, requeue.
-		return policyValidationResult{valid: false, reason: "PolicyNotFound",
+		// Unreadable (transient error): the caller holds the Loop with
+		// PolicyValid=Unknown and tries again.
+		return policyValidationResult{valid: false, reason: policyReadFailedReason,
 			message:            rerr.Error(),
 			transientReadError: true}
 	}

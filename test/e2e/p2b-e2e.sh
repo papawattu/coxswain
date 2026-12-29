@@ -67,6 +67,7 @@ IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 IMG_TAG="main-${COMMIT}"
 CTRL_IMG="coxswain-controller:${IMG_TAG}"
 PROXY_IMG="coxswain-proxy:metering"   # the reconciler default (proxyImage)
+EGRESS_IMG="coxswain-egress-proxy:standin"   # the reconciler default (egressProxyImage)
 FAKE_PORT=8443
 TEST_KEY="p2b-dummy-key-7f3a2b1c"
 
@@ -93,7 +94,8 @@ kubectl --context "$CTX" get nodes >/dev/null 2>&1 || { echo "FATAL: cannot reac
   || { echo "FATAL: controller build failed"; exit 2; }
 (cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$PROXY_IMG" -f cmd/model-proxy/Dockerfile .) \
   || { echo "FATAL: metering proxy build failed"; exit 2; }
-for img in "$CTRL_IMG" "$PROXY_IMG" "$FAKE_IMG" "$CURL_IMG"; do
+(cd "$REPO_ROOT" && docker build -q --build-arg GIT_SHA="$GIT_SHA" --build-arg IMAGE_CREATED="$IMAGE_CREATED" -t "$EGRESS_IMG" -f cmd/egress-proxy/Dockerfile .) || { echo "FATAL: egress proxy build failed"; exit 2; }
+for img in "$CTRL_IMG" "$PROXY_IMG" "$EGRESS_IMG" "$FAKE_IMG" "$CURL_IMG"; do
   echo "   kind load: $img"
   kind load docker-image "$img" --name "$CLUSTER" || { echo "FATAL: kind load $img failed"; exit 2; }
 done
@@ -129,9 +131,9 @@ echo "   operator imageID: $(cat "$LOG_DIR/operator-imageID.txt")"
 echo
 echo "--- STEP 2: in-kind fake model + model-creds Secret ---"
 K create ns "$NS" --dry-run=client -o yaml | K apply -f - >/dev/null
-NODE_IP=$(K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null | head -1)
+read -r NODE NODE_IP <<< "$(K get node -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
 MODEL_ENDPOINT="${NODE_IP}:${FAKE_PORT}"
-echo "   fake model at $MODEL_ENDPOINT (node $NODE_IP)"
+echo "   fake model at $MODEL_ENDPOINT (node $NODE)"
 
 # The fake model server, carried in a ConfigMap (avoids a nested-heredoc YAML
 # pitfall and a kubectl cp race): the pod mounts it and runs it.
@@ -147,6 +149,7 @@ metadata:
   labels: {app: p2b-fake-model}
 spec:
   hostNetwork: true
+  nodeName: $NODE
   containers:
   - name: fake-model
     image: $FAKE_IMG
@@ -179,6 +182,10 @@ K -n "$NS" create secret generic p2b-model-creds \
   --from-literal=model-key="$TEST_KEY" \
   --from-literal=MODEL_BASE_URL="http://$MODEL_ENDPOINT" \
   --dry-run=client -o yaml | K apply -f - >/dev/null
+# opt-in: begin (T-154)
+. "$REPO_ROOT/hack/secret-opt-in.sh"
+secret_opt_in "$NS" p2b-model-creds || exit 2
+# opt-in: end
 
 # ===========================================================================
 # STEP 3: the Loop (the operator builds the metering proxy pod).
@@ -206,6 +213,9 @@ spec:
   loop:
     maxIterations: 1
 EOF
+# opt-in: begin (T-154)
+secrets_usable "$NS" "$LOOP" || exit 2
+# opt-in: end
 for i in $(seq 1 60); do
   if K -n "$NS" get pod "$LOOP-proxy" >/dev/null 2>&1 && \
      [ "$(K -n "$NS" get pod "$LOOP-proxy" -o jsonpath='{.status.phase}' 2>/dev/null)" = "Running" ]; then
@@ -269,7 +279,10 @@ fi
 # 4c. The metering proxy DIALS SUCCESS: drive the agent-shaped request to the
 #     proxy (the runner POSTs $COX_MODEL_BASE_URL/v1/chat/completions; the proxy
 #     service:8080). An in-cluster curl pod (the agent's network position) does
-#     the POST.
+#     the POST. An agent pod gets its DNS from the Loop's own forwarder, and the
+#     netpol blocks the cluster DNS, so the pod has the DNS settings of the sandbox.
+DNS_IP=$(K -n "$NS" get svc "$LOOP-dns" -o jsonpath='{.spec.clusterIP}' 2>/dev/null)
+echo "   the Loop's DNS forwarder: ${DNS_IP:-<none>}"
 K apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -278,6 +291,11 @@ metadata:
   namespace: $NS
   labels: {app.kubernetes.io/component: agent, coxswain.io/loop: $LOOP}
 spec:
+  dnsPolicy: None
+  dnsConfig:
+    nameservers: ["$DNS_IP"]
+    searches: [$NS.svc.cluster.local, svc.cluster.local, cluster.local]
+    options: [{name: ndots, value: "1"}]
   containers:
   - name: curler
     image: $CURL_IMG
@@ -287,7 +305,7 @@ EOF
 K -n "$NS" wait --for=condition=Ready pod/p2b-curler --timeout=120s 2>/dev/null || true
 sleep 2
 HTTP_CODE=$(K -n "$NS" exec p2b-curler -- python -c "
-import urllib.request,json,socket
+import urllib.request,json,socket,sys
 socket.setdefaulttimeout(10)
 req=urllib.request.Request('http://$LOOP-proxy:8080/v1/chat/completions',
   data=json.dumps({'model':'fake','messages':[{'role':'user','content':'hi'}]}).encode(),
@@ -300,8 +318,10 @@ except urllib.error.HTTPError as e:
     open('/tmp/resp.json','wb').write(e.read())
     print(e.code)
 except Exception as e:
+    print(e, file=sys.stderr)
     print(0)
-" 2>/dev/null || echo "000")
+" 2>"$LOG_DIR/curler.err" || echo "000")
+[ ! -s "$LOG_DIR/curler.err" ] || sed 's/^/   curler: /' "$LOG_DIR/curler.err"
 K -n "$NS" exec p2b-curler -- cat /tmp/resp.json 2>/dev/null > "$LOG_DIR/agent-resp.json" || true
 echo "   agent request via proxy -> HTTP $HTTP_CODE"
 [ "$HTTP_CODE" = "200" ] && ok "dial SUCCESS: agent request via the metering proxy returns 2xx from the fake model" || bad "dial: agent request via the proxy returned HTTP $HTTP_CODE (expected 200)"

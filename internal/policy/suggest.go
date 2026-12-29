@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/papawattu/coxswain/internal/alerts"
 )
@@ -48,17 +49,17 @@ type Suggestion struct {
 	ExecOverflow    []string
 	FilesOverflow   []string
 	NetworkOverflow []string
-	// ExecRejected holds the observed exec paths the CRD's exec XValidation
-	// would reject (under a writable mount, or not canonical — R15). They are
-	// never listed as allows and never counted toward the cap; they are
-	// rendered as a comment (D112, kind run 7: the candidate was rejected by
-	// `kubectl apply --dry-run=server` because observed go-build paths sit
-	// under /workspace).
+	// ExecRejected holds the observed absolute exec paths that the CRD refuses
+	// (execRefusal). They are never listed as allows and never counted toward the
+	// cap. They are rendered as a comment with the reason (D112, T-186).
 	ExecRejected []string
 	// FilesRelative holds the observed file paths that are not absolute (T-164).
 	// The AgentPolicy accepts only absolute paths, so they are rendered as a
 	// comment.
 	FilesRelative []string
+	// FilesRejected holds the observed absolute paths that the CRD refuses
+	// (fileRefusal, T-174). They are rendered as a comment with the reason.
+	FilesRejected []string
 }
 
 // suggestPodItem reports whether r names this Loop's agent pod as a whole
@@ -88,8 +89,7 @@ func suggestPodItem(r alerts.Record, loop string) bool {
 // from the log has no count.
 func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggestion {
 	exec, files, network := map[string]int{}, map[string]int{}, map[string]int{}
-	var execRejected map[string]bool
-	filesRelative := map[string]bool{}
+	execRejected, filesRelative := map[string]bool{}, map[string]bool{}
 	for _, r := range records {
 		// The proxy cut the name of a host that it refused for its length.
 		if r.Loop != loop || r.Namespace != namespace || r.Target == "" || alerts.HostTooLong(r) {
@@ -117,15 +117,12 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 					continue
 				}
 				bin := fields[0]
-				if path.IsAbs(bin) && execAllowable(bin) {
+				switch {
+				case !path.IsAbs(bin):
+				case execRefusal(bin) == "":
 					exec[bin] += w
-				} else if path.IsAbs(bin) {
-					// R15: a binary the agent can write cannot be allowed by
-					// path; paths the CRD's exec rule rejects go to
-					// ExecRejected, not the exec cap (D112 kind run 7).
-					if execRejected == nil {
-						execRejected = map[string]bool{}
-					}
+				default:
+					// Not in the exec cap (D112 kind run 7).
 					execRejected[bin] = true
 				}
 			case strings.HasPrefix(r.Detail, "operation=File"):
@@ -133,7 +130,7 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 					filesRelative[r.Target] = true
 					continue
 				}
-				files[stableFilePath(r.Target)] += w
+				files[r.Target] += w
 			}
 		case alerts.SourceEgress:
 			if r.Action == "connect" {
@@ -141,15 +138,10 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 			}
 		}
 	}
-	fileEntries := collapseFileDirs(files)
+	fileEntries, filesRejected := fileAllows(files)
 	execL, execO := capList(exec)
 	filesL, filesO := capList(fileEntries)
 	netL, netO := capList(network)
-	rejected := make([]string, 0, len(execRejected))
-	for p := range execRejected {
-		rejected = append(rejected, p)
-	}
-	slices.Sort(rejected)
 	return Suggestion{
 		Exec:            execL,
 		Files:           filesL,
@@ -157,26 +149,91 @@ func SuggestFromRecords(records []alerts.Record, loop, namespace string) Suggest
 		ExecOverflow:    execO,
 		FilesOverflow:   filesO,
 		NetworkOverflow: netO,
-		ExecRejected:    rejected,
+		ExecRejected:    slices.Sorted(maps.Keys(execRejected)),
 		FilesRelative:   slices.Sorted(maps.Keys(filesRelative)),
+		FilesRejected:   filesRejected,
 	}
 }
 
-// execAllowable is a Go copy of the AgentPolicy exec XValidation rule in
-// api/v1alpha1/agentpolicy_types.go:66. The two must change together: an
-// entry the CRD rejects must not be suggested, or the candidate fails
-// `kubectl apply --dry-run=server` (R15, D112 kind run 7).
+// maxPathChars is the CRD's length limit of an exec entry and of a files entry.
+// It counts characters, not bytes.
+const maxPathChars = 512
+
 var execPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._+@-]+)+$`)
 
-func execAllowable(p string) bool {
-	return execPathRe.MatchString(p) &&
-		!strings.Contains(p, "/./") &&
-		!strings.Contains(p, "/../") &&
-		!strings.HasSuffix(p, "/.") &&
-		!strings.HasSuffix(p, "/..") &&
-		p != "/workspace" && !strings.HasPrefix(p, "/workspace/") &&
-		p != "/scratch" && !strings.HasPrefix(p, "/scratch/") &&
-		p != "/tmp" && !strings.HasPrefix(p, "/tmp/")
+// execRefusal returns why the AgentPolicy CRD refuses p as an exec entry, or ""
+// when it accepts p. It follows the exec XValidation rule and the length limit in
+// api/v1alpha1/agentpolicy_types.go: one refused entry makes the cluster refuse
+// the whole policy (R15, D112 kind run 7, T-186). TestExecRefusalMatchesTheCRDRule
+// compares the two.
+func execRefusal(p string) string {
+	if reason := pathRefusal(p); reason != "" {
+		return reason
+	}
+	for _, dir := range []string{"/workspace", "/scratch", "/tmp"} {
+		if p == dir || strings.HasPrefix(p, dir+"/") {
+			return "is under " + dir + ", where the agent can write"
+		}
+	}
+	if !execPathRe.MatchString(p) {
+		return "has a character that an exec path must not have"
+	}
+	return ""
+}
+
+// fileRefusal returns why the AgentPolicy CRD refuses p as a files entry, or ""
+// when it accepts p. It follows the files XValidation rule and the length limit in
+// api/v1alpha1/agentpolicy_types.go: one refused entry makes the cluster refuse
+// the whole policy (T-174). TestFileRefusalMatchesTheCRDRule compares the two.
+func fileRefusal(p string) string {
+	if reason := pathRefusal(p); reason != "" {
+		return reason
+	}
+	if strings.Contains(p, " ") {
+		return "has a space"
+	}
+	return ""
+}
+
+// pathRefusal holds what the CRD refuses in exec and in files.
+func pathRefusal(p string) string {
+	switch {
+	case !path.IsAbs(p):
+		return "is not absolute"
+	case strings.Contains(p, "//"):
+		return "has //"
+	case !canonicalPath(p):
+		return "has a . or .. segment"
+	case utf8.RuneCountInString(p) > maxPathChars:
+		return fmt.Sprintf("longer than %d characters", maxPathChars)
+	}
+	return ""
+}
+
+// fileAllows splits the observed absolute paths into the entries for the files
+// list, with their counts, and the paths that the CRD refuses (T-174).
+func fileAllows(files map[string]int) (entries map[string]int, rejected []string) {
+	stable := make(map[string]int, len(files))
+	for p, count := range files {
+		// The text of a path that is not canonical does not show its real
+		// directory, so it must not make that directory busy.
+		if !canonicalPath(p) {
+			rejected = append(rejected, p)
+			continue
+		}
+		stable[stableFilePath(p)] += count
+	}
+	// The other refused paths are taken out after the collapse: a busy directory
+	// that can be allowed covers them.
+	entries = collapseFileDirs(stable)
+	for p := range entries {
+		if fileRefusal(p) != "" {
+			rejected = append(rejected, p)
+			delete(entries, p)
+		}
+	}
+	slices.Sort(rejected)
+	return entries, rejected
 }
 
 // stableFilePath maps a file path that changes on every run to the stable
@@ -235,10 +292,17 @@ func CompactFileTargets(files map[string]int) map[string]int {
 
 // CompactFileEntries is CompactFileTargets, and it also returns the entry that
 // each target compacted into.
+//
+// A path that is not canonical stays as it is and makes no directory busy. Its
+// text does not show its real directory: "/opt/../etc/shadow" is not in /opt,
+// and a symbolic link in front of the ".." can lead to any directory (T-182).
 func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf map[string]string) {
 	stable := make(map[string]int, len(files))
 	entryOf = make(map[string]string, len(files))
 	for target, count := range files {
+		if !canonicalPath(target) {
+			continue
+		}
 		p := stableFilePath(target)
 		stable[p] += count
 		entryOf[target] = p
@@ -247,7 +311,20 @@ func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf m
 	for target, p := range entryOf {
 		entryOf[target] = stableEntryOf[p]
 	}
+	for target, count := range files {
+		if !canonicalPath(target) {
+			entries[target] = count
+			entryOf[target] = target
+		}
+	}
 	return entries, entryOf
+}
+
+// canonicalPath reports whether p has no "//" and no "." or ".." segment.
+func canonicalPath(p string) bool {
+	return !strings.Contains(p, "//") &&
+		!strings.Contains(p, "/./") && !strings.Contains(p, "/../") &&
+		!strings.HasSuffix(p, "/.") && !strings.HasSuffix(p, "/..")
 }
 
 // collapseFileDirs turns each busy directory tree into one "dir/" entry with
@@ -442,28 +519,32 @@ const suggestHeader = `# Candidate AgentPolicy from recorded activity (cox polic
 const filesKey = "files"
 
 const (
-	// relativeFilesShown is how many relative paths the candidate names.
-	relativeFilesShown = 20
-	// relativeFileMaxBytes is how much of one relative path the candidate shows.
-	relativeFileMaxBytes = 200
+	// unlistedPathsShown is how many paths a comment under a list names.
+	unlistedPathsShown = 20
+	// unlistedPathMaxBytes is how much of one path such a comment shows.
+	unlistedPathMaxBytes = 200
 )
 
-// renderRelativeFiles writes the relative paths as a comment (T-164). The agent
-// chooses the text, so each path is quoted: a newline in it cannot add a line to
-// the policy.
-func renderRelativeFiles(b *strings.Builder, paths []string) {
+// renderUnlistedPaths writes paths that cannot be allowed as a comment, each
+// with its reason if reason is not nil (T-164, T-174, T-186). The agent chooses the text,
+// so each path is quoted: a newline in it cannot add a line to the policy.
+func renderUnlistedPaths(b *strings.Builder, title string, paths []string, reason func(string) string) {
 	if len(paths) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "  # %d relative file paths were observed but cannot be allowed (their directory is not known):\n", len(paths))
-	for _, p := range paths[:min(len(paths), relativeFilesShown)] {
-		if len(p) > relativeFileMaxBytes {
-			fmt.Fprintf(b, "  #   %q (cut, %d bytes)\n", p[:relativeFileMaxBytes], len(p))
-			continue
+	fmt.Fprintf(b, "  # %d %s:\n", len(paths), title)
+	for _, p := range paths[:min(len(paths), unlistedPathsShown)] {
+		if len(p) > unlistedPathMaxBytes {
+			fmt.Fprintf(b, "  #   %q (cut, %d bytes)", p[:unlistedPathMaxBytes], len(p))
+		} else {
+			fmt.Fprintf(b, "  #   %q", p)
 		}
-		fmt.Fprintf(b, "  #   %q\n", p)
+		if reason != nil {
+			b.WriteString(": " + reason(p))
+		}
+		b.WriteString("\n")
 	}
-	if more := len(paths) - relativeFilesShown; more > 0 {
+	if more := len(paths) - unlistedPathsShown; more > 0 {
 		fmt.Fprintf(b, "  #   and %d more\n", more)
 	}
 }
@@ -481,7 +562,7 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 		vals     []string
 		overflow []string
 	}{{AllowExec, s.Exec, s.ExecOverflow}, {filesKey, s.Files, s.FilesOverflow}, {"network", s.Network, s.NetworkOverflow}} {
-		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) && (sec.key != filesKey || len(s.FilesRelative) == 0) {
+		if len(sec.vals) == 0 && len(sec.overflow) == 0 && (sec.key != AllowExec || len(s.ExecRejected) == 0) && (sec.key != filesKey || len(s.FilesRelative)+len(s.FilesRejected) == 0) {
 			continue
 		}
 		if len(sec.vals) > 0 {
@@ -496,14 +577,12 @@ func RenderSuggestion(s Suggestion, name, namespace string) string {
 				fmt.Fprintf(&b, "  #   %q\n", v)
 			}
 		}
-		if sec.key == AllowExec && len(s.ExecRejected) > 0 {
-			fmt.Fprintf(&b, "  # %d exec paths were observed but cannot be allowed (under a writable mount, or not canonical: R15):\n", len(s.ExecRejected))
-			for _, v := range s.ExecRejected {
-				fmt.Fprintf(&b, "  #   %q\n", v)
-			}
+		if sec.key == AllowExec {
+			renderUnlistedPaths(&b, "exec paths were observed but cannot be allowed (the AgentPolicy refuses them)", s.ExecRejected, execRefusal)
 		}
 		if sec.key == filesKey {
-			renderRelativeFiles(&b, s.FilesRelative)
+			renderUnlistedPaths(&b, "relative file paths were observed but cannot be allowed (their directory is not known)", s.FilesRelative, nil)
+			renderUnlistedPaths(&b, "file paths were observed but cannot be allowed (the AgentPolicy refuses them)", s.FilesRejected, fileRefusal)
 		}
 	}
 	return b.String()

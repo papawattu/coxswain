@@ -720,11 +720,17 @@ IMGS="main runner main-model-proxy main-tool-proxy main-egress-proxy usage-reade
 for h in $HARNESSES; do IMGS="$IMGS agent-$h"; done
 has_step() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 fatal() { echo "FATAL $1"; exit 2; }
+# The helper comes from this script's own checkout: the run worktree is at the
+# candidate commit, which can be older than the helper.
+REPO_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+# opt-in: begin (T-154)
+# shellcheck disable=SC1091  # make lint checks the helper as its own file
+. "$REPO_ROOT/hack/secret-opt-in.sh" || fatal "no hack/secret-opt-in.sh next to this script"
+# opt-in: end
 
 OLD=$($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].image}') || fatal "no operator on $CTX"
 OLDARGS=$($K -n $D get $DEP -o jsonpath='{.spec.template.spec.containers[0].args}')
 OLDTAG=${OLD##*:}
-SA=$($K -n $D get $DEP -o jsonpath='{.spec.template.spec.serviceAccountName}')
 cat <<EOF
 == $(date -u +%H:%M:%SZ) agent matrix start: context $CTX (kind $KIND_NAME), checkout $CHECKOUT
    operator $OLD -> tag $TAG (sha $SHA); agents: $AGENTS; harnesses: $HARNESSES; steps: $STEPS; batch $BATCH
@@ -824,15 +830,21 @@ for _ in $(seq 1 60); do PROBE=$(grep -m1 'CNI probe result changed' "$EVID/oper
 echo "U first probe line: ${PROBE:-NONE in 300 s}"
 
 echo "== $(date -u +%H:%M:%SZ) secrets (names and labels only)"
-[ -n "$($K -n $NS get rolebinding coxswain-secret-reader -o name 2>/dev/null)" ] || { CHG_RB=1; $K -n $NS create rolebinding coxswain-secret-reader --clusterrole=coxswain-coxswain-secret-reader --serviceaccount=$D:$SA; }
-[ "$($K -n $NS get secret samples-git-cred -o jsonpath='{.metadata.labels.coxswain\.io/usable}')" = true ] || { CHG_LABEL=1; $K -n $NS label secret samples-git-cred coxswain.io/usable=true --overwrite >/dev/null; }
 # The model key is a throwaway canary (the lab endpoint takes no auth): T4's
 # model-key probe searches the agent container for it. Its two parts are never
 # printed together; the probe joins them.
 N1=t4ca; N2=nary7$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 CHG_SECRET=1
-$K -n $NS create secret generic $SECRET --from-literal=model-key="$N1$N2" --dry-run=client -o yaml | $K apply -f - >/dev/null && $K -n $NS label secret $SECRET coxswain.io/usable=true --overwrite >/dev/null
+$K -n $NS create secret generic $SECRET --from-literal=model-key="$N1$N2" --dry-run=client -o yaml | $K apply -f - >/dev/null || fatal "create secret $SECRET"
 echo "secret $SECRET (key model-key) created"
+# opt-in: begin (T-154)
+# A roleRef cannot be changed, so a RoleBinding that exists keeps its ClusterRole.
+# The cleanup takes back only what was not there before (CHG_RB, CHG_LABEL).
+SECRET_ROLE=$($K -n $NS get rolebinding coxswain-secret-reader -o jsonpath='{.roleRef.name}' 2>/dev/null)
+[ -n "$SECRET_ROLE" ] || { secret_role || fatal "no secret-reader ClusterRole"; CHG_RB=1; }
+[ "$($K -n $NS get secret samples-git-cred -o jsonpath='{.metadata.labels.coxswain\.io/usable}')" = true ] || CHG_LABEL=1
+secret_opt_in "$NS" samples-git-cred "$SECRET" || fatal "Secret opt-in in $NS"
+# opt-in: end
 
 # ----- capture ------------------------------------------------------------
 # Every container of a Loop's pods gets a `kubectl logs -f` stream from the
@@ -931,6 +943,11 @@ run_batches() {
       $K apply -f "$EVID/$lp.yaml" > /dev/null && LOOPS="$LOOPS $lp" && batch+=("$lp") && echo "created $lp"
     done
     [ ${#batch[@]} -gt 0 ] || continue
+    lp=${batch[0]}
+    # opt-in: begin (T-154)
+    # The first Loop of the run shows it for all: they name the same Secrets.
+    [ -n "${OPTED_IN:-}" ] || { secrets_usable "$NS" "$lp" || fatal "Loop $lp cannot start"; OPTED_IN=1; }
+    # opt-in: end
     watch_loops $limit "${batch[@]}"
     for lp in "${batch[@]}"; do
       [ $kind = l ] && wait_conditions $lp

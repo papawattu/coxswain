@@ -36,3 +36,16 @@ func TestSuggestWithOnlyRelativeFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestSuggestWithOnlyRefusedFiles (T-174): the agent did use files, so suggest
+// must not say that there are no records.
+func TestSuggestWithOnlyRefusedFiles(t *testing.T) {
+	in := `{"loop":"l1","namespace":"ns","source":"kubearmor","action":"Audit","target":"/opt/my file","detail":"operation=File, pod=l1-sandbox"}` + "\n"
+	var out, errOut bytes.Buffer
+	if err := suggestPolicy(strings.NewReader(in), &out, &errOut, "l1", "ns", "p"); err != nil {
+		t.Fatalf("suggest: %v", err)
+	}
+	if want := `#   "/opt/my file": has a space`; !strings.Contains(out.String(), want) {
+		t.Errorf("the candidate lacks %q:\n%s", want, out.String())
+	}
+}

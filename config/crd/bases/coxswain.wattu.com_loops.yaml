@@ -256,12 +256,13 @@ spec:
                   maxWallClock:
                     description: |-
                       maxWallClock is the accumulated ACTIVE time cap as a Go duration
-                      string (e.g. "1h30m"). It does not count time spent Paused (the
-                      budget clock stops while the Loop is paused; see P2d's
-                      status.budget.activeSeconds accumulation). nil means no wall-clock
-                      cap. The pattern admits only Go duration parts (no commas, no signs,
-                      no bare numbers — the operator seam's ParseMaxWallClock is the final
-                      gate and rejects sub-second caps).
+                      string (e.g. "1h30m"). The time counts, except when the Loop is
+                      paused, finished, waits for an approval, or waits for you to repair
+                      its configuration. While the Loop waits for the Judge or for its
+                      delivery, the limit does not stop it. nil means no wall-clock cap.
+                      The pattern admits only Go duration parts (no commas, no signs, no
+                      bare numbers — the operator seam's ParseMaxWallClock is the final gate
+                      and rejects sub-second caps).
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                   modelPrices:
@@ -298,7 +299,7 @@ spec:
                 description: |-
                   checkpoints selects the checkpoint policy (D59, PLAN-BETA B1). An
                   empty value reads as BestEffort (the CRD default): after each
-                  successful verify the operator takes a VolumeSnapshot of the workspace
+                  verify, passed or failed, the operator takes a VolumeSnapshot of the workspace
                   PVC named checkpoint-<loop>-iter-<N> when the cluster can, and
                   otherwise sets CheckpointsAvailable=False and carries on with the A2
                   PVC-resume. Required makes checkpoints mandatory: without a
@@ -1195,8 +1196,8 @@ spec:
               checkpoint:
                 description: |-
                   checkpoint is the operator's record of the LATEST checkpoint taken
-                  after a successful verify (B1, PLAN-BETA). nil until the first
-                  successful verify has taken one (or is being taken). It is the restore
+                  after a verify, passed or failed (B1, PLAN-BETA). nil until the first
+                  verify has taken one (or is being taken). It is the restore
                   point B2's PVC-recovery path reads. Same shape as the entries of
                   status.checkpoints (the latest entry).
                 properties:
@@ -1209,19 +1210,16 @@ spec:
                   iteration:
                     description: |-
                       iteration is the iteration the checkpoint was taken at (the iteration
-                      whose verify just succeeded): 0 is the first verify's checkpoint, then
+                      whose verify just finished): 0 is the first verify's checkpoint, then
                       2, 3 … (F90).
                     type: integer
                   milestone:
                     description: |-
-                      milestone is true when the checkpoint is retained beyond the
-                      last-3 window: a milestone is a checkpoint of a SUCCESSFUL verify
-                      (PLAN.md Phase 3: "the last 3 plus all milestone (successful-verify)
-                      checkpoints"). In B1 every checkpoint is taken after a successful
-                      verify, so every checkpoint is a milestone and nothing is GC'd — the
-                      milestone flag is explicit in the API so B2's restore/rollback/fork
-                      can distinguish a plain recent checkpoint from one the user is likely
-                      to want back.
+                      milestone is true when the verify of this checkpoint passed. A failed
+                      verify also writes a checkpoint, which is not a milestone. The cleanup
+                      keeps the last 3 checkpoints, every milestone, and every checkpoint that
+                      a fork still needs (label coxswain.wattu.com/fork-of on the snapshot). It
+                      deletes the others and removes their entries.
                     type: boolean
                   name:
                     description: |-
@@ -1245,15 +1243,15 @@ spec:
                 type: object
               checkpoints:
                 description: |-
-                  checkpoints is the status list of every checkpoint the operator has
-                  taken for this Loop (B1, PLAN-BETA). It carries the retention record:
-                  the last 3 plus every milestone (successful-verify) checkpoint; the
+                  checkpoints is the status list of the checkpoints the operator has
+                  taken for this Loop and still keeps (B1, PLAN-BETA): the last 3, every
+                  milestone (a passed verify), and every one that a fork still needs. The
                   rest are GC'd (their VolumeSnapshots deleted). Written by the operator
                   only; the agent has no write path (ADR-0004).
                 items:
                   description: |-
                     CheckpointStatus is one VolumeSnapshot the operator took of the Loop's
-                    workspace PVC after a successful verify (B1, PLAN-BETA). The snapshot
+                    workspace PVC after a verify, passed or failed (B1, PLAN-BETA). The snapshot
                     outlives the sandbox pod and is the durability record behind
                     status.checkpoint (the latest).
                   properties:
@@ -1266,19 +1264,16 @@ spec:
                     iteration:
                       description: |-
                         iteration is the iteration the checkpoint was taken at (the iteration
-                        whose verify just succeeded): 0 is the first verify's checkpoint, then
+                        whose verify just finished): 0 is the first verify's checkpoint, then
                         2, 3 … (F90).
                       type: integer
                     milestone:
                       description: |-
-                        milestone is true when the checkpoint is retained beyond the
-                        last-3 window: a milestone is a checkpoint of a SUCCESSFUL verify
-                        (PLAN.md Phase 3: "the last 3 plus all milestone (successful-verify)
-                        checkpoints"). In B1 every checkpoint is taken after a successful
-                        verify, so every checkpoint is a milestone and nothing is GC'd — the
-                        milestone flag is explicit in the API so B2's restore/rollback/fork
-                        can distinguish a plain recent checkpoint from one the user is likely
-                        to want back.
+                        milestone is true when the verify of this checkpoint passed. A failed
+                        verify also writes a checkpoint, which is not a milestone. The cleanup
+                        keeps the last 3 checkpoints, every milestone, and every checkpoint that
+                        a fork still needs (label coxswain.wattu.com/fork-of on the snapshot). It
+                        deletes the others and removes their entries.
                       type: boolean
                     name:
                       description: |-
@@ -1365,6 +1360,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              configurationHold:
+                description: |-
+                  configurationHold is set while the Loop waits for the user to repair its
+                  configuration: a policy, a Secret, the model fields, the harness or the
+                  scratch size for verify. A condition names the cause.
+                properties:
+                  agentStoppedAt:
+                    description: |-
+                      agentStoppedAt is when the operator stopped the agent. The time from then
+                      until the repair is not active time.
+                    format: date-time
+                    type: string
+                  since:
+                    description: since is when the hold started.
+                    format: date-time
+                    type: string
+                required:
+                - since
+                type: object
               currentVerify:
                 description: |-
                   currentVerify is the operator's pin of the CURRENT iteration's verified

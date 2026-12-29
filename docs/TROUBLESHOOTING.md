@@ -421,6 +421,8 @@ lesson (`cmd/memory-writer/main.go`), in this shape:
 ```
 summary: total=11 written=2 dropped=9
 evicted <sha12> cap
+rescreened <sha12> <static rule>
+kept <sha12> the text (0 bytes) does not fit the file name
 truncated 3 lessons over the batch cap 20
 lesson-001 <sha12> written eligible
 lesson-002 <sha12> dropped curator: <free model text>
@@ -437,6 +439,14 @@ to enforce the per-PVC cap (100 lessons). The `<sha12>` is the evicted
 file's name truncated to 12 hex chars. Eviction happens after a
 successful write, oldest-first by file mtime (ties by name), and never
 touches a lesson written in the same run.
+- `rescreened <sha12> <static rule>` — the writer deleted a saved lesson
+that breaks a current rule.
+- `kept <sha12> the text (N bytes) does not fit the file name` — the text
+of a saved lesson is empty, cut or changed: its SHA-256 is not the file
+name. The writer read it twice, 0.5 seconds apart, and did not delete it.
+If the line comes back in each Loop, the file is damaged. The writer
+repairs it when a Loop proposes the same lesson again. A damaged file with
+a secret in it is deleted, with a `rescreened` line.
 - `truncated N lessons over the batch cap 20` — the input had more than
 the per-write cap (20 lessons) and the surplus was not processed (the
 lessons file is writable by the agent, so the count is untrusted).

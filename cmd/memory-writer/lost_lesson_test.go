@@ -124,6 +124,21 @@ func TestT198RescreenDeletesASecretWhoseTextDoesNotFitItsName(t *testing.T) {
 	}
 }
 
+// A secret in the first read is enough, also when the second read is empty.
+func TestT198RescreenDeletesASecretOfTheFirstRead(t *testing.T) {
+	dir := t.TempDir()
+	path := putFile(t, dir, lessonName("another lesson about config/dev/env"), "password: "+"hunter2"+" in config/dev/env")
+	timer := time.AfterFunc(rescreenWait/5, func() { _ = os.WriteFile(path, nil, 0o644) })
+	defer timer.Stop()
+	audit, err := rescreenExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, path) || len(audit) != 1 || !strings.Contains(audit[0], " secret: ") {
+		t.Errorf("there = %v, audit %q; want the file deleted for its secret", exists(t, path), audit)
+	}
+}
+
 // A kept file that is damaged for good must not block its lesson: the name
 // alone does not make a lesson a duplicate.
 func TestT198WriteReplacesADamagedFileOfTheSameLesson(t *testing.T) {

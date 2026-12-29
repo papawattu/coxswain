@@ -638,19 +638,15 @@ func TestDockerfileBakesEnvtestAssets(t *testing.T) {
 // TestDockerfileSetsTheGoTestTimeoutBudget pins the verify-go image's
 // GOFLAGS line. -timeout=60m: bare `go test ./...` dies at go test's 10m
 // per-package default (the internal/controller envtest suite needs ~22m).
-// -short (T-102): the verify env is default-deny (no direct egress), and two
-// cmd/egress-proxy specs (TestConnectSNIShortHello,
-// TestConnectSNISNIPastByte512) dial the real upstream 151.101.0.223:443
-// because the CONNECT path dials the resolved IP directly (main.go) instead
-// of through the p.dialer test seam; under -short they gate on
-// testing.Short() and skip in-cluster, while a plain host/CI `go test` still
-// runs them. -short reaches the test binary via GOFLAGS the same way
+// -short (T-102): the verify env is default-deny (no direct egress). A spec
+// that needs the internet can skip on testing.Short(). No spec of this repo does
+// that since T-187. -short reaches the test binary via GOFLAGS the same way
 // -timeout does, and `go build`/`go vet` ignore both.
 func TestDockerfileSetsTheGoTestTimeoutBudget(t *testing.T) {
 	df := readRepoFile(t, verifyDockerfile)
 	if !regexp.MustCompile(`(?m)^ENV GOFLAGS="-short -timeout=60m"$`).MatchString(df) {
-		t.Errorf("%s must set ENV GOFLAGS=-short -timeout=60m (-short: skip real-internet "+
-			"SNI specs in the default-deny verify env; -timeout: 10m per-package default)",
+		t.Errorf("%s must set ENV GOFLAGS=-short -timeout=60m (-short: a spec that needs "+
+			"the internet can skip in the default-deny verify env; -timeout: 10m per-package default)",
 			verifyDockerfile)
 	}
 }

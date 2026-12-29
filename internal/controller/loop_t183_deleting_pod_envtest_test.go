@@ -16,12 +16,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -41,6 +43,7 @@ type t183Loop struct {
 	pod      types.NamespacedName
 	clock    time.Time
 	warnings []string
+	deleted  []string // the Events for a deleted pod
 }
 
 func newT183Loop(budget *coxv1alpha1.BudgetConfig) *t183Loop {
@@ -76,7 +79,8 @@ func (l *t183Loop) createPod() {
 	Expect(k8sClient.Create(ctx, &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: l.pod.Name, Namespace: l.pod.Namespace, Finalizers: []string{"t183.test/deleting"},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(sb, sandboxv1beta1.GroupVersion.WithKind("Sandbox"))}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
+		// Without a node, the API server deletes a pod with no grace period.
+		Spec: corev1.PodSpec{NodeName: "t183-node", Containers: []corev1.Container{{Name: agentContainerName, Image: s3StandinImage}}},
 	})).To(Succeed())
 	l.setAgent(corev1.PodRunning, &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}})
 }
@@ -113,6 +117,8 @@ func (l *t183Loop) removePod() {
 	pod := l.getPod()
 	pod.Finalizers = nil
 	Expect(k8sClient.Update(ctx, pod)).To(Succeed())
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0)))).To(Succeed())
+	Expect(apierrors.IsNotFound(k8sClient.Get(ctx, l.pod, pod))).To(BeTrue(), "control: the pod is gone")
 }
 
 // reconcile runs one pass, collects its Warning Events and returns the Loop.
@@ -123,8 +129,12 @@ func (l *t183Loop) reconcile() *coxv1alpha1.Loop {
 	for len(l.rec.Events) > 0 {
 		// The clock of a spec can pass the limit of the memory volume, which envtest
 		// never binds.
-		if e := <-l.rec.Events; strings.HasPrefix(e, "Warning ") && !strings.HasPrefix(e, "Warning MemoryPVCUnbound ") {
+		e := <-l.rec.Events
+		if strings.HasPrefix(e, "Warning ") && !strings.HasPrefix(e, "Warning MemoryPVCUnbound ") {
 			l.warnings = append(l.warnings, e)
+		}
+		if strings.HasPrefix(e, "Normal SandboxPodDeleted ") {
+			l.deleted = append(l.deleted, e)
 		}
 	}
 	loop := &coxv1alpha1.Loop{}
@@ -144,6 +154,22 @@ func (l *t183Loop) expectNoDecision(loop *coxv1alpha1.Loop) {
 	}
 }
 
+// expectRetryResumesPlanning does what cox retry does. The operator drops the
+// request without an Event when it cannot tell which phase to resume.
+func (l *t183Loop) expectRetryResumesPlanning() {
+	GinkgoHelper()
+	loop := &coxv1alpha1.Loop{}
+	Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+	if loop.Annotations == nil {
+		loop.Annotations = map[string]string{}
+	}
+	loop.Annotations[retryAnnotation] = "true"
+	Expect(k8sClient.Update(ctx, loop)).To(Succeed())
+	loop = l.reconcile()
+	Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
+	Expect(sandboxFailedCond(loop)).To(BeNil())
+}
+
 // t183LateDelete hides the deletion of the pod from the first reads.
 type t183LateDelete struct {
 	client.Reader
@@ -157,6 +183,21 @@ func (d *t183LateDelete) Get(ctx context.Context, key client.ObjectKey, obj clie
 		pod.DeletionTimestamp = nil
 	}
 	return err
+}
+
+// t183FailedRead fails the second read of the pod.
+type t183FailedRead struct {
+	client.Reader
+	reads int
+}
+
+func (f *t183FailedRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Pod); ok {
+		if f.reads++; f.reads == 2 {
+			return errors.New("the API server did not answer")
+		}
+	}
+	return f.Reader.Get(ctx, key, obj, opts...)
 }
 
 func t183Ended(exit int32, message string) *corev1.ContainerState {
@@ -178,6 +219,8 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			for range 3 {
 				l.expectNoDecision(l.reconcile())
 			}
+			Expect(l.deleted).To(ConsistOf("Normal SandboxPodDeleted the sandbox pod gone-sandbox was deleted before the phase Planning was done; "+
+				"the phase starts again in a new pod, and no attempt was used"), "one Event for three passes")
 
 			l.removePod()
 			l.expectNoDecision(l.reconcile())
@@ -185,6 +228,7 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			l.expectNoDecision(l.reconcile())
 			l.setAgent(corev1.PodRunning, t183Ended(0, claim))
 			Expect(l.reconcile().Status.Phase).To(Equal(coxv1alpha1.LoopPhaseImplementing), "the claim of the next pod")
+			Expect(l.deleted).To(HaveLen(1))
 		},
 		Entry("the runner stopped: exit 0, pod Running", corev1.PodRunning, t183Ended(0, "")),
 		Entry("the runner stopped: exit 0, pod Succeeded", corev1.PodSucceeded, t183Ended(0, "")),
@@ -212,6 +256,8 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 		loop := l.reconcile()
 		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 		Expect(l.warnings).To(ConsistOf(HavePrefix("Warning SandboxFailed ")))
+		Expect(l.deleted).To(BeEmpty())
+		l.expectRetryResumesPlanning()
 	})
 
 	It("a Failed pod that is not being deleted still uses one attempt (F6)", func() {
@@ -247,7 +293,7 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			cond := sandboxFailedCond(loop)
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Reason).To(Equal(sandboxInfraFailedCondition), "cox retry accepts this reason")
-			Expect(cond.Message).To(Equal("the sandbox pod gone-sandbox is stuck in deletion: its agent ended without a phase claim" + end +
+			Expect(cond.Message).To(Equal("the sandbox pod gone-sandbox is stuck in deletion: its agent ended without a claim that completes the phase" + end +
 				", and the pod is still there 5m0s after its deletion time. First find out why the pod does not go away, for example a finalizer " +
 				"(kubectl get pod gone-sandbox -n " + l.loop.Namespace + " -o yaml). Then run kubectl cox retry gone"))
 			Expect(l.warnings).To(ConsistOf("Warning SandboxFailed " + cond.Message))
@@ -255,6 +301,8 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 			loop = l.reconcile()
 			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
 			Expect(l.warnings).To(HaveLen(1), "one Event")
+			l.removePod()
+			l.expectRetryResumesPlanning()
 		},
 		Entry("exit 0, pod Succeeded", corev1.PodSucceeded, t183Ended(0, ""), " (exit 0)"),
 		Entry("exit 137, pod Failed", corev1.PodFailed, t183Ended(137, ""), " (exit 137)"),
@@ -313,6 +361,148 @@ var _ = Describe("T-183: a sandbox pod that is deleted during a phase", func() {
 		Entry("pod Succeeded", corev1.PodSucceeded, int32(0)),
 		Entry("pod Failed", corev1.PodFailed, int32(137)),
 	)
+
+	It("a second deleted pod gives a second Event", func() {
+		l := newT183Loop(nil)
+		for i := 1; i <= 2; i++ {
+			l.deletePod()
+			l.setAgent(corev1.PodSucceeded, t183Ended(0, ""))
+			l.expectNoDecision(l.reconcile())
+			Expect(l.deleted).To(HaveLen(i))
+			l.removePod()
+			l.reconcile()
+			l.createPod()
+		}
+	})
+
+	// The operator replaces a pod by deleting its Sandbox, and stops one by suspending it.
+	DescribeTable("a pod that the operator itself stopped gives no Event",
+		func(stop func(sb *sandboxv1beta1.Sandbox), events int) {
+			l := newT183Loop(nil)
+			l.deletePod()
+			l.setAgent(corev1.PodSucceeded, t183Ended(0, ""))
+			sb := &sandboxv1beta1.Sandbox{}
+			Expect(k8sClient.Get(ctx, l.pod, sb)).To(Succeed())
+			stop(sb)
+			loop := &coxv1alpha1.Loop{}
+			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+			pending, _, _ := l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(pending).To(BeTrue(), "it still waits for the pod")
+			Expect(l.rec.Events).To(HaveLen(events))
+			l.expectNoDecision(loop)
+		},
+		Entry("control: nothing stopped it", func(*sandboxv1beta1.Sandbox) {}, 1),
+		Entry("the Sandbox is suspended", func(sb *sandboxv1beta1.Sandbox) {
+			sb.Spec.OperatingMode = sandboxv1beta1.SandboxOperatingModeSuspended
+			Expect(k8sClient.Update(ctx, sb)).To(Succeed())
+		}, 0),
+		Entry("the Sandbox is being deleted", func(sb *sandboxv1beta1.Sandbox) {
+			sb.Finalizers = append(sb.Finalizers, "t183.test/deleting")
+			Expect(k8sClient.Update(ctx, sb)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
+		}, 0),
+		Entry("another Sandbox took its place", func(sb *sandboxv1beta1.Sandbox) {
+			next := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: sb.Name, Namespace: sb.Namespace}, Spec: *sb.Spec.DeepCopy()}
+			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
+			Expect(k8sClient.Create(ctx, next)).To(Succeed())
+		}, 0),
+	)
+
+	DescribeTable("after a resume",
+		func(sinceResume time.Duration, events int) {
+			l := newT183Loop(nil)
+			l.deletePod()
+			l.setAgent(corev1.PodSucceeded, t183Ended(0, ""))
+			pod := l.getPod()
+			Expect(pod.DeletionGracePeriodSeconds).To(HaveValue(BeEquivalentTo(30)), "control: the deletionTimestamp is 30 s after the delete")
+			loop := &coxv1alpha1.Loop{}
+			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+			loop.Status.Conditions = append(loop.Status.Conditions, metav1.Condition{Type: coxv1alpha1.PausedCondition, Status: metav1.ConditionFalse,
+				Reason: resumedCondReason, LastTransitionTime: metav1.NewTime(pod.DeletionTimestamp.Add(-30*time.Second - sinceResume))})
+			_, _, _ = l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(l.rec.Events).To(HaveLen(events))
+			l.expectNoDecision(loop)
+		},
+		Entry("a pod that was deleted before it gives no Event: the pause stopped it", -10*time.Second, 0),
+		Entry("a pod that was deleted after it gives an Event", time.Second, 1),
+	)
+
+	// A pod can also get stuck when the operator replaces it after a phase. Its claim
+	// is valid, but it cannot advance the Loop again.
+	DescribeTable("a stuck pod with a claim that is used or old fails the Loop after 5 minutes",
+		func(oldClaim string, change func(*coxv1alpha1.LoopStatus)) {
+			l := newT183Loop(nil)
+			l.deletePod()
+			l.setAgent(corev1.PodSucceeded, t183Ended(0, oldClaim))
+			deleted := l.getPod().DeletionTimestamp.Time
+			loop := &coxv1alpha1.Loop{}
+			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+			loop.Status.Phase, loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseImplementing, coxv1alpha1.LoopPhaseImplementing
+			change(&loop.Status)
+			phase := loop.Status.Phase
+
+			l.clock = deleted.Add(5*time.Minute - time.Second)
+			pending, _, _ := l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(pending).To(BeTrue(), "the operator comes back by itself")
+			Expect(loop.Status.Phase).To(Equal(phase))
+			for len(l.rec.Events) > 0 {
+				Expect(<-l.rec.Events).To(HavePrefix("Warning PhaseBlocked "), "only a blocked claim gives an Event")
+			}
+
+			l.clock = deleted.Add(5 * time.Minute)
+			_, changed, _ := l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(changed).To(BeTrue())
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseFailed))
+			Expect(sandboxFailedCond(loop).Message).To(ContainSubstring("is stuck in deletion"))
+		},
+		Entry("used: the phase is done", claim, func(*coxv1alpha1.LoopStatus) {}),
+		Entry("from an earlier iteration", `{"observedPhase":"Implementing","status":"success"}`, func(s *coxv1alpha1.LoopStatus) { s.Iteration = 2 }),
+		Entry("from an earlier plan", claim, func(s *coxv1alpha1.LoopStatus) {
+			s.Phase, s.DesiredPhase, s.PlanAttempt = coxv1alpha1.LoopPhasePlanning, coxv1alpha1.LoopPhasePlanning, 1
+		}),
+		Entry("blocked", `{"observedPhase":"Implementing","status":"blocked","blockedReason":"no key"}`, func(*coxv1alpha1.LoopStatus) {}),
+	)
+
+	It("a blocked claim is still recorded while the pod goes away", func() {
+		l := newT183Loop(nil)
+		l.deletePod()
+		l.setAgent(corev1.PodSucceeded, t183Ended(1, `{"observedPhase":"Planning","status":"blocked","blockedReason":"no key"}`))
+		loop := l.reconcile()
+		Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePlanning))
+		Expect(l.warnings).To(ConsistOf(HavePrefix("Warning PhaseBlocked ")))
+		Expect(l.deleted).To(BeEmpty())
+	})
+
+	DescribeTable("while the Loop waits for a user, a stuck pod never fails it",
+		func(message string) {
+			l := newT183Loop(nil)
+			l.deletePod()
+			l.setAgent(corev1.PodSucceeded, t183Ended(0, message))
+			l.clock = l.getPod().DeletionTimestamp.Add(time.Hour)
+			loop := &coxv1alpha1.Loop{}
+			Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+			loop.Status.Phase, loop.Status.DesiredPhase = coxv1alpha1.LoopPhaseAwaitingApproval, coxv1alpha1.LoopPhaseAwaitingApproval
+			_, _, _ = l.r.advancePhaseFromClaim(ctx, loop)
+			Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhaseAwaitingApproval))
+			Expect(l.rec.Events).To(BeEmpty())
+		},
+		Entry("its claim is used", claim),
+		Entry("without a claim", ""),
+	)
+
+	It("a failed read of the claim does not fail the Loop after the 5 minutes", func() {
+		l := newT183Loop(nil)
+		l.deletePod()
+		l.setAgent(corev1.PodSucceeded, t183Ended(0, claim))
+		l.clock = l.getPod().DeletionTimestamp.Add(time.Hour)
+		loop := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, l.loop, loop)).To(Succeed())
+		l.r.apiReader = &t183FailedRead{Reader: k8sClient}
+		pending, _, _ := l.r.advancePhaseFromClaim(ctx, loop)
+		Expect(pending).To(BeTrue())
+		Expect(l.rec.Events).To(BeEmpty())
+		l.expectNoDecision(loop)
+	})
 
 	It("the wait for a pod that stays counts for the wall-clock budget", func() {
 		l := newT183Loop(&coxv1alpha1.BudgetConfig{MaxWallClock: "2m", OnExceeded: coxv1alpha1.BudgetExceededActionFail})

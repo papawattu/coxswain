@@ -598,13 +598,13 @@ means that something sent SIGKILL. Read the agent container's log.
 and the `SandboxFailed` Warning Event say this:
 
 ```
-the sandbox pod <loop>-sandbox is stuck in deletion: its agent ended without a phase claim (exit 0), and the pod is still there 5m0s after its deletion time. [...]
+the sandbox pod <loop>-sandbox is stuck in deletion: its agent ended without a claim that completes the phase (exit 0), and the pod is still there 5m0s after its deletion time. [...]
 ```
 
-**Cause:** somebody or something deleted the sandbox pod during a phase, for
-example `kubectl drain`. That alone does not fail a Loop: it waits until the pod
-is gone, and the next pod does the phase again. This pod did not go away within 5
-minutes after its deletion time. The wait counts for `spec.budget.maxWallClock`.
+**Cause:** the sandbox pod was deleted, for example by `kubectl drain`. That alone
+does not fail a Loop: it waits until the pod is gone, and the next pod does the
+phase again. This pod did not go away within 5 minutes after its deletion time.
+The wait counts for `spec.budget.maxWallClock`.
 
 **What to do:**
 
@@ -613,9 +613,15 @@ minutes after its deletion time. The wait counts for `spec.budget.maxWallClock`.
 2. When the pod is gone, run `kubectl cox retry <loop>`. A retry before that meets
    the same pod.
 
+**The Normal Event `SandboxPodDeleted`** names a pod that was deleted before its
+phase was done. The phase starts again, and no attempt is used. Many of these
+Events mean that something keeps deleting the pod. Each repeat uses tokens, and
+only `spec.budget` sets a limit.
+
 **In v0.3.10 and earlier,** a deleted sandbox pod could fail the Loop at once,
-with `agent container terminated with a malformed claim`. Run
-`kubectl cox retry <loop>`.
+with `agent container terminated with a malformed claim`. The operator drops a
+`cox retry` of a Loop that failed with this message, also after an upgrade.
+Create the Loop again.
 
 ## A Loop stuck in Implementing with no model traffic
 

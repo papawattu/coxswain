@@ -509,8 +509,13 @@ func (r *LoopReconciler) failClosedTerminatedClaim(loop *coxv1alpha1.Loop, term 
 }
 
 // failLoopForSandbox ends the Loop as Failed with reason SandboxFailed, so that
-// `kubectl cox retry` applies.
+// `kubectl cox retry` applies. The retry reads the phase to resume from the episode
+// key, so the key is set here, as applySandboxFailure does.
 func (r *LoopReconciler) failLoopForSandbox(loop *coxv1alpha1.Loop, msg string) bool {
+	if loop.Status.Agent == nil {
+		loop.Status.Agent = &coxv1alpha1.AgentStatus{}
+	}
+	loop.Status.Agent.InfraEpisode = sandboxRunKey(loop)
 	setCondition(loop, string(coxv1alpha1.LoopPhaseFailed), metav1.ConditionTrue,
 		sandboxInfraFailedCondition, msg)
 	clearCondition(loop, sandboxFailedCondition)
@@ -1290,6 +1295,11 @@ const (
 	// go away (T-183). It runs from the pod's deletionTimestamp, which already
 	// includes the time that the pod gets to stop.
 	sandboxDeletionGrace = 5 * time.Minute
+	// sandboxPodDeletedEventReason is the Normal Event for a sandbox pod that was
+	// deleted before its phase was done, and deletedPodNotifiedAnnotation holds the
+	// UID of the last pod that got one.
+	sandboxPodDeletedEventReason = "SandboxPodDeleted"
+	deletedPodNotifiedAnnotation = "coxswain.io/deleted-sandbox-pod-notified"
 	// sandboxConfigErrorGrace is how long a container may report the
 	// kubelet's CreateContainerConfigError before it counts as an infra
 	// failure (bounded by sandboxInfraRetries); the kubelet retries it, so a
@@ -1389,8 +1399,10 @@ func (r *LoopReconciler) hasValidSandboxClaim(ctx context.Context, loop *coxv1al
 // asks for a requeue (a failed pod read, or a deleted pod that is not gone yet).
 func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alpha1.Loop, changedIn bool) (stop, changed, pending bool) {
 	changed = changedIn
-	if waiting, failed := r.deletedSandboxPodStep(ctx, loop); waiting || failed {
-		return true, changed || failed, waiting
+	deletedStop, deletedChanged, deletedPending := r.deletedSandboxPodStep(ctx, loop)
+	changed = changed || deletedChanged
+	if deletedStop {
+		return true, changed, deletedPending
 	}
 	podBefore, sinceBefore := configErrorRecord(loop)
 	f, serr := r.sandboxFailure(ctx, loop)
@@ -1412,58 +1424,106 @@ func (r *LoopReconciler) sandboxFailureStep(ctx context.Context, loop *coxv1alph
 	if r.applySandboxFenceNotReady(ctx, loop) {
 		changed = true
 	}
-	return false, changed, false
+	return false, changed, deletedPending
 }
 
 // deletedSandboxPodStep handles a sandbox pod that is being deleted (a node drain,
-// kubectl delete pod) and whose agent ended without a valid claim (T-183). The
-// runner writes no claim when it is stopped, so this says nothing about the phase:
-// the Loop waits until the pod is gone, and the next pod does the phase again. The
-// wall-clock budget goes on in that time.
+// kubectl delete pod) and whose agent ended without a claim that can still advance
+// the Loop (T-183). The runner writes no claim when it is stopped, so this says
+// nothing about the phase: the Loop waits until the pod is gone, and the next pod
+// does the phase again. The wall-clock budget goes on in that time. A pod that the
+// operator replaces after a phase is handled the same way: its claim is used.
 //
 // The wait has a limit, because a pod can stay for ever (a finalizer that nobody
 // removes). After it the Loop fails. A sandbox retry would not help: the new pod
 // needs the name of the old one.
 //
-// At Verifying the Loop does not need this pod: the verify Job goes on.
-func (r *LoopReconciler) deletedSandboxPodStep(ctx context.Context, loop *coxv1alpha1.Loop) (waiting, failed bool) {
+// Only Planning and Implementing need this pod, so in no other phase does it fail
+// the Loop. The results are those of sandboxFailureStep.
+func (r *LoopReconciler) deletedSandboxPodStep(ctx context.Context, loop *coxv1alpha1.Loop) (stop, changed, pending bool) {
 	reader := r.apiReader
 	if reader == nil {
 		if r.Client == nil {
-			return false, false
+			return false, false, false
 		}
 		reader = r
 	}
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
-		return false, false // gone, or no decision on a failed read (I49)
+		return false, false, false // gone, or no decision on a failed read (I49)
 	}
 	if pod.DeletionTimestamp == nil {
-		return false, false
+		return false, false, false
 	}
-	var term *corev1.ContainerStateTerminated
-	if cs := agentContainerStatus(pod); cs != nil {
-		term = cs.State.Terminated
+	end, leftClaim := "", false
+	if cs := agentContainerStatus(pod); cs != nil && cs.State.Terminated != nil {
+		_, err := parsePhaseClaim(cs.State.Terminated.Message)
+		end, leftClaim = fmt.Sprintf(" (exit %d)", cs.State.Terminated.ExitCode), err == nil
+	} else if pod.Status.Phase != corev1.PodFailed {
+		return false, false, false // the agent has not ended yet
 	}
-	if term == nil && pod.Status.Phase != corev1.PodFailed {
-		return false, false // the agent has not ended yet
+	claim, cerr := r.resolvePhaseClaim(ctx, loop)
+	if cerr != nil && leftClaim {
+		return true, false, true // the second read of the pod failed: no decision (I49)
 	}
-	if r.hasValidSandboxClaim(ctx, loop) {
-		return false, false // the claim wins (ADR-0004)
+	hasClaim := cerr == nil && claim != nil
+	current := hasClaim && claim.Iteration == loop.Status.Iteration && !isStalePlanningClaim(ctx, claim, loop)
+	if current && claim.Status == claimSuccess && claim.ObservedPhase == loop.Status.Phase {
+		return false, false, false // the claim wins (ADR-0004)
 	}
-	if loop.Status.Phase == coxv1alpha1.LoopPhaseVerifying ||
-		r.operatorNow().Sub(pod.DeletionTimestamp.Time) < sandboxDeletionGrace {
+	if loop.Status.Phase != coxv1alpha1.LoopPhasePlanning && loop.Status.Phase != coxv1alpha1.LoopPhaseImplementing {
+		return !hasClaim, false, false
+	}
+	if r.operatorNow().Sub(pod.DeletionTimestamp.Time) < sandboxDeletionGrace {
 		logf.FromContext(ctx).Info("Waiting until the deleted sandbox pod is gone", "pod", pod.Name)
-		return true, false
+		if !leftClaim {
+			r.surfaceDeletedSandboxPod(ctx, loop, pod)
+		}
+		// The caller still records a blocked claim of this run.
+		return !current || claim.Status == claimSuccess, false, true
 	}
-	end := ""
-	if term != nil {
-		end = fmt.Sprintf(" (exit %d)", term.ExitCode)
-	}
-	return false, r.failLoopForSandbox(loop, fmt.Sprintf(
-		"the sandbox pod %s is stuck in deletion: its agent ended without a phase claim%s, and the pod is still there %s after its deletion time. "+
+	return true, r.failLoopForSandbox(loop, fmt.Sprintf(
+		"the sandbox pod %s is stuck in deletion: its agent ended without a claim that completes the phase%s, and the pod is still there %s after its deletion time. "+
 			"First find out why the pod does not go away, for example a finalizer (kubectl get pod %s -n %s -o yaml). Then run kubectl cox retry %s",
-		pod.Name, end, sandboxDeletionGrace, pod.Name, pod.Namespace, loop.Name))
+		pod.Name, end, sandboxDeletionGrace, pod.Name, pod.Namespace, loop.Name)), false
+}
+
+// surfaceDeletedSandboxPod emits one Normal Event for each sandbox pod that
+// something else than the operator deleted before its phase was done (T-183).
+// Nothing else shows such a delete: it uses no attempt and changes no condition.
+func (r *LoopReconciler) surfaceDeletedSandboxPod(ctx context.Context, loop *coxv1alpha1.Loop, pod *corev1.Pod) {
+	if r.Recorder == nil || loop.Annotations[deletedPodNotifiedAnnotation] == string(pod.UID) {
+		return
+	}
+	// The operator replaces a pod by deleting its Sandbox, and stops one by
+	// suspending the Sandbox.
+	sb := &sandboxv1beta1.Sandbox{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, sb); err != nil {
+		return
+	}
+	if !metav1.IsControlledBy(pod, sb) || sb.DeletionTimestamp != nil || sb.Spec.OperatingMode == sandboxv1beta1.SandboxOperatingModeSuspended {
+		return
+	}
+	// After a resume the Sandbox runs again, but the pod that the pause stopped can
+	// still be there. The deletionTimestamp is the time of the delete plus the grace
+	// period.
+	if resumed := pausedConditionResumeTime(loop); resumed != nil {
+		var grace int64
+		if pod.DeletionGracePeriodSeconds != nil {
+			grace = *pod.DeletionGracePeriodSeconds
+		}
+		if !pod.DeletionTimestamp.Add(-time.Duration(grace) * time.Second).After(resumed.Time) {
+			return
+		}
+	}
+	// The mark comes first: without it the Event would repeat on every pass.
+	if err := r.markLoop(ctx, loop, deletedPodNotifiedAnnotation, string(pod.UID)); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not mark the deleted sandbox pod; the Event waits for the next pass", "pod", pod.Name)
+		return
+	}
+	r.Recorder.Eventf(loop, corev1.EventTypeNormal, sandboxPodDeletedEventReason,
+		"the sandbox pod %s was deleted before the phase %s was done; the phase starts again in a new pod, and no attempt was used",
+		pod.Name, loop.Status.Phase)
 }
 
 // sandboxConfigErrorBounded reports whether a container the kubelet cannot

@@ -149,6 +149,42 @@ func TestPlainHTTPNotAllowed(t *testing.T) {
 	}
 }
 
+// countingResolver counts the lookups.
+type countingResolver struct {
+	mockResolver
+	lookups *int
+}
+
+func (c countingResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	*c.lookups++
+	return c.mockResolver.LookupIPAddr(ctx, host)
+}
+
+// TestNoLookupForAHostOutsideTheList: a DNS name can carry data out of the cluster, so
+// the proxy checks its list before it looks up a name (docs/specs/dns-name-fence.md).
+func TestNoLookupForAHostOutsideTheList(t *testing.T) {
+	for _, tc := range []struct {
+		method, host string
+		lookups      int
+	}{
+		{http.MethodConnect, "secret.example.com:443", 0},
+		{http.MethodGet, "secret.example.com:80", 0},
+		{http.MethodConnect, testAllowHost + ":443", 1}, // control
+		{http.MethodGet, testAllowHost + ":80", 1},      // control
+	} {
+		t.Run(tc.method+" "+tc.host, func(t *testing.T) {
+			lookups := 0
+			r := countingResolver{mockResolver{err: &net.DNSError{IsNotFound: true}}, &lookups}
+			p := newHandlerWithResolver([]string{testAllowHost + ":443", testAllowHost + ":80"}, nil, "loop-x", "ns", "hash", r)
+			rec := newRecorder()
+			p.ServeHTTP(rec, &http.Request{Method: tc.method, Host: tc.host, URL: mustParse("http://" + tc.host + "/")})
+			if rec.code != http.StatusForbidden || lookups != tc.lookups {
+				t.Errorf("status %d, %d lookups; want %d and %d", rec.code, lookups, http.StatusForbidden, tc.lookups)
+			}
+		})
+	}
+}
+
 // TestPlainHTTPAllowed verifies the plain-HTTP allowed path end-to-end: a
 // server request (RequestURI set, hop-by-hop and Proxy-* headers present) is
 // normalised (RequestURI cleared, Proxy-Connection stripped), forwarded to

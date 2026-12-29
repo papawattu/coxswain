@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/policy"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
 
@@ -128,7 +129,7 @@ var _ = Describe("I284b: the forwarder-routed dnsConfig (sandbox + verify)", fun
 		Expect(podSpec.DNSConfig).ToNot(BeNil())
 		Expect(podSpec.DNSConfig.Nameservers).To(Equal([]string{svc.Spec.ClusterIP}),
 			"the only nameserver is the forwarder Service's ClusterIP")
-		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst(ns)),
+		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst(ns, policy.DefaultClusterDomain)),
 			"the ClusterFirst search domains must be stamped explicitly (dnsPolicy None injects none)")
 		Expect(podSpec.DNSConfig.Options).To(ConsistOf([]corev1.PodDNSConfigOption{
 			{Name: "ndots", Value: new("1")},
@@ -149,7 +150,7 @@ var _ = Describe("I284b: the forwarder-routed dnsConfig (sandbox + verify)", fun
 		Expect(podSpec.DNSPolicy).To(Equal(corev1.DNSNone))
 		Expect(podSpec.DNSConfig).ToNot(BeNil())
 		Expect(podSpec.DNSConfig.Nameservers).To(Equal([]string{"10.96.200.10"}))
-		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst("i284b-dns-ns")))
+		Expect(podSpec.DNSConfig.Searches).To(Equal(dnsSearchesClusterFirst("i284b-dns-ns", policy.DefaultClusterDomain)))
 		Expect(podSpec.DNSConfig.Options).To(ConsistOf([]corev1.PodDNSConfigOption{
 			{Name: "ndots", Value: new("1")},
 		}))

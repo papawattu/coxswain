@@ -205,7 +205,7 @@ func TestParseLineDNSForwarder(t *testing.T) {
 		t.Fatalf("a dns-forwarder record must decode")
 	}
 	if al.Blocked || al.Verdict() != "allowed" {
-		t.Errorf("the forwarder RECORDS (it never blocks): blocked=%v verdict=%q", al.Blocked, al.Verdict())
+		t.Errorf("a record without a verdict is not a refused lookup: blocked=%v verdict=%q", al.Blocked, al.Verdict())
 	}
 	if al.Loop != "l1" || al.LoopNamespace != "ns1" {
 		t.Errorf("loop = %s/%s, want ns1/l1: the forwarder record already knows its Loop", al.LoopNamespace, al.Loop)
@@ -251,7 +251,7 @@ func TestParseLineDNSForwarderRealOutput(t *testing.T) {
 			t.Fatalf("line %d action = %q, want query", i+1, al.Action)
 		}
 		if al.Blocked {
-			t.Fatalf("line %d: the forwarder never blocks", i+1)
+			t.Fatalf("line %d: a record without a verdict is not a refused lookup", i+1)
 		}
 		if al.Loop != "i284b-t47b" || al.LoopNamespace != "samples" {
 			t.Fatalf("line %d loop = %s/%s, want samples/i284b-t47b", i+1, al.LoopNamespace, al.Loop)

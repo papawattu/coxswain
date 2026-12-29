@@ -1,5 +1,10 @@
 # I284 (part 2 / D146 (a)): a per-Loop DNS forwarder records the sandbox's queries
 
+> **Changed by T-204 ([specs/dns-name-fence.md](specs/dns-name-fence.md)):** the forwarder
+> no longer forwards every query. It answers only the names that the operator itself puts
+> into the sandbox and the verify Job, and refuses all others. The passages below are
+> updated.
+
 **Status: proposal (per the brief — which of the two mechanisms, proposed before
 code), revised 12-04 after the review (Verdict: CHANGES).** This note lands on
 a draft PR with no code; the implementation follows the merge of part 1
@@ -45,8 +50,9 @@ already follows the operator's per-Loop proxy pods' stdout by label
   `egressProxyLabels` at `loop_controller.go:4582`). The binary is a new subcommand of the
   OPERATOR IMAGE (`cmd/dns-forwarder`, like `cmd/egress-proxy`) — no new
   image. It listens on :5353 (UDP+TCP — the Service maps its 53 port to the
-  pod's 5353, `dnsForwarderPort` at `loop_dns_forwarder.go:55`), forwards every query to the cluster
-  DNS (upstream = the nameserver in the forwarder pod's own
+  pod's 5353, `dnsForwarderPort` in `loop_dns_forwarder.go`), forwards the names of its
+  list to the cluster
+  DNS and refuses all others (upstream = the nameserver in the forwarder pod's own
   `/etc/resolv.conf`, i.e. the cluster DNS Service IP — read at startup,
   dialed directly by IP), and emits ONE Q4 audit JSON line per query on
   stdout:
@@ -55,6 +61,7 @@ already follows the operator's per-Loop proxy pods' stdout by label
   {"time":"…","loop":"…","namespace":"…","source":"dns-forwarder","action":"query","target":"model-proxy.ns.svc.cluster.local","detail":"qtype=A rcode=NOERROR answers=10.96.240.10"}
   ```
 
+  A refused query also has `"verdict":"blocked"` and `rcode=REFUSED`.
   `target` = the queried name, `detail` = qtype, rcode and the **answers**
   (A/AAAA records; CNAME targets; the rcode for NXDOMAIN/SERVFAIL) — exactly
   the "names and answers" R63 says the connect record did not carry. **The
@@ -73,6 +80,24 @@ already follows the operator's per-Loop proxy pods' stdout by label
   manager's scoped Pod/Service cache (`ProxyComponentSelector`) and the relay
   see it. Readiness probe: TCP:5353 (the pod port;
   `loop_dns_forwarder.go:194-200`), like the egress proxy.
+- **The list (T-204).** The operator gives the forwarder the list in the env var
+  `DNS_FORWARDER_ALLOW` (`dnsForwarderAllow` in `loop_dns_forwarder.go`). It holds the
+  Services of this Loop's model proxy, egress proxy and tool proxies, and an in-cluster
+  repository host. The hosts of `spec.network` are not in it, because the egress proxy
+  looks them up, after its own check. The sandbox and the verify Job share the list.
+  - A name matches only as a whole. Letter case and a dot at the end do not count.
+  - Only A and AAAA queries of class IN with one question are answered. Everything else is
+    refused.
+  - The forwarder writes a new query with the name of its list, so nothing else that the
+    client wrote reaches the cluster DNS.
+  - A name of the list plus one of the pod's search domains gets NXDOMAIN from the
+    forwarder itself. A resolver then tries the name alone.
+  - Without a list that it can read, the forwarder ends. The Loop shows why in
+    `DNSForwarderNotReady`.
+  - When the list changes, the operator replaces the pod. DNS does not answer until the new
+    pod is Ready.
+  - After an upgrade the operator replaces the old forwarder of every Loop that has a
+    running sandbox or a verify Job, also of a held Loop. If it cannot, it stops both.
 - **Routing the sandbox's resolver.** The operator already stamps
   `spec.podTemplate.spec.dnsConfig` on the sandbox (`loop_controller.go:3053-3072`,
   `ndots:1` for the KubeArmor `matchDNSQueries` allowlist) and stamps no
@@ -146,10 +171,11 @@ already follows the operator's per-Loop proxy pods' stdout by label
   (`DNSForwarderLabel → "dns-forwarder"`); `ParseLine`
   (`internal/alerts/alerts.go:253`) gains a DNS branch (distinctive fields:
   `source: dns-forwarder` + the `answers`/`rcode` shape — it must not be
-  reachable via the `verdict`/`tool`/`Operation` branches). The forwarder
-  RECORDS; it never blocks (enforcement stays with KubeArmor's
-  `matchDNSQueries` + the netpol fence), so `blockedCount` (Q5) is
-  unaffected.
+  reachable via the `verdict`/`tool`/`Operation` branches). A
+  refused lookup has the verdict `blocked` and counts in `blockedCount` (Q5), with
+  the source `dns-forwarder` (T-204). KubeArmor's `matchDNSQueries` stays as a
+  second layer. A lookup that KubeArmor blocks does not reach the forwarder, so it
+  does not count twice.
 - **The verify Job is routed through the forwarder too (P2-1).** The clone
   and deliver Jobs keep resolving through the cluster DNS directly —
   operator-owned, they execute no agent-written code. The VERIFY Job is

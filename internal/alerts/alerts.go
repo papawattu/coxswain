@@ -76,9 +76,8 @@ const (
 	SourceEgress    = "egress-proxy"
 	SourceToolProxy = "tool-proxy"
 	// SourceDNSForwarder is the per-Loop DNS forwarder (I284 part 2 / D146 (a)):
-	// it RECORDS every DNS query the agent's code makes (name + answer) and
-	// forwards it to the cluster DNS. It never blocks (no verdict field) —
-	// enforcement stays with KubeArmor + the netpol fence.
+	// it records every DNS query the agent's code makes (name + answer). A name
+	// outside its list is refused, and that record has the verdict "blocked".
 	SourceDNSForwarder = "dns-forwarder"
 )
 
@@ -297,6 +296,10 @@ func ParseLine(line []byte) (Alert, bool) {
 	// KubeArmor alert format, camelCase in the agent's own stdout (F62).
 	case has(raw, "Operation"), has(raw, "operation"):
 		return parseKubeArmor(raw)
+	// The DNS-forwarder record (internal/dnsforwarder.AuditRecord). It is recognized by
+	// its source, before the verdict: a refused lookup has one too.
+	case str(raw, "source") == SourceDNSForwarder:
+		return parseDNSForwarder(raw)
 	// The egress-proxy record (internal/egress.AuditRecord): a Q4 envelope
 	// without iteration, plus a verdict.
 	case has(raw, "verdict"):
@@ -305,11 +308,6 @@ func ParseLine(line []byte) (Alert, bool) {
 	// minus verdict, with a tool/status pair instead.
 	case has(raw, "tool"), has(raw, "status"):
 		return parseToolProxy(raw)
-	// The DNS-forwarder record (internal/dnsforwarder.AuditRecord): the Q4
-	// envelope minus verdict and without a tool/status pair. Its discriminator
-	// is the source value (it carries no Operation/verdict/tool/status key).
-	case str(raw, "source") == SourceDNSForwarder:
-		return parseDNSForwarder(raw)
 	}
 	return Alert{}, false
 }
@@ -414,9 +412,8 @@ func toolProxyDetail(raw map[string]json.RawMessage, status int) string {
 }
 
 // parseDNSForwarder decodes a DNS-forwarder audit record (internal/dnsforwarder).
-// It RECORDS a DNS query (name + answer); it never blocks, so Blocked is always
-// false (the forwarder carries no verdict — enforcement stays with KubeArmor +
-// the netpol fence).
+// Blocked is true for a lookup that the forwarder refused; other records have no
+// verdict.
 func parseDNSForwarder(raw map[string]json.RawMessage) (Alert, bool) {
 	ts, ok := parseTime(str(raw, "time"))
 	if !ok {
@@ -433,8 +430,8 @@ func parseDNSForwarder(raw map[string]json.RawMessage) (Alert, bool) {
 		Source:        firstNonEmpty(str(raw, "source"), SourceDNSForwarder),
 		Detail:        str(raw, "detail"),
 	}
-	// RECORDS, never blocks: no verdict field, so Blocked is false.
-	al.Blocked = false
+	// Only a refused lookup has a verdict.
+	al.Blocked = strings.EqualFold(str(raw, "verdict"), "blocked")
 	return al, true
 }
 

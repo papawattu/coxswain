@@ -1,8 +1,8 @@
 // Package dnsforwarder is the Q4 audit envelope + the line-rate coalescer for
 // the per-Loop DNS forwarder (I284 part 2 / D146 (a), docs/I284B-DNS-FORWARDER.md).
 // The forwarder (cmd/dns-forwarder) is a per-Loop operator-owned pod that the
-// sandbox and the verify Job resolve through: it records every DNS query
-// (name + answer) the agent's code makes, closing the unrecorded name route the
+// sandbox and the verify Job resolve through: it answers only the names of its
+// list (AllowList) and records every DNS query (name + answer) the agent's code makes, closing the unrecorded name route the
 // egress proxy and KubeArmor both lack.
 package dnsforwarder
 
@@ -13,10 +13,9 @@ import "encoding/json"
 // identical queries coalesces into one line carrying count=N — see Coalescer).
 //
 // It carries NO iteration field (the forwarder is a long-lived pod and its env
-// is immutable, so it cannot read status.iteration) and NO verdict (it RECORDS;
-// it never blocks — enforcement stays with KubeArmor's matchDNSQueries + the
-// netpol fence). The relay fills iteration by time window, the same join it
-// does for the model proxy and eBPF engine sources.
+// is immutable, so it cannot read status.iteration). The relay fills iteration by
+// time window, the same join it does for the model proxy and eBPF engine sources.
+// A refused query has the verdict "blocked".
 //
 // detail carries the qtype, the rcode and the ANSWERS (A/AAAA records; CNAME
 // targets; the rcode for NXDOMAIN/SERVFAIL) — exactly the "names and answers"
@@ -28,12 +27,17 @@ type AuditRecord struct {
 	Source    string `json:"source"`
 	Action    string `json:"action"`
 	Target    string `json:"target"`
+	Verdict   string `json:"verdict,omitempty"`
 	Detail    string `json:"detail"`
 }
 
 // Source is the audit source value for the DNS forwarder (distinct from
 // "egress-proxy", "tool-proxy" and "kubearmor").
 const Source = "dns-forwarder"
+
+// VerdictBlocked is the verdict of a query that the forwarder refused. A query that it
+// did not refuse has no verdict.
+const VerdictBlocked = "blocked"
 
 // Action is the audit action for a recorded DNS query.
 const ActionQuery = "query"

@@ -782,10 +782,8 @@ func (r *LoopReconciler) agentPoliciesValid(ctx context.Context, loop *coxv1alph
 		return true
 	}
 	if polResult.transientReadError {
-		// The policy may be right, so the agent goes on (T-191).
-		setCondition(loop, "PolicyValid", metav1.ConditionUnknown, policyReadFailedReason, polResult.message)
-		r.logHoldError(ctx, loop, r.endConfigurationHold(ctx, loop))
-		r.logHoldError(ctx, loop, r.Status().Update(ctx, loop))
+		// The policy may be right, so an agent that works goes on (T-191).
+		r.configurationUnreadable(ctx, loop, "PolicyValid", policyReadFailedReason, polResult.message)
 		return false
 	}
 	r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "PolicyValid", polResult.reason, polResult.message, 0))
@@ -919,8 +917,9 @@ func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1a
 	// C6a (R15 round 3): validate the referenced AgentPolicies BEFORE
 	// creating the sandbox (defence in depth: the CRD CEL catches the common
 	// case at admission; this catches anything that slips through, including
-	// missing/unreadable policies). If validation fails, set
-	// PolicyValid=False and suspend the sandbox (if running).
+	// missing policies). If validation fails, set PolicyValid=False and suspend
+	// the sandbox (if running). A policy that cannot be read gives
+	// PolicyValid=Unknown, and an agent that works goes on (T-191).
 	if !r.agentPoliciesValid(ctx, loop) {
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
 	}
@@ -6927,9 +6926,9 @@ func kaptGVKStr(gvk schema.GroupVersionKind) string {
 }
 
 // suspendSandboxIfRunning sets the sandbox's operatingMode to Suspended if it
-// is currently Running. Called when a Loop's AgentPolicy becomes invalid
-// (R15 round 3: an already-running sandbox must be suspended, not left
-// as-is). If the sandbox doesn't exist, this is a no-op.
+// is currently Running. Called when a hold for a wrong configuration stops
+// the agent (R15 round 3 for an invalid policy; T-191 for the other causes).
+// If the sandbox doesn't exist, this is a no-op.
 func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv1alpha1.Loop) error {
 	sb := &sandboxv1beta1.Sandbox{}
 	key := client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}
@@ -6946,7 +6945,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("suspended sandbox (policy invalid)", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended Sandbox for a hold of the configuration", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 
@@ -7052,8 +7051,9 @@ func toolUpstreamHost(upstream string) string {
 // Returns a policyValidationResult. The
 // transientReadError field is true when the policy could not be read due to a
 // transient error (not a NotFound), in which case the caller should requeue.
-// R15 round 3: a missing or unreadable referenced policy is treated as
-// not-valid (PolicyNotFound), not ignored (fail-closed).
+// R15 round 3: a missing referenced policy is not valid (PolicyNotFound), not
+// ignored (fail-closed). A policy that cannot be read holds the Loop with
+// PolicyValid=Unknown (T-191).
 // I42e: an in-cluster network allow (localhost / IP in pod/service CIDR) is
 // rejected with reason InClusterAllow (PolicyValid=False + sandbox suspend,
 // same fail-closed pattern as C6a's PolicyNotFound).
@@ -7074,8 +7074,9 @@ func (r *LoopReconciler) validateAgentPolicies(ctx context.Context, loop *coxv1a
 			return policyValidationResult{valid: false, reason: "PolicyNotFound",
 				message: fmt.Sprintf("%s not found (referenced by policyRefs)", rerr.Error())}
 		}
-		// Unreadable (transient error): fail closed, requeue.
-		return policyValidationResult{valid: false, reason: "PolicyNotFound",
+		// Unreadable (transient error): the caller holds the Loop with
+		// PolicyValid=Unknown and tries again.
+		return policyValidationResult{valid: false, reason: policyReadFailedReason,
 			message:            rerr.Error(),
 			transientReadError: true}
 	}

@@ -893,9 +893,10 @@ type BudgetConfig struct {
 	// string (e.g. "1h30m"). The time counts, except when the Loop is
 	// paused, finished, waits for an approval, or waits for you to repair
 	// its configuration. While the Loop waits for the Judge or for its
-	// delivery, the limit does not stop it. nil means no wall-clock cap. The pattern admits only Go duration parts (no commas, no signs,
-	// no bare numbers — the operator seam's ParseMaxWallClock is the final
-	// gate and rejects sub-second caps).
+	// delivery, the limit does not stop it. nil means no wall-clock cap.
+	// The pattern admits only Go duration parts (no commas, no signs, no
+	// bare numbers — the operator seam's ParseMaxWallClock is the final gate
+	// and rejects sub-second caps).
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +optional
 	MaxWallClock string `json:"maxWallClock,omitempty"`

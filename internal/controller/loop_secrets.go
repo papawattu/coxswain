@@ -269,9 +269,7 @@ func (r *LoopReconciler) applySecretsGateEnabled(ctx context.Context, loop *coxv
 	}
 
 	if blocker.readFailed {
-		setCondition(loop, coxv1alpha1.SecretsUsableCondition, metav1.ConditionUnknown, blocker.reason, blocker.message)
-		r.logHoldError(ctx, loop, r.endConfigurationHold(ctx, loop))
-		r.logHoldError(ctx, loop, r.Status().Update(ctx, loop))
+		r.configurationUnreadable(ctx, loop, coxv1alpha1.SecretsUsableCondition, blocker.reason, blocker.message)
 		return ctrl.Result{RequeueAfter: secretHoldRequeue}, true
 	}
 	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.SecretsUsableCondition, blocker.reason, blocker.message, configHoldGrace); err != nil {

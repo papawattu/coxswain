@@ -624,8 +624,8 @@ bytes. A check that printed nothing shows `(no output)`.
 | `SecretsUsable=False reason=NamespaceNotEnabled` | The namespace has no D102 `RoleBinding` for the `coxswain-secret-reader` ClusterRole; the Loop is held (no sandbox) until it is added (Secret opt-in, below). |
 | `SecretsUsable=False reason=SecretNotOptedIn` | A named Secret is missing the `coxswain.io/usable: "true"` label; the message names the Secret and the field that references it. |
 | `SecretsUsable=False reason=SecretNotFound` | A named Secret does not exist in the Loop's namespace. |
-| `SecretsUsable=Unknown reason=SecretReadFailed` | The operator could not read a named Secret because the API server gave an error. The Loop waits for the next read, and the agent goes on. |
-| `PolicyValid=Unknown reason=PolicyReadFailed` | The operator could not read a referenced policy because the API server gave an error. The Loop waits for the next read, and the agent goes on. |
+| `SecretsUsable=Unknown reason=SecretReadFailed` | The operator could not read a named Secret because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
+| `PolicyValid=Unknown reason=PolicyReadFailed` | The operator could not read a referenced policy because the API server gave an error. The Loop waits for the next read. An agent that works goes on; an agent that a hold stopped stays stopped. |
 | `PodUnschedulable=True reason=Unschedulable` | A Loop pod (proxy or sandbox) is rejected by the scheduler (`PodScheduled=False` with reason `Unschedulable`). The message names the stuck pod and the scheduler's own message. The Loop is held while the stuck state lasts less than 10 minutes; past the bound, the Loop **fails** with `reason=PodUnschedulable` (phase `Failed`). While the Loop is Paused, the bound's clock is reset (a paused Loop does not fail on resume). |
 | `PhaseBlocked=True reason=PhaseBlocked` | The runner's last claim for the current phase is `status=blocked` and the advance waits for the next agent run's claim (the blocked-claim hold, I47 follow-up). The message names the runner's blockedReason (the offender). The hold is indefinite by design (the remedy is agent or human action on the workspace) but visible and bounded: the count is keyed to the termination's identity (`status.phaseBlock`: a re-read of the same termination never counts, a new blocked run counts), and at 3 distinct blocked terminations for the phase+iteration episode the Loop **fails** with `reason=PhaseBlocked`. A step-budget episode (the runner's `maxSteps reached without a final answer` refusal) is held and fails the same way but carries the distinct `reason=StepBudgetExhausted` (T-111) so the remedy is readable from the reason. |
 | `Failed=True reason=PhaseBlocked` | The blocked-claim hold's bound was exhausted: 3 distinct blocked terminations for the phase+iteration episode (I47 follow-up). The message names the offender (the runner's blockedReason). The `status.phaseBlock` count is kept on the status as the audit trail; the remedy is agent or human action on the workspace, then re-running the Loop. If the offender is `maxSteps reached without a final answer`, the terminal reason is `StepBudgetExhausted` instead (the row below). |
@@ -651,7 +651,9 @@ starts again, and the files in the workspace stay. A verify Job that already run
 goes on.
 
 `status.configurationHold` shows when the hold started and when the operator stopped
-the agent. The time until the stop is active time. The time after it is not.
+the agent. The time until the stop is active time. The time after it is not. If the
+operator then cannot read the Secret or the policy, the hold stays and the agent stays
+stopped.
 
 **Which time counts for `spec.budget.maxWallClock`:** the time counts, except when the
 Loop is paused, finished, waits for an approval, or waits for you to repair its

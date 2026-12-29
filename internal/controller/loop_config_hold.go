@@ -75,10 +75,7 @@ func (r *LoopReconciler) holdForConfiguration(ctx context.Context, loop *coxv1al
 	case hold.AgentStoppedAt == nil && running:
 		message += fmt.Sprintf(". The operator stops the agent when this lasts longer than %s", grace)
 	case hold.AgentStoppedAt != nil:
-		message += ". The operator stopped the agent"
-		if loop.Status.Phase == coxv1alpha1.LoopPhasePlanning || loop.Status.Phase == coxv1alpha1.LoopPhaseImplementing {
-			message += fmt.Sprintf("; the phase %s starts again after the repair", loop.Status.Phase)
-		}
+		message += stoppedAgentMessage(loop)
 	}
 	setCondition(loop, condition, metav1.ConditionFalse, reason, message)
 	// The status comes first, so that a failed write does not lose the time. The next
@@ -92,8 +89,33 @@ func (r *LoopReconciler) holdForConfiguration(ctx context.Context, loop *coxv1al
 	return werr
 }
 
-// endConfigurationHold is called when the configuration is right again, or when the
-// operator cannot tell because a read failed. The time without an agent is not counted.
+// stoppedAgentMessage is the end of the condition message after the hold stopped the agent.
+func stoppedAgentMessage(loop *coxv1alpha1.Loop) string {
+	message := ". The operator stopped the agent"
+	if loop.Status.Phase == coxv1alpha1.LoopPhasePlanning || loop.Status.Phase == coxv1alpha1.LoopPhaseImplementing {
+		message += fmt.Sprintf("; the phase %s starts again after the repair", loop.Status.Phase)
+	}
+	return message
+}
+
+// configurationUnreadable records that a read failed, so that the operator does not know
+// whether the configuration is right. An agent that works goes on. A hold that has
+// stopped the agent stays, so that the time without an agent is not counted.
+func (r *LoopReconciler) configurationUnreadable(ctx context.Context, loop *coxv1alpha1.Loop, condition, reason, message string) {
+	if hold := loop.Status.ConfigurationHold; hold != nil && hold.AgentStoppedAt != nil {
+		setCondition(loop, condition, metav1.ConditionUnknown, reason, message+stoppedAgentMessage(loop))
+		r.logHoldError(ctx, loop, r.suspendSandboxIfRunning(ctx, loop)) // repeats a suspend that failed
+	} else {
+		setCondition(loop, condition, metav1.ConditionUnknown, reason, message)
+		r.logHoldError(ctx, loop, r.endConfigurationHold(ctx, loop))
+	}
+	r.logHoldError(ctx, loop, r.Status().Update(ctx, loop))
+}
+
+// endConfigurationHold is called when the configuration is right again, or when a read
+// failed before the hold stopped the agent. The time without an agent is not counted. It
+// writes the status before the caller starts the agent again: if only a later write
+// recorded the end and that write failed, the next pass would count the whole hold.
 func (r *LoopReconciler) endConfigurationHold(ctx context.Context, loop *coxv1alpha1.Loop) error {
 	if loop.Status.ConfigurationHold == nil {
 		return nil
@@ -107,7 +129,7 @@ func (r *LoopReconciler) endConfigurationHold(ctx context.Context, loop *coxv1al
 		b.LastActiveStamp = &now
 	}
 	loop.Status.ConfigurationHold = nil
-	return nil
+	return r.Status().Update(ctx, loop)
 }
 
 // holdRequeue makes the operator come back when the grace of the hold ends.

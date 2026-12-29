@@ -1948,8 +1948,10 @@ the workspace stay, and the time after the stop does not count for
 the agent. For a longer change, pause the Loop first: `kubectl cox pause <loop>`.
 
 **`SecretsUsable=Unknown reason=SecretReadFailed`:** you do not need to change the
-Secret. The operator reads it again, at the latest after one minute, and the agent goes
-on in the meantime. If the condition stays, look at the API server.
+Secret. The operator reads it again, at the latest after one minute. An agent that works
+goes on in the meantime. If the message says that the operator stopped the agent, the
+Loop was on hold before, and the agent stays stopped until the operator can read the
+Secret. If the condition stays, look at the API server.
 
 **What to do:**
 

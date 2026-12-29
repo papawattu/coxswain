@@ -854,7 +854,9 @@ The configuration sets `LOGPATH=stdout`. KubeArmor's own default sends alerts
 over gRPC only. Coxswain reads the stdout of the agent, so without this setting
 the count of blocked actions and the audit trail stay empty.
 
-Apply the configuration **before any Loop runs**, and do not change it while
+Apply the configuration **before any Loop runs**, and wait one minute after all
+KubeArmor pods are Ready: they can be Ready up to 30 seconds before the lists
+hold. Do not change the configuration while
 Loops run. A change restarts the KubeArmor agent on every node (see "Known
 limitations").
 

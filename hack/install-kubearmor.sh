@@ -3,7 +3,8 @@
 #
 # karmor installs only the operator (--skip-deploy). The configuration comes
 # from config/kubearmor/kubearmorconfig.yaml, so the agent starts once, with
-# the right posture and the right limit. karmor always takes the newest
+# the right limit. It takes the posture from the ConfigMap up to 30 seconds
+# after its start. karmor always takes the newest
 # release of the Helm chart; it has no flag to pin it. Our config pins every
 # image that the operator starts.
 #
@@ -59,3 +60,4 @@ for d in kubearmor-operator kubearmor-controller kubearmor-relay; do
 done
 echo "$agents"
 echo "KubeArmor is installed: operator $KUBEARMOR_OPERATOR_VERSION, memory limit $want for each agent"
+echo "Wait one minute before the first Loop: KubeArmor is Ready up to 30 seconds before it blocks"

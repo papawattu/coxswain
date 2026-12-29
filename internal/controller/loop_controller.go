@@ -2030,6 +2030,17 @@ const PolicyEnforcedCondition = "PolicyEnforced"
 // does not re-announce on every reconcile.
 const PolicyEnforcementUnavailableEventReason = "PolicyEnforcementUnavailable"
 
+// kubeArmorRestartedEventReason is the Warning Event reason when the operator stops
+// an agent because KubeArmor restarted on its node (T-212). There is one Event for
+// each change of the condition, not one for each pass.
+const kubeArmorRestartedEventReason = "KubeArmorRestarted"
+
+// kubeArmorRestartedMessage says what happened and what the operator does. It names
+// no time, because a message that changes would change the condition on each pass.
+const kubeArmorRestartedMessage = "KubeArmor on the node of the sandbox restarted while the agent ran, so the exec, files and DNS lists " +
+	"did not hold for a time. The operator stops the agent and starts it again in a new pod. This uses no attempt. " +
+	"If it happens often, look for the reason of the last restart in the kubearmor namespace, for example OOMKilled"
+
 // f92HeldRequeue reports whether the F92 re-check window applies: the write
 // path hit a MISSING KubeArmorPolicy CRD (kaptCRDMissing) and the Loop is not
 // terminal. A terminal Loop (Succeeded/Failed) is never held by the engine gate
@@ -6178,6 +6189,8 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 			// engine read) is not there — what a plain `make deploy` on a
 			// cluster without KubeArmor produces.
 			msg = "the KubeArmorPolicy CRD is not installed (or the engine read failed); the sandbox is held Suspended (D30 fail-closed); install KubeArmor or set --allow-unenforced"
+		case engine.ReasonKubeArmorRestarted:
+			msg = kubeArmorRestartedMessage
 		default:
 			msg = "engine not enforcing the Loop policy (" + rs + "); sandbox held Suspended (D30 fail-closed)"
 		}
@@ -6208,6 +6221,9 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 			if r.Recorder != nil {
 				r.Recorder.Eventf(loop, corev1.EventTypeWarning, PolicyEnforcementUnavailableEventReason, "%s", msg)
 			}
+		}
+		if rs == engine.ReasonKubeArmorRestarted && prevReason != rs && r.Recorder != nil {
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, kubeArmorRestartedEventReason, "%s", msg)
 		}
 	}
 	r.recordAuditOnlyIgnored(loop, effective.AuditOnlyIgnored)

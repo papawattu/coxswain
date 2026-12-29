@@ -440,6 +440,9 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 	default:
 		return ensureErr
 	}
+	if running, err := r.sandboxRunning(ctx, loop); err == nil && running {
+		r.markStoppedSandboxPod(ctx, loop) // no Event says that something else deleted it
+	}
 	if err := cmp.Or(r.suspendSandboxIfRunning(ctx, loop), r.deleteOwnVerifyJob(ctx, loop)); err != nil {
 		r.surfaceDNSForwarderNotReady(loop, why+"; the sandbox and the verify Job could not be stopped: "+err.Error())
 		return cmp.Or(ensureErr, err)

@@ -115,12 +115,14 @@ func (d *fixedDiscoverer) setPeers(peers ...Peer) {
 	d.peers = peers
 }
 
-// setError makes the next passes return a partial list plus an error (the shape
-// PodDiscoverer returns when one source's List fails: R1).
-func (d *fixedDiscoverer) setError(err error) {
+// setResult sets the list and the error of the next passes in one step. A partial
+// list with an error is the shape PodDiscoverer returns when one source's List
+// fails (R1). With two calls a pass between them would see a state that no
+// PodDiscoverer returns: a partial list without an error (T-196).
+func (d *fixedDiscoverer) setResult(err error, peers ...Peer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.err = err
+	d.peers, d.err = peers, err
 }
 
 // blockingSource feeds one batch per attach and then holds the stream open until
@@ -929,8 +931,8 @@ func TestRelayIncompleteDiscoveryDoesNotPruneLiveFollowers(t *testing.T) {
 
 	// An incomplete pass: the engine source's List fails, so Discover returns the
 	// workload peer and an error. The engine pod is NOT gone.
-	disc.setPeers(Peer{Namespace: f62Sandbox, Pod: f62SandboxP, Kind: PeerWorkload})
-	disc.setError(errors.New("apiserver hiccup on the kubearmor list"))
+	disc.setResult(errors.New("apiserver hiccup on the kubearmor list"),
+		Peer{Namespace: f62Sandbox, Pod: f62SandboxP, Kind: PeerWorkload})
 	time.Sleep(100 * time.Millisecond) // several 10ms passes
 	if got := followerCount(relay); got != 1 {
 		t.Fatalf("follower table = %d after an incomplete discovery pass, want 1: the live follower was pruned (R1)", got)
@@ -945,8 +947,7 @@ func TestRelayIncompleteDiscoveryDoesNotPruneLiveFollowers(t *testing.T) {
 
 	// The next COMPLETE pass (the engine peer is back) must not re-attach: with
 	// since = nil it would re-read the batch and count it again.
-	disc.setError(nil)
-	disc.setPeers(
+	disc.setResult(nil,
 		Peer{Namespace: "kubearmor", Pod: "agent-node-1", Kind: PeerEngine, Source: SourceKubeArmor},
 		Peer{Namespace: f62Sandbox, Pod: f62SandboxP, Kind: PeerWorkload},
 	)

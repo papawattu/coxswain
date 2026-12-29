@@ -781,13 +781,12 @@ func (r *LoopReconciler) agentPoliciesValid(ctx context.Context, loop *coxv1alph
 		r.emitPolicyNameCollision(ctx, loop, polResult.policyNameCollisions)
 		return true
 	}
-	setCondition(loop, "PolicyValid", metav1.ConditionFalse, polResult.reason, polResult.message)
-	if err := r.suspendSandboxIfRunning(ctx, loop); err != nil {
+	if polResult.transientReadError {
+		// The policy may be right, so an agent that works goes on (T-191).
+		r.configurationUnreadable(ctx, loop, "PolicyValid", policyReadFailedReason, polResult.message)
 		return false
 	}
-	if err := r.Status().Update(ctx, loop); err != nil {
-		return false
-	}
+	r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "PolicyValid", polResult.reason, polResult.message, 0))
 	return false
 }
 
@@ -809,21 +808,16 @@ func (r *LoopReconciler) modelConfigInvalid(ctx context.Context, loop *coxv1alph
 		// spec.agent.modelEndpoint is immutable once set (the CRD's XValidation
 		// self == oldSelf), so the only fix is a recreated Loop with the model
 		// fields.
-		setCondition(loop, "ModelConfigValid", metav1.ConditionFalse, "NoModelEndpoint",
-			"spec.agent.endpointSecretRef and spec.agent.modelEndpoint are both empty; the runner needs the operator-set model proxy URL — recreate the Loop with spec.agent.modelEndpoint and spec.agent.endpointSecretRef set")
-		if err := r.Status().Update(ctx, loop); err != nil {
-			return true // still invalid; the error is the caller's
-		}
+		r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "ModelConfigValid", "NoModelEndpoint",
+			"spec.agent.endpointSecretRef and spec.agent.modelEndpoint are both empty; the runner needs the operator-set model proxy URL — recreate the Loop with spec.agent.modelEndpoint and spec.agent.endpointSecretRef set",
+			configHoldGrace))
 		return true
 	}
 	if loop.Spec.Agent.EndpointSecretRef == "" || loop.Spec.Agent.ModelEndpoint != "" {
 		return false
 	}
-	setCondition(loop, "ModelConfigValid", metav1.ConditionFalse, "MissingModelEndpoint",
-		"spec.agent.endpointSecretRef is set but spec.agent.modelEndpoint is empty; the pair is required")
-	if err := r.Status().Update(ctx, loop); err != nil {
-		return true // still invalid; the error is the caller's
-	}
+	r.logHoldError(ctx, loop, r.holdForConfiguration(ctx, loop, "ModelConfigValid", "MissingModelEndpoint",
+		"spec.agent.endpointSecretRef is set but spec.agent.modelEndpoint is empty; the pair is required", configHoldGrace))
 	return true
 }
 
@@ -908,11 +902,24 @@ func (r *LoopReconciler) phaseBootstrap(ctx context.Context, loop *coxv1alpha1.L
 // (result, true) when the validation fails (the caller returns the result),
 // or (zero, false) when the validation passes (the caller continues).
 func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool) {
+	if res, done := r.validateConfiguration(ctx, loop); done {
+		return r.holdRequeue(loop, res), true
+	}
+	if err := r.endConfigurationHold(ctx, loop); err != nil {
+		r.logHoldError(ctx, loop, err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
+	}
+	return ctrl.Result{}, false
+}
+
+// validateConfiguration runs the checks of validateStep in their order.
+func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool) {
 	// C6a (R15 round 3): validate the referenced AgentPolicies BEFORE
 	// creating the sandbox (defence in depth: the CRD CEL catches the common
 	// case at admission; this catches anything that slips through, including
-	// missing/unreadable policies). If validation fails, set
-	// PolicyValid=False and suspend the sandbox (if running).
+	// missing policies). If validation fails, set PolicyValid=False and suspend
+	// the sandbox (if running). A policy that cannot be read gives
+	// PolicyValid=Unknown, and an agent that works goes on (T-191).
 	if !r.agentPoliciesValid(ctx, loop) {
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
 	}
@@ -2464,8 +2471,8 @@ func (r *LoopReconciler) harnessUnknown(ctx context.Context, loop *coxv1alpha1.L
 	was := conditionFalse(loop, coxv1alpha1.RunnerAvailableCondition, HarnessUnknownEventReason)
 	msg := fmt.Sprintf("spec.agent.harness %q is not one of the operator's harnesses (%s): the Loop is held with no sandbox; "+
 		"list it with --agent-harness %s=<image>, or recreate the Loop with a listed harness", h, harnessNames(r.AgentHarnesses), h)
-	setCondition(loop, coxv1alpha1.RunnerAvailableCondition, metav1.ConditionFalse, HarnessUnknownEventReason, msg)
-	if err := r.Status().Update(ctx, loop); err != nil {
+	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.RunnerAvailableCondition, HarnessUnknownEventReason, msg, configHoldGrace); err != nil {
+		r.logHoldError(ctx, loop, err)
 		return true // still held; the requeue retries the write
 	}
 	if !was && r.Recorder != nil {
@@ -2519,8 +2526,8 @@ func (r *LoopReconciler) verifyScratchLimitHeld(ctx context.Context, loop *coxv1
 	}
 	was := conditionFalse(loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason)
 	msg := fmt.Sprintf("spec.verify.tmpSizeLimit %s exceeds the check containers' ephemeral-storage limit %s (spec.verify.resources.limits.ephemeral-storage): the pod limit fires before the scratch sizeLimit, so the scratch can never use the space the field asks for — the Loop is held with no sandbox and no verify Job; lower the scratch to at most %s, or raise limits.ephemeral-storage", scratch, limit.String(), limit.String())
-	setCondition(loop, coxv1alpha1.VerifyScratchValidCondition, metav1.ConditionFalse, verifyScratchLimitEventReason, msg)
-	if err := r.Status().Update(ctx, loop); err != nil {
+	if err := r.holdForConfiguration(ctx, loop, coxv1alpha1.VerifyScratchValidCondition, verifyScratchLimitEventReason, msg, configHoldGrace); err != nil {
+		r.logHoldError(ctx, loop, err)
 		return true // still held; the requeue retries the write
 	}
 	if !was && r.Recorder != nil {
@@ -6934,9 +6941,9 @@ func kaptGVKStr(gvk schema.GroupVersionKind) string {
 }
 
 // suspendSandboxIfRunning sets the sandbox's operatingMode to Suspended if it
-// is currently Running. Called when a Loop's AgentPolicy becomes invalid
-// (R15 round 3: an already-running sandbox must be suspended, not left
-// as-is). If the sandbox doesn't exist, this is a no-op.
+// is currently Running. Called when a hold for a wrong configuration stops
+// the agent (R15 round 3 for an invalid policy; T-191 for the other causes).
+// If the sandbox doesn't exist, this is a no-op.
 func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv1alpha1.Loop) error {
 	sb := &sandboxv1beta1.Sandbox{}
 	key := client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}
@@ -6953,7 +6960,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("Suspended sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended Sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 
@@ -7059,8 +7066,9 @@ func toolUpstreamHost(upstream string) string {
 // Returns a policyValidationResult. The
 // transientReadError field is true when the policy could not be read due to a
 // transient error (not a NotFound), in which case the caller should requeue.
-// R15 round 3: a missing or unreadable referenced policy is treated as
-// not-valid (PolicyNotFound), not ignored (fail-closed).
+// R15 round 3: a missing referenced policy is not valid (PolicyNotFound), not
+// ignored (fail-closed). A policy that cannot be read holds the Loop with
+// PolicyValid=Unknown (T-191).
 // I42e: an in-cluster network allow (localhost / IP in pod/service CIDR) is
 // rejected with reason InClusterAllow (PolicyValid=False + sandbox suspend,
 // same fail-closed pattern as C6a's PolicyNotFound).
@@ -7081,8 +7089,9 @@ func (r *LoopReconciler) validateAgentPolicies(ctx context.Context, loop *coxv1a
 			return policyValidationResult{valid: false, reason: "PolicyNotFound",
 				message: fmt.Sprintf("%s not found (referenced by policyRefs)", rerr.Error())}
 		}
-		// Unreadable (transient error): fail closed, requeue.
-		return policyValidationResult{valid: false, reason: "PolicyNotFound",
+		// Unreadable (transient error): the caller holds the Loop with
+		// PolicyValid=Unknown and tries again.
+		return policyValidationResult{valid: false, reason: policyReadFailedReason,
 			message:            rerr.Error(),
 			transientReadError: true}
 	}

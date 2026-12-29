@@ -346,6 +346,10 @@ var _ = Describe("T-204: the DNS forwarder has a list of allowed names", func() 
 			Expect(l.sandboxMode()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
 			Expect(l.verifyJobRuns()).To(BeFalse())
 			Expect(l.notReady()).To(And(ContainSubstring("no-such-policy"), ContainSubstring("stopped")))
+			pod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, l.pod, pod)).To(Succeed())
+			Expect(l.get().Annotations).To(HaveKeyWithValue(deletedPodNotifiedAnnotation, string(pod.UID)),
+				"no Event says that something else deleted the pod")
 		})
 		DescribeTable("stops the sandbox and the verify Job when it cannot be deleted",
 			func(hold func()) {

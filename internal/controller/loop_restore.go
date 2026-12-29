@@ -965,7 +965,6 @@ func (r *LoopReconciler) b2ApplyLostPVCRestore(ctx context.Context, loop *coxv1a
 	}
 	// The PVC is fully gone (NotFound). Create it from the snapshot.
 	//
-	//
 	// F57b: a failed create does not touch the fork-retention label. A fork set it
 	// before this point (markForkRetentionLabel) and still needs the snapshot;
 	// forkDoneWithSource names the cases that remove it.

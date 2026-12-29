@@ -1149,7 +1149,7 @@ type LoopSpec struct {
 
 	// checkpoints selects the checkpoint policy (D59, PLAN-BETA B1). An
 	// empty value reads as BestEffort (the CRD default): after each
-	// successful verify the operator takes a VolumeSnapshot of the workspace
+	// verify, passed or failed, the operator takes a VolumeSnapshot of the workspace
 	// PVC named checkpoint-<loop>-iter-<N> when the cluster can, and
 	// otherwise sets CheckpointsAvailable=False and carries on with the A2
 	// PVC-resume. Required makes checkpoints mandatory: without a
@@ -2190,8 +2190,8 @@ const (
 	// CheckpointsAvailableCondition (B1, D59) records whether volume-snapshot
 	// checkpoints are possible for this Loop. True + reason Available = the
 	// VolumeSnapshot CRD exists and the workspace PVC's CSI driver has a
-	// VolumeSnapshotClass (checkpoints are taken after each successful
-	// verify). False + a named reason (VolumeSnapshotCRDMissing / NoSnapshotClassForDriver,
+	// VolumeSnapshotClass (checkpoints are taken after each verify,
+	// passed or failed). False + a named reason (VolumeSnapshotCRDMissing / NoSnapshotClassForDriver,
 	// or SnapshotCreateFailed) = checkpoints are NOT being taken; the Loop
 	// carries on with the A2 PVC-resume under BestEffort (a VISIBLE fallback,
 	// I90), while under Required the Loop is already terminal

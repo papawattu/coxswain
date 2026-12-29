@@ -728,7 +728,7 @@ type LoopReconciler struct {
 // agent code).
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=create;get;list;watch;delete
 // B1 (D59): the operator creates the per-Loop checkpoint VolumeSnapshot after
-// each successful verify (ensureCheckpoint) and deletes them in CleaningUp
+// each verify, passed or failed (ensureCheckpoint), and deletes them in CleaningUp
 // (the finalizer's GC). I86: the manager's CACHE reads VolumeSnapshots
 // (ensureCheckpoint's AlreadyExists re-read, applyCheckpointRetention's list
 // and delete, gcLoopCheckpoints' label list) — the cache lazily watches a

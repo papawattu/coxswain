@@ -1,7 +1,7 @@
 # ADR-0017: the harness starts only after a refusal proves that KubeArmor enforces the policy
 
-**Status:** proposed (2026-12-28, builder-1, T-172). The product-owner accepts it
-before any build task is filed.
+**Status:** accepted by the product-owner on 2026-12-28 (T-172, PR 761). Not built
+yet: the build tasks are T-175 to T-179.
 **Spec:** `docs/specs/exec-list-start-gap.md` (PR 758). **Evidence:**
 `.samples/t170/REPORT.md` and `.samples/t172/REPORT.md`.
 

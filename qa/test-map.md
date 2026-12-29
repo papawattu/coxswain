@@ -46,8 +46,8 @@ to be meaningful; until then the **ledger** below is the flake record:
 
 - envtest kube-apiserver bootstrap timeout under load — 1/20 loaded at T-77,
   rerun 2/2 green (suite_test.go:129). Tag: controller `flaky`.
-- I42d controller spec under load — 1/9 at T-79; the 20m go-test wall makes it
-  red with 0 spec failures (hit twice at T-83). Tag: controller `flaky`.
+- I42d controller spec under load — 1/9 at T-79; the go test limit (20m then,
+  40m since T-169) makes it red with 0 spec failures (hit twice at T-83). Tag: controller `flaky`.
 - `TestRelayReattachGapLogsOutcomeLine` order-dependent flake — deflated T-85
   (now `t.Run` per variant + 20s wall).
 - I2 adoption-spec owner-ref flake — fixed T-77 (`t.Run` subtests).

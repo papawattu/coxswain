@@ -1066,8 +1066,8 @@
   {
    "name": "internal/controller TestControllers under load",
    "status": "open",
-   "evidence": "I42d: 1/9 under GOMAXPROCS=1 + CPU burners (T-79 plan); 20m -timeout wall makes the suite red with 0 spec failures (T-83, T-79: hit twice); clean runs green (this map's run: green)",
-   "selection_note": "never treat a 20m-wall failure as a spec failure; re-run the failing spec before reporting"
+   "evidence": "I42d: 1/9 under GOMAXPROCS=1 + CPU burners (T-79 plan); the go test limit (20m then, 40m since T-169) makes the suite red with 0 spec failures (T-83, T-79: hit twice); clean runs green (this map's run: green)",
+   "selection_note": "never treat a stop at the go test limit (TEST_PKG_TIMEOUT) as a spec failure; re-run the failing spec before reporting"
   },
   {
    "name": "envtest apiserver bootstrap timeout under load",

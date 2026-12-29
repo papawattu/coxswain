@@ -149,7 +149,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# T-97 (T-34 gap): the testdata CRD fixtures must track the generated CRDs (a base field absent
 	@# from a fixture, or a divergent value, fails the build naming the field; python3+pyyaml, no cluster).
 	$(MAKE) crd-fixture-test
-	@# F48d: the controller suite now needs longer than go test's 10m default when every package runs in parallel (588s standalone, +~2% under contention), so the timeout is explicit (T-99: env-overridable via TEST_PKG_TIMEOUT, default 20m unchanged).
+	@# go test stops a package after 10m by default, so the limit is explicit (TEST_PKG_TIMEOUT). F48d, #262: one local run was stopped at 600 s, two others passed in 471 s and 536 s. Why they differ is not known.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	$(MAKE) runner-test
 	$(call docker_step,standard-agent-runtime-test)
@@ -801,12 +801,16 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
  # the k8s.io/* client-lib version in go.mod (which would drift the apiserver).
 ENVTEST_K8S_VERSION ?= 1.34.0
 
-# T-99 (PO ruling c57bb4f947): the go test cap for the test target is
-# env-overridable so a contended host can run a trustworthy full `make test`
-# by explicit opt-in (TEST_PKG_TIMEOUT=40m make test). The default stays 20m
-# so CI keeps the speed gate and the bloat signal (the controller suite is
-# 22.8-36.3min on the contended devbox but 11-12min in CI).
-TEST_PKG_TIMEOUT ?= 20m
+# The time limit of go test for one package in `make test`. It was 20m until T-169,
+# and a good commit can need more. Times of internal/controller, December 2026:
+#   - 30 CI jobs that passed: 546 to 643 s;
+#   - one good commit, with `aw run` on the node cox1: 1223 s;
+#   - 15 saved logs of CI jobs that the 20m limit stopped: no failed spec in any.
+# Why some runs are so much slower is not known. The product-owner decided on 40m
+# (824ecd4d87), which replaces the ruling c57bb4f947 (T-99). So this limit no longer
+# shows that the suite gets slower: devops checks its time in each full test of main.
+# For another limit: TEST_PKG_TIMEOUT=60m make test
+TEST_PKG_TIMEOUT ?= 40m
 
 GOLANGCI_LINT_VERSION ?= v2.16.0
 .PHONY: kustomize

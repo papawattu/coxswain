@@ -15,7 +15,8 @@ the Loop's own proxies and of an in-cluster repository.
   yourself, change it too: an older image ignores the list and still answers every name.
   `install.yaml` and the Helm chart set it to the operator's image.
 - **During the upgrade** the operator replaces the forwarder of each running Loop, so its
-  DNS is away until the new pod is Ready. If the operator cannot replace a forwarder, it
+  DNS is away until the new pod is Ready, about 10 seconds in our test. The agent goes on
+  in the same pod. If the operator cannot replace a forwarder, it
   stops the sandbox and the verify Job, and `DNSForwarderNotReady` says why.
 
 ## A hold for a wrong configuration stops the agent (T-191)

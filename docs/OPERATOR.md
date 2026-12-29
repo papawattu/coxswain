@@ -1021,7 +1021,8 @@ Job can reach only the Loop's own forwarder (`<loop>-dns`). It answers the names
 Loop's model proxy, egress proxy and tool proxies, and of an in-cluster repository. It
 refuses all other names, also in learn mode and with `--allow-unenforced`. A host of
 `spec.network` is not on this list: the egress proxy looks it up. So a program must use
-the proxy, as `HTTPS_PROXY` tells it. See
+the proxy, as `HTTPS_PROXY` tells it. When a policy change adds or removes a proxy, the
+operator replaces the forwarder, and DNS is away for about 10 seconds. See
 [Reading the DNS forwarder log](#reading-the-dns-forwarder-log).
 
 The allowlist is phase-invariant (ADR-0014): it is a function of the Loop's

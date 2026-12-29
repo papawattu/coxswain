@@ -1695,9 +1695,16 @@ compares the start time of KubeArmor on the node with the start time of the agen
 container. If KubeArmor is newer, or both are equal, the agent ran for a time
 without its lists. The operator then stops the agent and starts it again in a new
 pod. The Loop does the phase again and uses no sandbox attempt, but it uses tokens
-again. There is one Warning Event for each restart. One Event after a planned
-restart is normal. Many Events mean that KubeArmor restarts again and again. Look
-for the reason:
+again.
+
+- When the operator sees the restart only afterwards, for example because it was
+  itself away, there is one Warning Event `KubeArmorRestarted`.
+- When the operator sees KubeArmor away, the reason is `NodeNotEnforcing` for that
+  time, and there is no Warning Event. The Normal Event `SandboxPodDeleted` shows
+  that the agent was stopped.
+
+One such stop after a planned restart is normal. Many mean that KubeArmor restarts
+again and again. Look for the reason:
 
 ```
 kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o wide

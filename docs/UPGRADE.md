@@ -8,8 +8,10 @@ and until now the operator did not always see it: the agent went on.
 
 Now the operator compares two start times. When KubeArmor on the node started
 after the agent container, or in the same second, the operator stops the agent and
-starts it again in a new pod. The Loop shows `PolicyEnforced=False` with the reason
-`KubeArmorRestarted`, and one Warning Event with the same name.
+starts it again in a new pod. The operator also looks at once when a KubeArmor pod
+changes. The Loop shows `PolicyEnforced=False`: with the reason
+`NodeNotEnforcing` while KubeArmor is away, or `KubeArmorRestarted` when the
+operator sees the restart only afterwards.
 
 - **A planned restart of KubeArmor stops the running Loops too,** for example an
   upgrade or a changed memory limit. If you did not pause them first, each Loop
@@ -20,7 +22,8 @@ starts it again in a new pod. The Loop shows `PolicyEnforced=False` with the rea
   them when all KubeArmor pods are Ready.
 - **The upgrade of the operator can stop a Loop once.** This happens when KubeArmor
   restarted earlier under an agent that still runs.
-- Nothing changes with `--allow-unenforced`, or for a Loop in learn mode.
+- The start times are not compared with `--allow-unenforced`, or for a Loop in learn
+  mode. A Loop in learn mode still waits while KubeArmor is away, as before.
 
 ## A hold for a wrong configuration stops the agent (T-191)
 

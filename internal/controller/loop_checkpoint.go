@@ -15,10 +15,10 @@ limitations under the License.
 */
 
 // B1 (PLAN-BETA, PLAN.md Phase 3): workspace checkpoints after each
-// successful verify.
+// verify, passed or failed.
 //
 // The operator takes a VolumeSnapshot of the Loop's workspace PVC after each
-// successful verify, named checkpoint-<loop>-iter-<N>, records the latest in
+// verify with a recorded outcome, passed or failed, named checkpoint-<loop>-iter-<N>, records the latest in
 // status.checkpoint and keeps the full status list (status.checkpoints).
 // Retention is the last 3 plus every milestone (successful-verify)
 // checkpoint; the rest are GC'd (their VolumeSnapshots deleted). A finalizer
@@ -353,7 +353,7 @@ func (r *LoopReconciler) workspaceDriver(ctx context.Context, loop *coxv1alpha1.
 // correct here — the honest answer is Unknown until the PVC exists. But the
 // operator only needs the check to be right at two moments: (1) at start,
 // for the Required gate (where the PVC exists — ensureLoopArtifacts runs
-// before the gate), and (2) after a successful verify, to decide whether to
+// before the gate), and (2) after a verify, passed or failed, to decide whether to
 // take a checkpoint (where the PVC has existed since Planning). So the
 // no-PVC case cannot occur at those moments; it is reported as
 // (False, NoSnapshotClassForDriver, "the workspace PVC does not exist yet")
@@ -372,7 +372,7 @@ func (r *LoopReconciler) checkpointSupport(ctx context.Context, loop *coxv1alpha
 		// is DEFERRED (the condition is Unknown, not False — the operator has
 		// not yet been able to verify support; a False here would be a claim
 		// of "not possible" the operator has not made). By the time a
-		// checkpoint is due (after the first successful verify) the PVC and
+		// checkpoint is due (after the first verify) the PVC and
 		// its StorageClass exist (ensureLoopArtifacts created them at start),
 		// so the check resolves on the next reconcile.
 		return metav1.ConditionUnknown, CheckpointReasonNoSnapshotClass,
@@ -384,7 +384,7 @@ func (r *LoopReconciler) checkpointSupport(ctx context.Context, loop *coxv1alpha
 				" (spec.checkpoints=" + string(policy) + ": " + checkpointPolicyCarryOn(policy) + ")"
 	}
 	return metav1.ConditionTrue, CheckpointReasonAvailable,
-		"volume-snapshot checkpoints are being taken after each successful verify (driver " + driver + ")"
+		"checkpoints are available: the operator takes a volume snapshot of the workspace after each verify, passed or failed (driver " + driver + ")"
 }
 
 // effectiveCheckpointPolicy returns the Loop's effective checkpoint policy
@@ -514,7 +514,8 @@ func (r *LoopReconciler) snapshotClassForDriver(ctx context.Context, driver stri
 	return nil, false
 }
 
-// ensureCheckpoint runs after a successful verify (B1): it takes the
+// ensureCheckpoint runs on every reconcile and acts once a verify outcome is
+// recorded, passed or failed (B1): it takes the
 // VolumeSnapshot for the just-completed iteration when support is present,
 // records it in status.checkpoint + status.checkpoints, applies retention
 // (GCs the non-kept checkpoints' VolumeSnapshots), and surfaces
@@ -621,8 +622,8 @@ func (r *LoopReconciler) ensureCheckpoint(ctx context.Context, loop *coxv1alpha1
 		if !isAlreadyExists(err) {
 			// A create failure (other than AlreadyExists) is surfaced (I90:
 			// fallbacks surface their failure) via the condition and
-			// requeued; the Loop still Succeeds (B1: a checkpoint failure
-			// does not fail the Loop — the verify succeeded; the durability
+			// requeued; the Loop carries on (B1: a checkpoint failure
+			// does not change the outcome of the verify; the durability
 			// record is best-effort under BestEffort, and under Required the
 			// Loop only got here because support WAS present at start, so a
 			// late create failure is a degrade, surfaced, not a silent skip).

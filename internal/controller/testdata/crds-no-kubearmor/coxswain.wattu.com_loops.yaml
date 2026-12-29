@@ -299,7 +299,7 @@ spec:
                 description: |-
                   checkpoints selects the checkpoint policy (D59, PLAN-BETA B1). An
                   empty value reads as BestEffort (the CRD default): after each
-                  successful verify the operator takes a VolumeSnapshot of the workspace
+                  verify, passed or failed, the operator takes a VolumeSnapshot of the workspace
                   PVC named checkpoint-<loop>-iter-<N> when the cluster can, and
                   otherwise sets CheckpointsAvailable=False and carries on with the A2
                   PVC-resume. Required makes checkpoints mandatory: without a

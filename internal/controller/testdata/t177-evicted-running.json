@@ -1,0 +1,116 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "evict-running"
+  },
+  "status": {
+    "conditions": [
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:05Z",
+        "observedGeneration": 1,
+        "status": "False",
+        "type": "PodReadyToStartContainers"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:20:39Z",
+        "observedGeneration": 1,
+        "status": "True",
+        "type": "Initialized"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:05Z",
+        "observedGeneration": 1,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "Ready"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:21:05Z",
+        "observedGeneration": 1,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "ContainersReady"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-12-29T14:20:39Z",
+        "observedGeneration": 1,
+        "status": "True",
+        "type": "PodScheduled"
+      }
+    ],
+    "containerStatuses": [
+      {
+        "allocatedResources": {
+          "cpu": "10m",
+          "memory": "16Mi"
+        },
+        "containerID": "containerd://32426de3c58c985cc1e5a350ee61417313ad6911d21f5cb74bd14b0de3d03f2a",
+        "image": "docker.io/library/busybox:1.36",
+        "imageID": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "lastState": {},
+        "name": "agent",
+        "ready": false,
+        "resources": {
+          "limits": {
+            "memory": "32Mi"
+          },
+          "requests": {
+            "cpu": "10m",
+            "memory": "16Mi"
+          }
+        },
+        "restartCount": 1,
+        "started": false,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://32426de3c58c985cc1e5a350ee61417313ad6911d21f5cb74bd14b0de3d03f2a",
+            "exitCode": 137,
+            "finishedAt": "2026-12-29T14:21:05Z",
+            "reason": "Error",
+            "startedAt": "2026-12-29T14:20:40Z"
+          }
+        },
+        "user": {
+          "linux": {
+            "gid": 0,
+            "supplementalGroups": [
+              0,
+              10
+            ],
+            "uid": 0
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/t",
+            "name": "tmp"
+          }
+        ]
+      }
+    ],
+    "hostIP": "172.18.0.3",
+    "hostIPs": [
+      {
+        "ip": "172.18.0.3"
+      }
+    ],
+    "message": "Usage of EmptyDir volume \"tmp\" exceeds the limit \"1Mi\". ",
+    "observedGeneration": 1,
+    "phase": "Failed",
+    "podIP": "10.244.69.93",
+    "podIPs": [
+      {
+        "ip": "10.244.69.93"
+      }
+    ],
+    "qosClass": "Burstable",
+    "reason": "Evicted",
+    "startTime": "2026-12-29T14:20:39Z"
+  }
+}

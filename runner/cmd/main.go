@@ -72,13 +72,21 @@
 //     reference runner image has no such file. A file that exists but does not
 //     parse is fatal: an adapter image must never fall back silently to the
 //     built-in engine.
+//   - -prove-enforcement: the lists of the AgentPolicy (exec, files) that
+//     KubeArmor must be shown to enforce (ADR-0017). It is the first step:
+//     before it, the runner reads nothing and starts nothing. Without a proof
+//     inside -prove-enforcement-timeout (default 120s) the runner writes the
+//     reason to the termination log and exits 75. An unknown list exits 2.
+//     Without this flag there is no proof and no wait.
 //   - -selftest: check the image (engine spec, the CLI on PATH, a writable
 //     $HOME and /tmp), print one JSON line, and exit 0 or 1. Used by the agent
 //     image tests (T2); it needs no COX_* environment and runs no model call.
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -184,6 +192,40 @@ func parseCOXPlanMaxBytes(v string) (int, error) {
 	return n, nil
 }
 
+// defaultProofLimit is about four times the longest delay that was measured
+// (ADR-0017). The operator sets the flag.
+const defaultProofLimit = 120 * time.Second
+
+// parseProofLimit reads -prove-enforcement-timeout.
+func parseProofLimit(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, errors.New("must be more than 0")
+	}
+	return d, nil
+}
+
+// proveEnforcement waits for the proof that KubeArmor enforces the lists. Without
+// one, the runner must end with the returned exit code. A stop (the pod is being
+// deleted) gives 0, as a stop before a phase does.
+func proveEnforcement(lists []string, limit time.Duration, terminationLog string) (code int, proven bool) {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	err := runner.ProveEnforcement(ctx, lists, limit, terminationLog)
+	switch {
+	case err == nil:
+		return 0, true
+	case errors.Is(err, context.Canceled):
+		log.Print("runner: stopped before KubeArmor was shown to enforce the policy")
+		return 0, false
+	}
+	log.Printf("runner: %v", err)
+	return runner.ExitNoEnforcementProof, false
+}
+
 func main() {
 	maxSteps := flag.Int("max-steps", 0, "cap on model rounds (0 = the runner default)")
 	engineSpec := flag.String("engine-spec", runner.DefaultEngineSpecPath,
@@ -193,7 +235,29 @@ func main() {
 		"JSON object merged into every chat-completions request body (server tuning knobs)")
 	terminationLog := flag.String("termination-log", "",
 		"path to write the ADR-0004 claim (empty = /dev/termination-log; a failed write blocks the run — T-44)")
+	var proofLists []string
+	flag.Func("prove-enforcement",
+		"lists of the policy (exec, files) that KubeArmor must be shown to enforce before anything starts",
+		func(v string) (err error) {
+			proofLists, err = runner.ParseProofLists(v)
+			return err
+		})
+	proofLimit := defaultProofLimit
+	flag.Func("prove-enforcement-timeout",
+		"how long to wait for that proof (default "+defaultProofLimit.String()+")",
+		func(v string) (err error) {
+			proofLimit, err = parseProofLimit(v)
+			return err
+		})
 	flag.Parse()
+
+	// The first step (ADR-0017): nothing from the repository, the image or a
+	// model is read before it.
+	if len(proofLists) > 0 {
+		if code, proven := proveEnforcement(proofLists, proofLimit, *terminationLog); !proven {
+			os.Exit(code)
+		}
+	}
 
 	engine, engineName, err := loadEngine(*engineSpec)
 	if err != nil {

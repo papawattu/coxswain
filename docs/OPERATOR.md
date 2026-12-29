@@ -1345,9 +1345,11 @@ deduplicated and sorted — and it never contains a deny:
   in `detail`); init containers' records in that pod still count, while the
   verify pod and the proxies do not (D112);
 - KubeArmor process records become `exec`, keeping only the executable's
-  absolute path (the command's arguments are dropped); a path under a
-  writable mount (/workspace, /scratch, /tmp) or not canonical is listed as
-  a comment instead, because the CRD rejects it (R15);
+  absolute path (the command's arguments are dropped). A path that the
+  AgentPolicy refuses is printed as a comment instead, with the reason: it is
+  under a writable mount (/workspace, /scratch, /tmp), has `//`, a `.` or `..`
+  segment or a character that is not allowed, or is longer than 512 characters
+  (R15);
 - KubeArmor file records become `files`: a directory with more than 5
   distinct paths becomes one `dir/` entry (recursive, D113); otherwise
   the exact paths are kept;

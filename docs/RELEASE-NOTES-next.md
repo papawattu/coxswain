@@ -90,7 +90,7 @@ v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at c042607. 
 
 - *Workaround:* before the retry or the rollback, raise `spec.budget.maxWallClock` by more than the waiting time. For a Loop that delivers a pull request, look at `status.budget.activeSeconds` first, because it can already be too high. A number that is too high stays after an upgrade. This comes from the code; no run has tested it.
 
-**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, no PR yet).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In our test a Loop with a limit of 1,000 tokens went from 900 to 5,000.
+**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, no PR yet).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
 
 - *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on main.
 
@@ -98,7 +98,7 @@ v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at c042607. 
 
 KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a new container only after a delay. Until then, the agent can start a program or open a file that the lists do not allow. A command that the model chooses can run in that time. The gap comes back each time the agent container restarts.
 
-- In 22 agent containers the delay was 0.28 s to 1.55 s. In 5 agent containers after a restart in the same pod it was 0.29 s to 3.89 s.
+- For the `exec` list, the delay was 0.28 s to 1.55 s in 22 agent containers. In 5 agent containers after a restart in the same pod it was 0.29 s to 3.89 s. The `files` list was measured only in probe pods.
 - The largest delay that we measured is **30.96 s** in a new container and **29.64 s** after a restart in the same pod. Both are from probe pods that start many processes.
 - These numbers are measurements, not upper limits. They are from one cluster with KubeArmor v1.7.5. The long delays came while KubeArmor wrote many records on the node. We have not proved that this is the cause.
 - The network fence does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
@@ -106,6 +106,8 @@ KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a n
 A design to close this gap exists (ADR-0017, #761). It is not in this release.
 
 ## Upgrade
+
+<!-- DRAFT: true for c042607. Compare Upgrade and Behaviour changes with the diff of the release commit. #762 changes descriptions in the Loop CRD, and the T-191 fix adds a status field. -->
 
 **Apply the whole `install.yaml` (or the chart), not only the new operator image.** [UPGRADE.md](UPGRADE.md) has the details.
 

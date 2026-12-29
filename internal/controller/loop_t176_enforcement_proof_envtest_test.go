@@ -292,6 +292,13 @@ var _ = Describe("T-176: the runner must prove that KubeArmor enforces the polic
 		Entry("another directory with the same beginning", "/coxswain-proof2/"),
 	)
 
+	It("a list that covers the proof path does not hold an image that is not a runner", func() {
+		l := newT176Loop(coxv1alpha1.AgentPolicySpec{Files: []string{"/coxswain-proof/"}},
+			func(_ *LoopReconciler, loop *coxv1alpha1.Loop) { loop.Spec.Agent.Image = s3OtherImg })
+		Expect(t177Cond(l.pass())).To(BeNil())
+		Expect(l.sandbox().Spec.OperatingMode).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
+	})
+
 	It("a paused Loop has no such condition, also when a list covers the proof path", func() {
 		l := newT176Loop(coxv1alpha1.AgentPolicySpec{Files: []string{"/coxswain-proof/"}})
 		loop := l.pass()

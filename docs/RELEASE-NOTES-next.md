@@ -2,7 +2,7 @@
 
 <!-- DRAFT (T-194). NEXT-VERSION and RELEASE-COMMIT are placeholders. Replace them, and rename this file to RELEASE-NOTES-<version>.md, when the orchestrator names the release commit. Search for "DRAFT" before the release: no such comment may stay. -->
 
-Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.10: a delivery could close the pull request of another Loop, and one Loop could stop the operator for all Loops. It gives the agent the output of a failed check, and it keeps more secrets out of the operator log. It has new CRD fields, and all images must be upgraded together: read [Upgrade](#upgrade).
+Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.10: a delivery could close the pull request of another Loop, one Loop could stop the operator for all Loops, and a deleted sandbox pod could end a Loop as `Failed`. It gives the agent the output of a failed check, and it keeps more secrets out of the operator log. It has new CRD fields, and all images must be upgraded together: read [Upgrade](#upgrade).
 
 ## Security
 
@@ -29,6 +29,19 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **Blocked actions were counted more than once.** After the alert relay connected again, it could report old KubeArmor lines again. It no longer does (#718, 879f056). A new line that is identical to an old one is now skipped, so a count can be a little too low.
 
+**A deleted sandbox pod could end a Loop as `Failed`.** This happened when the pod was deleted during a phase, for example by `kubectl drain`. The Loop failed with `SandboxFailed`, or it used one of its three sandbox attempts. Now the Loop waits until the pod is gone and does the phase again in a new pod. No attempt is used, and a Normal Event, `SandboxPodDeleted`, says what happened. If the pod is still there 5 minutes after its deletion time, the Loop fails and the message says what to do (#767, f4d3505).
+
+- *If you stay on v0.3.10:* we have no tested workaround.
+
+**The operator ignored `cox retry` after a malformed claim.** This concerned a Loop that failed with `agent container terminated with a malformed claim`, also after the agent was killed for its memory use. The `cox` command accepted the retry, but nothing happened. The retry now works (#767, f4d3505).
+
+- *A Loop that failed in this way before the upgrade* still cannot be retried. Create it again.
+
+**`cox retry` and a rollback counted the time that the Loop was finished.** With `maxWallClock: 1h` and a wait of 3 hours, the Loop was Paused or Failed at once. This time no longer counts (#770, 31e98ec).
+
+- *If you stay on v0.3.10:* before the retry or the rollback, raise `spec.budget.maxWallClock` by more than the waiting time. For a Loop that delivers a pull request, look at `status.budget.activeSeconds` first, because it can already be too high. This comes from the code; no run has tested it.
+- *After the upgrade:* an `activeSeconds` that is already too high stays.
+
 ## Highlights
 
 **For the person writing a Loop**
@@ -45,52 +58,40 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **Checkpoints and learn mode**
 
-- The cleanup of old checkpoints keeps a checkpoint that a fork has marked as needed (#744, 63a8aa9).
+- The cleanup of old checkpoints keeps a checkpoint that a fork has marked as needed (#744, 63a8aa9). A fork that still waits for its checkpoint protects it too, also when the source Loop is deleted (#762, 27ce947).
 - `kubectl cox policy suggest` says "at least N time(s)" when records were dropped, and N is no longer too low (#750, 44c7e0c).
+- `kubectl cox policy suggest` leaves out file paths that the AgentPolicy refuses, and shows them as a comment. Before, one such path made the cluster refuse the whole policy (#764, 4d04eae).
+
+**Commands say when they cannot work** (#771, 629aa9a)
+
+- `kubectl cox redeliver` refuses a Loop whose delivery did not fail, and says what to do. For a new review round, create a new Loop with the same name.
+- When the operator ignores a redeliver request, it writes a Warning Event, `RedeliverIgnored`.
+- `kubectl cox resume` without a higher limit is refused for every limit, also `maxCostUsd`, and the Event names the limit.
 
 **Documentation**
 
 - The [QUICKSTART](QUICKSTART.md) was run on a new cluster, command by command, and corrected (#725, 2931c4a; #748, d33d127). The [proof](QUICKSTART-PROOF.md) has the output.
 - The dogfood sample and its procedure work as written (#714, 9af4ee9).
-- [OPERATOR.md](OPERATOR.md) says when KubeArmor starts to enforce the `exec` list (#757, 1d198e3).
+- [OPERATOR.md](OPERATOR.md) says when KubeArmor starts to enforce the `exec` and `files` lists (#757, 1d198e3; #759, dedc9b2).
 
 The full list of changes is on the [compare page](https://github.com/papawattu/coxswain/compare/v0.3.10...NEXT-VERSION).
 
-<!-- DRAFT BLOCK, START: approved, but NOT merged on 2026-12-29. Move a line out of this block only after its PR is merged, and add the commit hash. If a PR is not in the release commit, delete its line. Delete the block before the release. -->
+<!-- DRAFT BLOCK, START: NOT merged on 2026-12-29. Move this out only after the PR is merged, and add the commit hash. If it is not in the release commit, delete it. Delete the block before the release. -->
 
-> **DRAFT: approved but not merged. Nothing in this block is in the release yet.**
+> **DRAFT: not merged. Nothing in this block is in the release yet.**
 >
-> *Fixes that a user can see*
->
-> - #767: a deleted sandbox pod no longer fails the Loop, and `cox retry` works after a missing claim. When merged: move the two T-183 entries from "Known defects" to "Fixed defects of v0.3.10".
-> - #770: the time that a Loop was finished is not active time. When merged: move the T-189 entry in the same way.
-> - #766: a path with `..` no longer makes a directory entry in the learn summary that is too wide. v0.3.10 does not have this defect; it came with #752. The release waits for this PR, and it merges after #764.
-> - #764: `cox policy suggest` leaves out file paths that the AgentPolicy refuses. Before, one such path made the cluster refuse the whole policy.
-> - #762: a fork that still waits for its checkpoint protects it from both cleanups.
-> - #771: `cox redeliver` refuses when it cannot work and says why. An ignored request gives a Warning Event, `RedeliverIgnored`. `cox resume` names the limit that is still exceeded, also for `maxCostUsd`.
-> - #759: OPERATOR.md gives the measured times for the `exec` and `files` lists. When merged: link that section from "Known limit".
->
-> *Only if #770 and the T-191 fix are both in the release*
->
-> - What `maxWallClock` counts: The time counts, except when the Loop is paused, finished, waits for an approval, or waits for you to repair its configuration. While the Loop waits for the Judge or for its delivery, the limit does not stop it.
->
-> *Tests, tools and design only; these get no line in the notes:* #758, #760, #761, #763, #765, #768, #769.
+> - #773 (T-191): a hold for a wrong configuration stops the agent, and the time after that does not count. When merged:
+>   - move the T-191 entry from "Known defect" to "Fixed defects of v0.3.10";
+>   - add `status.configurationHold` to the table of new CRD fields, and "a hold stops the agent after one minute" to "Behaviour changes";
+>   - use this text for what `maxWallClock` counts: The time counts, except when the Loop is paused, finished, waits for an approval, or waits for you to repair its configuration. While the Loop waits for the Judge or for its delivery, the limit does not stop it.
 
 <!-- DRAFT BLOCK, END -->
 
-## Known defects
+## Known defect
 
-v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at c042607. Check each entry against the release commit. -->
+v0.3.10 has this defect too. <!-- DRAFT: true for the main branch at 629aa9a. Check it against the release commit. -->
 
-**A deleted sandbox pod can end a Loop as `Failed` (T-183, fix in #767).** This can happen when the pod is deleted during a phase, for example by `kubectl drain`. The Loop fails with `SandboxFailed`, or it uses one of its three sandbox attempts. We have no tested workaround.
-
-**The operator ignores `cox retry` after a malformed claim (T-183, fix in #767).** This concerns a Loop that failed with `agent container terminated with a malformed claim`, also after the agent was killed for its memory use. The `cox` command accepts the retry, but nothing happens. Create the Loop again. This is also necessary after the upgrade to a version with the fix, for a Loop that failed before it.
-
-**`cox retry` and a rollback count the time that the Loop was finished (T-189, fix in #770).** With `maxWallClock: 1h` and a wait of 3 hours, the Loop is Paused or Failed at once.
-
-- *Workaround:* before the retry or the rollback, raise `spec.budget.maxWallClock` by more than the waiting time. For a Loop that delivers a pull request, look at `status.budget.activeSeconds` first, because it can already be too high. A number that is too high stays after an upgrade. This comes from the code; no run has tested it.
-
-**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, no PR yet).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
+**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, fix in #773).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
 
 - *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on main.
 
@@ -103,11 +104,11 @@ KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a n
 - These numbers are measurements, not upper limits. They are from one cluster with KubeArmor v1.7.5. The long delays came while KubeArmor wrote many records on the node. We have not proved that this is the cause.
 - The network fence does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
 
-A design to close this gap exists (ADR-0017, #761). It is not in this release.
+[OPERATOR.md](OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements. A design to close this gap exists ([ADR-0017](adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release.
 
 ## Upgrade
 
-<!-- DRAFT: true for c042607. Compare Upgrade and Behaviour changes with the diff of the release commit. #762 changes descriptions in the Loop CRD, and the T-191 fix adds a status field. -->
+<!-- DRAFT: true for 629aa9a. Compare Upgrade and Behaviour changes with the diff of the release commit. The T-191 fix (#773) adds a status field. -->
 
 **Apply the whole `install.yaml` (or the chart), not only the new operator image.** [UPGRADE.md](UPGRADE.md) has the details.
 
@@ -132,6 +133,8 @@ A design to close this gap exists (ADR-0017, #761). It is not in this release.
 - **A fork from a snapshot without the label of the source Loop is refused** (#734). Checkpoints that Coxswain took have the label.
 - **The egress proxy answers 403 to a host longer than 253 bytes**, also when the host is in the allowlist (#731).
 - **Every container that Coxswain creates now declares CPU and memory** (#711). In a namespace with a quota, look at the table in [UPGRADE.md](UPGRADE.md).
+- **A sandbox pod that stays in deletion for 5 minutes fails the Loop**, if its agent has ended without a usable claim (#767).
+- **`cox resume` is refused at exactly the token or time limit.** Before, the Loop resumed and paused again at once (#771).
 - **A very large learn summary is incomplete**, and `cox policy suggest` says so. The summary of a finished Loop leaves the operator's memory after 60 seconds; the saved ConfigMap stays (#741).
 
 ## Tested

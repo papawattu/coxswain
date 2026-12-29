@@ -8,6 +8,7 @@ package memkey
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 )
 
 // KeyHashLen is the length (hex chars) of the URL hash in the PVC name. 12
@@ -63,3 +64,14 @@ func PVCName(gitURL string) string {
 // materialises the PVC contents there, and the runner reads it into its
 // prompt (ADR-0004: the .coxswain dir is operator-owned).
 const MemoryDirName = "memory"
+
+// TempPrefix begins the name of a temporary file in the memory dir. A writer
+// writes a lesson to such a file and then renames it, so a file with the name of
+// a lesson is always complete.
+const TempPrefix = ".tmp-"
+
+// IsTempFile reports whether name is a temporary file of a writer, not a lesson.
+// "<sha256>.txt.tmp" is the name that an older `cox memory import` uses.
+func IsTempFile(name string) bool {
+	return strings.HasPrefix(name, TempPrefix) || strings.HasSuffix(name, ".txt.tmp")
+}

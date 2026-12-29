@@ -1159,6 +1159,8 @@ and `Delivered` (draft PR on the sandbox repo). Evidence:
   - the KubeArmor audit emits the Block alert: `Enforcer: BPFLSM`, `Action:
     Block`, `Result: "Permission denied"`, `Operation: Network`, `Resource:
     github.com` (see `karmor-dns-fence-block.txt` / `karmor-dns-fence-logs.json`)
+  - since T-204 KubeArmor is the second layer here: the Loop's DNS forwarder refuses every
+    name that is not on its list, with or without KubeArmor
   - **allowed control**: `getent hosts <loop>-proxy.<ns>.svc` → resolves to the
     model proxy's ClusterIP, **exit 0** (the in-fence name resolves)
   This is the KubeArmor DNS fence — **not** an exec-deny: agent exec is
@@ -1198,8 +1200,9 @@ blocked-egress and egress-proxy SNI logs) is under
 - **`PolicyEnforced` is the KubeArmor-enforced DNS/network fence, not an
   exec-deny:** the operator's KubeArmorPolicy for the agent is `action: Block`
   (default-deny) with a DNS Allow for **only** `<loop>-proxy.<ns>.svc` +
-  `model-endpoint`. The eBPF engine (BPF-LSM) enforces that fence: a direct DNS
-  lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
+  `model-endpoint`. The eBPF engine (BPF-LSM) enforces that fence, and since T-204 the
+  Loop's DNS forwarder, which does not need KubeArmor, refuses every name that is not on
+  its own list: a direct DNS lookup for a non-allowlisted name (e.g. `github.com`) is **blocked**
   (`getent`/`curl` fail, and the KubeArmor audit emits an `Action: Block` /
   `Result: "Permission denied"` alert for `Operation: Network`). Agent **exec**
   is **unrestricted by design** — the policy has no exec-deny rule, so a

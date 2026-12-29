@@ -60,7 +60,7 @@ const (
 	// DNSAllow is the platform-minimum DNS allow for a sandbox container:
 	// udp+tcp DNS so the container can resolve the proxy Service FQDNs via
 	// the per-Loop DNS forwarder (I284 part 2 / D146 (a) — the forwarder
-	// records and forwards to kube-dns; the agent's direct kube-dns path is
+	// records every query and answers only the names of its list; the agent's direct kube-dns path is
 	// fenced off by the netpol). (D33: the proxy is a separate pod, not a
 	// sidecar — the agent reaches it via <loop>-proxy.<ns>.svc, which
 	// requires DNS resolution.)

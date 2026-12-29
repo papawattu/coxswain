@@ -69,7 +69,7 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 **Documentation**
 
 - The [QUICKSTART](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/QUICKSTART.md) was run on a new cluster, command by command, and corrected (#725, 2931c4a; #748, d33d127). The [proof](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/QUICKSTART-PROOF.md) has the output.
-- The dogfood sample and its procedure work as written (#714, 9af4ee9).
+- The dogfood sample and its procedure were corrected (#714, 9af4ee9). One fault is left: the sample sets no delivery, so the Loop succeeds and opens no pull request. Add `spec.delivery` with `mode: PullRequest` and `draft: true` before you apply it.
 - [OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md) says when KubeArmor starts to enforce the `exec` and `files` lists (#757, 1d198e3; #759, dedc9b2).
 
 The full list of changes is on the [compare page](https://github.com/papawattu/coxswain/compare/v0.3.10...v0.3.11).

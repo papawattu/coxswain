@@ -36,6 +36,9 @@ in that time. So pause the Loops first.
    `kubectl get nodes -l kubearmor.io/enforcer=bpf`. Remove the label from each
    node that has no `kubearmor-bpf-...` pod:
    `kubectl label node <node> kubearmor.io/enforcer-`.
+   **Do this again after each restart of the KubeArmor operator,** also when its
+   pod moves to another node. In our test the label was back after 7 seconds.
+   Without a restart it stayed away.
 7. Start the Loops again: `kubectl cox resume <loop> -n <namespace>`.
 
 On kernel 6.1 a stop of the KubeArmor agent can hang and block the node until a

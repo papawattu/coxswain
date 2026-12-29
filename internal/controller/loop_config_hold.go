@@ -43,7 +43,7 @@ const configHoldGrace = time.Minute
 // holdForConfiguration records why the Loop is held, stops the agent when the hold has
 // lasted for the grace, and writes the status.
 func (r *LoopReconciler) holdForConfiguration(ctx context.Context, loop *coxv1alpha1.Loop, condition, reason, message string, grace time.Duration) error {
-	if !loop.DeletionTimestamp.IsZero() || loopPaused(loop) || isTerminalPhase(loop.Status.Phase) {
+	if loopPaused(loop) || isTerminalPhase(loop.Status.Phase) {
 		// No agent works and the clock is stopped, so there is no hold to record.
 		setCondition(loop, condition, metav1.ConditionFalse, reason, message)
 		if grace == 0 {

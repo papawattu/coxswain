@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -333,6 +334,7 @@ var _ = Describe("T-191: the time of a hold for a wrong configuration is not act
 			hold.breakIt(l)
 			for _, d := range []time.Duration{0, time.Minute, 3 * time.Hour} {
 				loop = l.pass("paused and held", d)
+				Expect(loop.Status.ConfigurationHold).To(BeNil(), "the clock is stopped by the pause")
 				Expect(conditionFalseAny(loop, hold.condition)).To(BeTrue(), "control: the Loop is held")
 				Expect(loop.Status.Phase).To(Equal(coxv1alpha1.LoopPhasePaused))
 				Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended), "the agent stays stopped")
@@ -462,6 +464,57 @@ var _ = Describe("T-191: the time of a hold for a wrong configuration is not act
 		missingSecret.repair(l)
 		loop := l.pass("repaired", time.Hour)
 		Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3070))
+	})
+
+	It("an invalid policy stops the agent also when the status write fails", func() {
+		l := newT191Loop("policy/failed write", invalidPolicy, pauseAtOneHour)
+		l.work()
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		l.r.Client = interceptor.NewClient(direct, interceptor.Funcs{
+			SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return apierrors.NewInternalError(errors.New("boom"))
+			},
+		})
+		invalidPolicy.breakIt(l)
+		l.pass("status write fails", 0)
+		Expect(l.sandbox()).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended))
+	})
+
+	It("a finished Loop records no hold and gains no time", func() {
+		l := newT191Loop("Secret/finished", missingSecret, pauseAtOneHour)
+		l.work()
+		loop := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, l.key, loop)).To(Succeed())
+		loop.Status.Phase = coxv1alpha1.LoopPhaseFailed
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		missingSecret.breakIt(l)
+		l.pass("held", time.Hour)
+		loop = l.pass("held", time.Hour)
+		Expect(l.condition(missingSecret.condition).Status).To(Equal(metav1.ConditionFalse), "control")
+		Expect(loop.Status.ConfigurationHold).To(BeNil())
+		Expect(loop.Status.Budget.ActiveSeconds).To(BeEquivalentTo(3000))
+	})
+
+	It("a Secret that is missing after a read error still gives its Warning", func() {
+		l := newT191Loop("Secret/Warning", missingSecret, pauseAtOneHour)
+		l.work()
+		recorder := record.NewFakeRecorder(64)
+		l.r.Recorder = recorder
+		loop := &coxv1alpha1.Loop{}
+		Expect(k8sClient.Get(ctx, l.key, loop)).To(Succeed())
+		setCondition(loop, coxv1alpha1.SecretsUsableCondition, metav1.ConditionUnknown, coxv1alpha1.SecretsUsableReasonSecretReadFailed, "boom")
+		Expect(k8sClient.Status().Update(ctx, loop)).To(Succeed())
+		missingSecret.breakIt(l)
+		l.pass("held", 0)
+		l.pass("held", time.Second)
+		warnings := 0
+		for len(recorder.Events) > 0 {
+			if strings.Contains(<-recorder.Events, coxv1alpha1.SecretsUsableReasonSecretNotFound) {
+				warnings++
+			}
+		}
+		Expect(warnings).To(Equal(1))
 	})
 
 	DescribeTable("the pod that the operator stops gives no Event and uses no attempt",

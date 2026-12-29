@@ -1,8 +1,9 @@
 # The agent starts only after KubeArmor enforces its policy
 
-**Status:** accepted (PR 758), not built yet. P1. The design is ADR-0017 (PR 761);
-the build tasks are T-175 to T-179. It does not hold the next release; the release
-notes name the limit.
+**Status:** accepted (PR 758), in work. P1. The design is ADR-0017 (PR 761).
+On `main`: T-175 (#781), T-177 (#782) and T-178 (#780). Nothing turns the proof on
+yet: T-176 (the agent pod) and T-179 (the kind runs) are open. v0.3.11 has the gap,
+and its release notes name it.
 **Origin:** T-166, T-170 and T-172, measured on 2026-12-28. Design: T-172.
 
 ## Problem

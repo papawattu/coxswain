@@ -338,7 +338,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   guardrailed sample (or render the RoleBinding/labels from the install), so a
   guarded run following the documented procedure does not hold at Pending.
 - **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
-  (`9af4ee9`), not yet in a release. The
+  (`9af4ee9`), released in v0.3.11. The
   sample has the RoleBinding, and `docs/DOGFOOD.md` §1.1 has the step for the Secret labels.
   As filed on 2026-12-18: open —
   workaround applied in the run (RoleBinding + labels,
@@ -362,7 +362,7 @@ builder's capture dir and is cited in the T-113 done-mail.
 - **Proposed fix:** declare default resources on the operator-managed Job pods
   (clone, deliver), or ship a count-only quota in the sample — owner decision.
 - **Status:** fixed on `main` (2026-12-27): T-129 merged as #711 (`a200649`),
-  not yet in a release. Every container that the operator and the `cox` CLI
+  released in v0.3.11. Every container that the operator and the `cox` CLI
   create declares CPU and memory; `docs/UPGRADE.md` lists the values.
   As filed on 2026-12-18: open (P1) — workaround applied in the run (quota merge-patched to
   drop the four cpu/mem keys; quota before/after in the capture); the operator
@@ -386,7 +386,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   operator to worker nodes with `--loop-node-selector` where such a label
   exists.
 - **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
-  (`9af4ee9`), not yet in a release.
+  (`9af4ee9`), released in v0.3.11.
   Coxswain does not install KubeArmor, so the fix is in the procedure: `docs/DOGFOOD.md` §1.1 step 1 checks that
   KubeArmor is ready on every node, and gives the toleration for kind-ref.
   As filed on 2026-12-18: open (P1) —
@@ -412,7 +412,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   (and name the gate in the procedure), so a guarded run holds for owner plan
   approval by default; document that Auto mode deliberately skips the gate.
 - **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
-  (`9af4ee9`), not yet in a release. The sample sets
+  (`9af4ee9`), released in v0.3.11. The sample sets
   `spec.approval.mode: Manual`, and `docs/DOGFOOD.md` §1 says what Auto skips.
   As filed on 2026-12-18: open (P1-equivalent
   guardrail gap) — workaround applied in the
@@ -444,7 +444,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   goal that must add tests; a goal text that requires test changes cannot run
   under the default Go preset as written.
 - **Status:** fixed on `main` (2026-12-28): T-130 merged as #714
-  (`9af4ee9`), not yet in a release. The
+  (`9af4ee9`), released in v0.3.11. The
   sample and `docs/DOGFOOD.md` say when to use `verify.preset: none` and what is lost.
   As filed on 2026-12-18: open —
   workaround applied in the run (run 2 applied with
@@ -466,7 +466,7 @@ builder's capture dir and is cited in the T-113 done-mail.
   the kind-ref setup (or in the procedure's cluster prep), or state the
   checkpoint limitation in the procedure for local-path clusters.
 - **Status:** documented on `main` (2026-12-28): T-130 merged as #714
-  (`9af4ee9`), not yet in a release. `docs/DOGFOOD.md` §1.1
+  (`9af4ee9`), released in v0.3.11. `docs/DOGFOOD.md` §1.1
   "Checkpoints" says that checkpoints need a VolumeSnapshotClass and that
   local-path has none. kind-ref itself is unchanged.
   As filed on 2026-12-18: open (P2) — the run namespace is disposable (cleanup deletes it)
@@ -536,8 +536,9 @@ builder's capture dir and is cited in the T-113 done-mail.
   be compatible with the verify image's Go until (1) lands.
 - **Status:** part (a) fixed (2026-12-21): T-118 merged as #700 (`7b76769`),
   released in v0.3.10. Part (b) fixed on `main` (2026-12-27): T-119 merged as
-  #712 (`ab89e36`), not yet in a release. The live-model proof of both parts is
-  T-120. As filed on 2026-12-18: open (P1) —
+  #712 (`ab89e36`), released in v0.3.11. T-120 ran
+  the same goal again on kind-ref with the release commit (2026-12-29): the Loop
+  Succeeded on its third attempt. As filed on 2026-12-18: open (P1) —
   blocks A0 goal-1 delivery on the default Go path (a Go goal on this repo cannot pass check-0 unless the agent independently
   discovers and lowers the go directive, which the run's model demonstrably
   could not across 3 iterations). Does not block the NEXT dogfood run in the
@@ -581,7 +582,7 @@ Evidence: `.samples/t131/README.md` (not committed).
   limit in the tool output; (2) make the limit configurable, with a default that
   a cold build of this repo fits in; (3) name `OOMKilled` in the Loop's
   `Failed` message when the pod status has it.
-- **Status:** fixed on `main`, not yet in a release. The time limit
+- **Status:** fixed on `main`, released in v0.3.11. The time limit
   (2026-12-27): T-133 merged as #723 (`e04f5e5`); the default is 300 s,
   `spec.loop.shellTimeoutSeconds` changes it, and the tool output names the limit.
   The memory kill (2026-12-28): T-134 merged as #728

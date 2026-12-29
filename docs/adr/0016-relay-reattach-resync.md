@@ -1,6 +1,7 @@
 # ADR 0016: alert relay re-attach resync — a re-read containing the last accepted line proves the gap is covered
 
-**Status:** proposed (2026-12-12, T-65 finding by builder-1; **amended 2026-12-12** for the T-67 design question 1874a75228: the Holder's never-cleared Gap is the second latch layer); owner/orchestrator to accept
+**Status:** built: T-67, #638, `9e7bbc3`; T-128 (#718) and T-135 (#726) changed the
+dedup rule. Proposed (2026-12-12, T-65 finding by builder-1; **amended 2026-12-12** for the T-67 design question 1874a75228: the Holder's never-cleared Gap is the second latch layer); owner/orchestrator to accept
 
 **Context**
 

@@ -541,6 +541,25 @@ func TestLearnSummaryCompactEndsForAnyTarget(t *testing.T) {
 	}
 }
 
+// TestLearnSummaryDotDotIsNotAChild (T-182): "/opt/../etc/shadow" is not in
+// /opt. The agent used five files in /opt, which is not a busy directory, so the
+// summary must not hold the wider "/opt/".
+func TestLearnSummaryDotDotIsNotAChild(t *testing.T) {
+	var recs []alerts.Record
+	for _, target := range []string{"/opt/a", "/opt/b", "/opt/c", "/opt/d", "/opt/e", "/opt/../etc/shadow"} {
+		recs = append(recs, alerts.Record{
+			Time: "2026-12-29T00:00:00Z", Loop: "l", Namespace: "ns", Source: alerts.SourceKubeArmor,
+			Target: target, Detail: "operation=File, pod=l-sandbox", Count: 1,
+		})
+	}
+	out, _ := compactLearnFileRecords(recs, "l")
+	for _, rec := range out {
+		if strings.HasSuffix(rec.Target, "/") {
+			t.Errorf("the summary holds the directory %q (count %d), but the agent used only 5 files in /opt and /etc/shadow", rec.Target, rec.Count)
+		}
+	}
+}
+
 // TestLearnSummaryForgetClearsNameTaken covers the #439 leftover: a deleted
 // Loop's name-taken UID must leave loopNameTakenSummaryEvents, or a NEW Loop
 // that reuses... (UIDs never reuse, so the real cost is the map living on —

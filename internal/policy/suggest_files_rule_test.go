@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -31,8 +32,8 @@ import (
 	"github.com/papawattu/coxswain/internal/alerts"
 )
 
-// crdFilesList is what the AgentPolicy CRD says about spec.files.
-type crdFilesList struct {
+// crdList is what the AgentPolicy CRD says about one list of the spec.
+type crdList struct {
 	Items struct {
 		MaxLength int `json:"maxLength"`
 	} `json:"items"`
@@ -41,8 +42,8 @@ type crdFilesList struct {
 	} `json:"x-kubernetes-validations"`
 }
 
-// loadCRDFilesList reads spec.files from the generated CRD.
-func loadCRDFilesList(t *testing.T) crdFilesList {
+// loadCRDList reads one list of the spec, for example "files", from the generated CRD.
+func loadCRDList(t *testing.T, key string) crdList {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "coxswain.wattu.com_agentpolicies.yaml"))
 	if err != nil {
@@ -55,9 +56,7 @@ func loadCRDFilesList(t *testing.T) crdFilesList {
 					OpenAPIV3Schema struct {
 						Properties struct {
 							Spec struct {
-								Properties struct {
-									Files crdFilesList `json:"files"`
-								} `json:"properties"`
+								Properties map[string]json.RawMessage `json:"properties"`
 							} `json:"spec"`
 						} `json:"properties"`
 					} `json:"openAPIV3Schema"`
@@ -71,16 +70,19 @@ func loadCRDFilesList(t *testing.T) crdFilesList {
 	if len(crd.Spec.Versions) != 1 {
 		t.Fatalf("%d versions in the CRD, want 1", len(crd.Spec.Versions))
 	}
-	files := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.Files
-	if len(files.Validations) == 0 || files.Items.MaxLength == 0 {
-		t.Fatalf("no rule or no length limit for spec.files: %+v", files)
+	var list crdList
+	if err := json.Unmarshal(crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties[key], &list); err != nil {
+		t.Fatalf("spec.%s: %v", key, err)
 	}
-	return files
+	if len(list.Validations) == 0 || list.Items.MaxLength == 0 {
+		t.Fatalf("no rule or no length limit for spec.%s: %+v", key, list)
+	}
+	return list
 }
 
-// accepts returns the CRD's own answer for one files entry: its CEL rules and
+// accepts returns the CRD's own answer for one entry of the list: its CEL rules and
 // its length limit, which counts characters.
-func (c crdFilesList) accepts(t *testing.T) func(string) bool {
+func (c crdList) accepts(t *testing.T) func(string) bool {
 	t.Helper()
 	env, err := cel.NewEnv(cel.Variable("self", cel.ListType(cel.StringType)))
 	if err != nil {
@@ -115,11 +117,22 @@ func (c crdFilesList) accepts(t *testing.T) func(string) bool {
 	}
 }
 
-// TestFileRefusalMatchesTheCRDRule (T-174): the filter and the CRD give the same
-// answer. The texts to try come from the CRD rule, so a new clause in the rule
-// gets its cases without a change here.
+// TestFileRefusalMatchesTheCRDRule (T-174) and TestExecRefusalMatchesTheCRDRule
+// (T-186): the filter and the CRD give the same answer.
 func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
-	list := loadCRDFilesList(t)
+	refusalMatchesTheCRDRule(t, "files", 7, fileRefusal)
+}
+
+func TestExecRefusalMatchesTheCRDRule(t *testing.T) {
+	refusalMatchesTheCRDRule(t, "exec", 11, execRefusal)
+}
+
+// refusalMatchesTheCRDRule compares refusal with the CRD's answer for the list
+// key. The texts to try come from the CRD rule, so a new clause in the rule gets
+// its cases without a change here. The rule must have at least minParts texts.
+func refusalMatchesTheCRDRule(t *testing.T, key string, minParts int, refusal func(string) string) {
+	t.Helper()
+	list := loadCRDList(t, key)
 	accepts := list.accepts(t)
 
 	var parts []string
@@ -128,7 +141,7 @@ func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
 			parts = append(parts, m[1])
 		}
 	}
-	if len(parts) < 7 {
+	if len(parts) < minParts {
 		t.Fatalf("only %d texts in the rule: %q", len(parts), parts)
 	}
 	const randomCases = 20000
@@ -145,6 +158,9 @@ func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(174, 1))
 	pieces := append(slices.Clone(parts), "/", "a", ".", "..", "é", "\t")
+	for range 5 { // enough paths that the CRD accepts
+		pieces = append(pieces, "a", "/a")
+	}
 	for range randomCases {
 		p := "/"
 		for range 1 + rng.IntN(5) {
@@ -156,8 +172,8 @@ func TestFileRefusalMatchesTheCRDRule(t *testing.T) {
 	accepted, refused := 0, 0
 	for _, p := range cases {
 		want := accepts(p)
-		if reason := fileRefusal(p); (reason == "") != want {
-			t.Fatalf("fileRefusal(%.80q) = %q, but the CRD accepts it: %t", p, reason, want)
+		if reason := refusal(p); (reason == "") != want {
+			t.Fatalf("%s: refusal(%.80q) = %q, but the CRD accepts it: %t", key, p, reason, want)
 		}
 		if want {
 			accepted++

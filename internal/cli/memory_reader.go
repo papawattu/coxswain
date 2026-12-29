@@ -58,8 +58,8 @@ func (p *peekMemoryReader) Read(ctx context.Context, pvcName string) (string, bo
 }
 
 // memoryReadScript is the read pod's script (one file per block, the file
-// name as a header).
-const memoryReadScript = `if [ -z "$(find /memory -mindepth 1 -maxdepth 1 -type f 2>/dev/null)" ]; then exit 0; fi; find /memory -mindepth 1 -maxdepth 1 -type f | sort | while IFS= read -r f; do echo "-- ${f#/memory/}:"; cat "$f"; echo; done 2>&1 || { echo memory-read-failed-exit-$? >&2; exit 1; }`
+// name as a header). It leaves out the temporary files (memkey.IsTempFile).
+const memoryReadScript = `if [ -z "$(find /memory -mindepth 1 -maxdepth 1 -type f ! -name '.tmp-*' ! -name '*.txt.tmp' 2>/dev/null)" ]; then exit 0; fi; find /memory -mindepth 1 -maxdepth 1 -type f ! -name '.tmp-*' ! -name '*.txt.tmp' | sort | while IFS= read -r f; do echo "-- ${f#/memory/}:"; cat "$f"; echo; done 2>&1 || { echo memory-read-failed-exit-$? >&2; exit 1; }`
 
 // memoryPodImage is the pods' image, pinned (a floating tag would run
 // whatever the registry serves against the memory PVC). The same image the

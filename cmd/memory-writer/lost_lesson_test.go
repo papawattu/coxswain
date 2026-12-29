@@ -31,6 +31,14 @@ func putFile(t *testing.T, dir, name, text string) string {
 	return path
 }
 
+// noSync leaves out the wait for the disk in a spec with thousands of writes.
+func noSync(t *testing.T) {
+	t.Helper()
+	orig := syncFile
+	syncFile = func(*os.File) error { return nil }
+	t.Cleanup(func() { syncFile = orig })
+}
+
 func exists(t *testing.T, path string) bool {
 	t.Helper()
 	_, err := os.Lstat(path)
@@ -138,6 +146,7 @@ func TestT198WriteReplacesADamagedFileOfTheSameLesson(t *testing.T) {
 
 // Every lesson file is complete from the moment that it has its name.
 func TestT198ALessonFileIsNeverPartlyWritten(t *testing.T) {
+	noSync(t)
 	dir := t.TempDir()
 	var stop atomic.Bool
 	type result struct{ reads, partial int }
@@ -181,6 +190,7 @@ func TestT198ALessonFileIsNeverPartlyWritten(t *testing.T) {
 
 // Two writers on one memory: one writes, the other re-screens without a pause.
 func TestT198TwoWritersKeepEveryLesson(t *testing.T) {
+	noSync(t)
 	const rounds = 400
 	lost, deleted := 0, 0
 	for round := range rounds {

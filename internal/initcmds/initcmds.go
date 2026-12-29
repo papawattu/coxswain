@@ -26,6 +26,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+
+	"github.com/papawattu/coxswain/pkg/memkey"
 )
 
 // PhaseInitValues is what the operator passes to the phase-init container:
@@ -176,6 +179,9 @@ func ApplyMemoryCopyIn(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("memory-copy-in: read %s: %w", src, err)
 	}
+	// T-198: a temporary file of a writer is not a lesson, and it can go away
+	// during the copy.
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return memkey.IsTempFile(e.Name()) })
 	if len(entries) == 0 {
 		// A fresh repo: no lessons yet. Leave NO dest dir at all.
 		return nil

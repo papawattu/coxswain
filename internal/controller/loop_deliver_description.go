@@ -895,14 +895,14 @@ func oneLine(s string) string {
 // status agree on the value, and a later reconcile does not re-measure the
 // same interval (the stamp is already current).
 //
-// It is a no-op only when the Loop is Paused (applyBudgetStep stops the
-// clock in Paused, and a Paused Loop cannot be Succeeded — deliveryExpected
-// requires Phase == Succeeded — so this path never sees one; the guard is
-// here to mirror applyBudgetStep's shape). It is NOT gated on
+// It is a no-op when the Loop is Paused or finished, as in applyBudgetStep. A
+// finished Loop with a delivery comes here on every pass, and again after a
+// redeliver, so without the guard it would gain active time for ever (T-189).
+// The first body is rendered while the Loop is held at Verifying (P5f). It is NOT gated on
 // spec.budget.maxWallClock: the wall clock is always accumulated (I95, the
 // cap only decides enforcement, not recording).
 func refreshDeliverDescriptionBudget(loop *coxv1alpha1.Loop) {
-	if loopPaused(loop) {
+	if loopPaused(loop) || isTerminalPhase(loop.Status.Phase) {
 		return
 	}
 	if loop.Status.Budget == nil || loop.Status.Budget.LastActiveStamp == nil {

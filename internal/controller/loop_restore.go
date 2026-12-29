@@ -1202,6 +1202,7 @@ func (r *LoopReconciler) b2ApplyRestoreStep(ctx context.Context, loop *coxv1alph
 			// Dropping it here also stops a delivery queued before the rollback:
 			// the restore step runs before ensureDeliverAndSettle in this pass.
 			pinCleared := clearVerifyPinAtRestore(loop)
+			restartWallClock(loop, r.operatorNow())
 			resetAfterRollback(loop, target.iteration, pin)
 			// F48g: a completed restore ends the sandbox-failure episode (the
 			// rollback's PVC is gone and is recreated from the snapshot), so the

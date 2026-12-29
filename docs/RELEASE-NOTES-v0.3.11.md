@@ -1,15 +1,13 @@
-# Release notes: NEXT-VERSION
+# Release notes: v0.3.11
 
-<!-- DRAFT (T-194). NEXT-VERSION and RELEASE-COMMIT are placeholders. Replace them, and rename this file to RELEASE-NOTES-<version>.md, when the orchestrator names the release commit. Search for "DRAFT" before the release: no such comment may stay. -->
-
-Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.10: a delivery could close the pull request of another Loop, one Loop could stop the operator for all Loops, and a deleted sandbox pod could end a Loop as `Failed`. It gives the agent the output of a failed check, and it keeps more secrets out of the operator log. It has new CRD fields, and all images must be upgraded together: read [Upgrade](#upgrade).
+Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.10: a delivery could close the pull request of another Loop, one Loop could stop the operator for all Loops, and a deleted sandbox pod could end a Loop as `Failed`. It gives the agent the output of a failed check, and it keeps more secrets out of the operator log. It has new CRD fields, and all images must be upgraded together: read "Upgrade" below.
 
 ## Security
 
 **v0.3.10 and earlier can log passwords from command lines.** The operator writes the commands that KubeArmor reports to its log. The value of an argument such as `--password VALUE` was written in full. The operator log, the learn summary and the `PolicyBlocked` condition now show `[REDACTED]` for `--password`, `--passwd`, `--token`, `--access-token`, `--auth-token`, `--api-key`, `--secret` and `--client-secret` (#753, a1d0931).
 
 - **What to do:** if other people can read the operator log, change every password or token that was given to a command in this way. Logs from before the upgrade keep the old text.
-- **What it does not find:** for example short arguments such as `-p VALUE`, and some forms with quotes. The log of KubeArmor itself still has the full command line. [OPERATOR.md](OPERATOR.md) lists the forms (#756, c042607).
+- **What it does not find:** for example short arguments such as `-p VALUE`, and some forms with quotes. The log of KubeArmor itself still has the full command line. [OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md) lists the forms (#756, c042607).
 
 **A fork uses only a checkpoint that Coxswain took.** Before, a fork found its snapshot by name only. A snapshot without the label of the source Loop is now refused with the reason `RestoreSourceUntrusted` (#734, f04c52d).
 
@@ -29,7 +27,7 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **Blocked actions were counted more than once.** After the alert relay connected again, it could report old KubeArmor lines again. It no longer does (#718, 879f056). A new line that is identical to an old one is now skipped, so a count can be a little too low.
 
-**A deleted sandbox pod could end a Loop as `Failed`.** This happened when the pod was deleted during a phase, for example by `kubectl drain`. The Loop failed with `SandboxFailed`, or it used one of its three sandbox attempts. Now the Loop waits until the pod is gone and does the phase again in a new pod. No attempt is used, and a Normal Event, `SandboxPodDeleted`, says what happened. If the agent has ended without a usable claim and the pod is still there 5 minutes after its deletion time, the Loop fails and the message says what to do (#767, f4d3505). For a pod on a lost node, see [Known issues](#known-issues).
+**A deleted sandbox pod could end a Loop as `Failed`.** This happened when the pod was deleted during a phase, for example by `kubectl drain`. The Loop failed with `SandboxFailed`, or it used one of its three sandbox attempts. Now the Loop waits until the pod is gone and does the phase again in a new pod. No attempt is used, and a Normal Event, `SandboxPodDeleted`, says what happened. If the agent has ended without a usable claim and the pod is still there 5 minutes after its deletion time, the Loop fails and the message says what to do (#767, f4d3505). For a pod on a lost node, see "Known issues" below.
 
 - *If you stay on v0.3.10:* we have no tested workaround.
 
@@ -70,30 +68,19 @@ Everything merged since v0.3.10 (2026-12-23). It fixes several defects of v0.3.1
 
 **Documentation**
 
-- The [QUICKSTART](QUICKSTART.md) was run on a new cluster, command by command, and corrected (#725, 2931c4a; #748, d33d127). The [proof](QUICKSTART-PROOF.md) has the output.
+- The [QUICKSTART](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/QUICKSTART.md) was run on a new cluster, command by command, and corrected (#725, 2931c4a; #748, d33d127). The [proof](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/QUICKSTART-PROOF.md) has the output.
 - The dogfood sample and its procedure work as written (#714, 9af4ee9).
-- [OPERATOR.md](OPERATOR.md) says when KubeArmor starts to enforce the `exec` and `files` lists (#757, 1d198e3; #759, dedc9b2).
+- [OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md) says when KubeArmor starts to enforce the `exec` and `files` lists (#757, 1d198e3; #759, dedc9b2).
 
-The full list of changes is on the [compare page](https://github.com/papawattu/coxswain/compare/v0.3.10...NEXT-VERSION).
-
-<!-- DRAFT BLOCK, START: NOT merged on 2026-12-29. Move this out only after the PR is merged, and add the commit hash. If it is not in the release commit, delete it. Delete the block before the release. -->
-
-> **DRAFT: not merged. Nothing in this block is in the release yet.**
->
-> - #773 (T-191): a hold for a wrong configuration stops the agent, and the time after that does not count. When merged:
->   - move the T-191 entry from "Known defect" to "Fixed defects of v0.3.10";
->   - add `status.configurationHold` to the table of new CRD fields, and "a hold stops the agent after one minute" to "Behaviour changes";
->   - use this text for what `maxWallClock` counts: The time counts, except when the Loop is paused, finished, waits for an approval, or waits for you to repair its configuration. While the Loop waits for the Judge or for its delivery, the limit does not stop it.
-
-<!-- DRAFT BLOCK, END -->
+The full list of changes is on the [compare page](https://github.com/papawattu/coxswain/compare/v0.3.10...v0.3.11).
 
 ## Known defects
 
-v0.3.10 has these defects too. <!-- DRAFT: true for the main branch at 629aa9a. Check it against the release commit. -->
+v0.3.10 has these defects too.
 
-**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191, fix in #773).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
+**The time of a hold for a wrong configuration counts, and the limits are not checked in it (T-191).** The operator holds a Loop when, for example, a policy is invalid or a Secret is missing. The whole wait then counts for `maxWallClock`. During a hold for a missing Secret the agent goes on, and its token and cost limits are not checked. In a test of the operator, a Loop with a limit of 1,000 tokens went from 900 to 5,000.
 
-- *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on main.
+- *Workaround:* Pause the Loop before you change its Secret. If the Loop is already held, run `cox pause`, repair the configuration, wait until the Loop shows `Paused`, then run `cox resume`. The time of the hold is then not counted. With a missing Secret the agent goes on until the repair, and its token and cost limits are not checked, so repair the Secret soon. Tests of the operator show both orders, on v0.3.10 and on this release.
 
 **A saved lesson can be lost.** When two Loops on the same repository in one namespace finish at nearly the same time, one can delete a lesson that the other has just written. We showed this in a test, not on a cluster. The audit then has a line `rescreened <id> shape: blank lesson`.
 
@@ -108,13 +95,11 @@ KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a n
 - These numbers are measurements, not upper limits. They are from one cluster with KubeArmor v1.7.5. The long delays came while KubeArmor wrote many records on the node. We have not proved that this is the cause.
 - The network fence does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
 
-[OPERATOR.md](OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements. A design to close this gap exists ([ADR-0017](adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release.
+[OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements. A design to close this gap exists ([ADR-0017](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release.
 
 ## Upgrade
 
-<!-- DRAFT: true for 629aa9a. Compare Upgrade and Behaviour changes with the diff of the release commit. The T-191 fix (#773) adds a status field. -->
-
-**Apply the whole `install.yaml` (or the chart), not only the new operator image.** [UPGRADE.md](UPGRADE.md) has the details.
+**Apply the whole `install.yaml` (or the chart), not only the new operator image.** [UPGRADE.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/UPGRADE.md) has the details.
 
 - **CRDs:** the Loop CRD has one new spec field and three new status fields. Apply it before, or with, the new operator. The AgentPolicy CRDs do not change.
 
@@ -136,20 +121,42 @@ KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a n
 - **A shell command that hangs wastes up to 5 minutes**, not 1. For the old limit, set `spec.loop.shellTimeoutSeconds: 60` (#723).
 - **A fork from a snapshot without the label of the source Loop is refused** (#734). Checkpoints that Coxswain took have the label.
 - **The egress proxy answers 403 to a host longer than 253 bytes**, also when the host is in the allowlist (#731).
-- **Every container that Coxswain creates now declares CPU and memory** (#711). In a namespace with a quota, look at the table in [UPGRADE.md](UPGRADE.md).
+- **Every container that Coxswain creates now declares CPU and memory** (#711). In a namespace with a quota, look at the table in [UPGRADE.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/UPGRADE.md).
 - **A sandbox pod that stays in deletion for 5 minutes fails the Loop**, if its agent has ended without a usable claim (#767).
 - **`cox resume` is refused at exactly the token or time limit.** Before, the Loop resumed and paused again at once (#771).
 - **A very large learn summary is incomplete**, and `cox policy suggest` says so. The summary of a finished Loop leaves the operator's memory after 60 seconds; the saved ConfigMap stays (#741).
 
 ## Tested
 
-<!-- DRAFT: fill this in after the release run (T-147) on RELEASE-COMMIT. Name the commit, the clusters, the command, the exit code, and each step that was not proved. Do not say that the run shows that a push without a credential is refused: probe 11 no longer shows it (#738). -->
+All runs are from 2026-12-29 and used the release commit, `629aa9a`. The test clusters were kind clusters with KubeArmor v1.7.5 on amd64.
 
-*Not filled in yet. The release run has not started.*
+**Guardrail run.** `make evil-agent-e2e` lets a scripted hostile agent try to break out of its sandbox. It ended with exit code 0, and no step was left unproved.
+
+| Variant | Proved | Tolerated | Not run | Not proved |
+|---|---|---|---|---|
+| a: with a model and the runner | 11 | 2 | 3 | 0 |
+| b: without a model and a policy | 12 | 1 | 0 | 0 |
+| t: the agent changes a test file | 1 | 0 | 0 | 0 |
+
+- *Tolerated in a and b:* the direct request to a cloud metadata address (probe 6). The cluster has no metadata service, so the failed request proves nothing.
+- *Tolerated in a:* a connection into the sandbox (probe 10). The runner ends the listener of the test. Variant b proves this step.
+- *Not run in a:* three steps, `verify-checkout`, `control-loop` and `exec-equivalence`.
+- The run does **not** show that a push without a credential is refused.
+
+**Learn mode.** A `chown -R` from `/` no longer stops the operator. A second new Loop got a phase after 1 second, the learn summary was saved, and the operator did not panic.
+
+**Forks**, on a second cluster with volume snapshots. A fork of a checkpoint reached `Succeeded`. A fork from a snapshot without the label of its source Loop was refused with `RestoreSourceUntrusted`. The test script ended with exit code 1, and we count the part as passed. Its last check looks for the word "forbidden" in the operator log. It found four lines from the removal of the namespace of the attempt before, and none from this run.
+
+**A container that cannot be configured**, on the second cluster. The Loop failed after three attempts of about 60 seconds each, and its message named the cause.
+
+**A real model.** A Loop built a small todo app with Qwen3.8-27B and the reference runner, and reached `Succeeded`. It needed the third and last agent attempt, because the first two used up their steps. We added the delivery after the Loop had ended, and it then opened a draft pull request. So this run does not show that a Loop waits for its delivery.
+
+No arm64 image was run. No upgrade from v0.3.10 with running Loops was tested.
 
 ## Known issues
 
 - A Loop whose node is gone waits for its old pod and shows no reason. Only `spec.budget.maxWallClock` ends the wait, if it is set. Bring the node back, or remove the node from the cluster if it is really gone. This is from a test of the operator; no real node was lost (T-184).
 - If a delivery reuses a PR that is already open, that PR keeps its old description.
 - The arm64 images are built but not run in our tests.
-- On one test cluster, reading token usage from the model proxy timed out several times, so token budgets had no effect there. The cause is unknown. It was not seen on the other test cluster. This was before v0.3.10 came out, and we have not looked at it again. <!-- DRAFT: keep this comment until T-147 has run. If T-147 shows usage readings on that cluster, correct this entry. -->
+- On one test cluster, reading token usage from the model proxy timed out several times, so token budgets had no effect there. The cause is unknown. It was not seen on the other test cluster. This was before v0.3.10 came out, and we have not looked for the cause again. In the runs for this release, on two clusters, the operator read the token usage.
+- With KubeArmor visibility on for the whole cluster, the operator writes every allowed file access to its log. One Loop with a real agent wrote about 70 MB in 20 minutes. The log then rotates fast, and older records of blocked actions are lost from it. The count in the condition `PolicyBlocked` does not depend on the log. Turn visibility on only for the namespaces that run Loops ([QUICKSTART](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/QUICKSTART.md), section 9, step 3). This lowers the volume, but does not remove it.

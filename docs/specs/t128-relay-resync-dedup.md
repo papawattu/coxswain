@@ -1,6 +1,6 @@
 # Spec: T-128 — the relay must not re-emit already-emitted lines on a resync re-read (duplicate F63 lines, count overcount)
 
-**Status:** accepted: T-128, #718, `879f056`. Not in a release yet.
+**Status:** accepted: T-128, #718, `879f056`, released in v0.3.11.
 `docs/specs/t128-index-cap.md` replaces ruling 2 and criterion 9.
 (product-owner, 2026-12-21; ruling 1 amended 2026-12-27, see "Amendment")
 **Decision: option (a)** — dedup of already-emitted lines on a resync

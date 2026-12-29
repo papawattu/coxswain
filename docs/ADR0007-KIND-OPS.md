@@ -6,6 +6,11 @@ investigation found (evidence: `.samples/t63-kind-ref-kubearmor/` in the builder
 worktree, not committed) and the operational recommendations that follow from
 ADR-0007's F1/F2 findings.
 
+**Correction (2026-12-29, T-216).** Recommendation 1 below says that `block` counts
+only when the agent first starts with it. With KubeArmor v1.7.5 that is not right for
+new containers: a change from `audit` to `block` worked without a restart of the
+agent (see ADR-0007, F1).
+
 ## What was found
 
 1. **Enforcement was already active.** No config change was needed or made. The

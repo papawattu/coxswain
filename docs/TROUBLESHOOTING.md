@@ -1723,6 +1723,29 @@ all three kind-ref nodes carried the label but the agent DaemonSet had only
 DESIRED 2 — the control-plane node's `NoSchedule` taint kept the agent off it
 and every Loop sat held); why the label was there was not determined.
 
+**KubeArmor restarted under the agent (`KubeArmorRestarted`).** The operator
+compares the start time of KubeArmor on the node with the start time of the agent
+container. If KubeArmor is newer, or both are equal, the agent ran for a time
+without its lists. The operator then stops the agent and starts it again in a new
+pod. The Loop does the phase again and uses no sandbox attempt, but it uses tokens
+again.
+
+- When the operator sees the restart only afterwards, for example because it was
+  itself away, there is one Warning Event `KubeArmorRestarted`.
+- When the operator sees KubeArmor away, the reason is `NodeNotEnforcing` for that
+  time, and there is no Warning Event. The Normal Event `SandboxPodDeleted` shows
+  that the agent was stopped.
+
+One such stop after a planned restart is normal. Many mean that KubeArmor restarts
+again and again. Look for the reason:
+
+```
+kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o wide
+kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.status.containerStatuses[0].lastState.terminated.reason}{"\n"}{end}'
+```
+
+`OOMKilled` means that the memory limit of KubeArmor is too low for the node.
+
 **The model proxy hold (`ModelProxyNotReady`).** With
 `spec.agent.endpointSecretRef` set, the sandbox is held `Suspended` until the
 Loop's model proxy pod is Ready (`modelProxyHold` in

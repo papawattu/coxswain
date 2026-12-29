@@ -109,6 +109,24 @@ func TestI74SandboxGateSuspendedOnTerminalPhase(t *testing.T) {
 	}
 }
 
+// TestSandboxOperatingModeSpecSuspend (T-168): spec.suspend holds the sandbox
+// by itself, at a phase that does not stop it. In a reconcile the Loop is
+// already Paused when the sandbox is built, so the envtest specs of P2f pass
+// also when this clause is gone. pauseBlocked (a refused suspend) wins over it.
+func TestSandboxOperatingModeSpecSuspend(t *testing.T) {
+	r := &LoopReconciler{CNIProber: testCNIProber()}
+	loop := &coxv1alpha1.Loop{
+		Spec:   coxv1alpha1.LoopSpec{Suspend: true},
+		Status: coxv1alpha1.LoopStatus{Phase: coxv1alpha1.LoopPhaseImplementing},
+	}
+	if got := r.sandboxOperatingMode(loop, false); got != sandboxv1beta1.SandboxOperatingModeSuspended {
+		t.Fatalf("sandboxOperatingMode(Implementing, suspend) = %s, want Suspended", got)
+	}
+	if got := r.sandboxOperatingMode(loop, true); got != sandboxv1beta1.SandboxOperatingModeRunning {
+		t.Fatalf("sandboxOperatingMode(Implementing, suspend refused) = %s, want Running", got)
+	}
+}
+
 var _ = Describe("I74: the sandbox is stopped once the Loop is terminal (Succeeded, Failed)", func() {
 	ctx := context.Background()
 

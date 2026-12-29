@@ -212,6 +212,7 @@ var _ = Describe("D41c: ensureToolProxies", func() {
 
 		loop := buildLoop("tool1-loop", ns, []string{d41cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "tool1-loop", ns) // T-168: the clone gate must not hold the sandbox too
 		reconcileLoop("tool1-loop", ns)
 
 		pod := getPod(ns, toolProxyPod("tool1-loop"))
@@ -361,6 +362,7 @@ var _ = Describe("D41c: ensureToolProxies", func() {
 
 		loop := buildLoop("notready-loop", ns, []string{d41cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "notready-loop", ns) // T-168: the clone gate must not hold the sandbox too
 		reconcileLoop("notready-loop", ns)
 
 		pod := getPod(ns, toolProxyPod("notready-loop"))
@@ -429,6 +431,7 @@ var _ = Describe("D41c: ensureToolProxies", func() {
 
 		loop := buildLoop("foreign-loop", ns, []string{d41cPolicyName})
 		Expect(k8sClient.Create(ctx, loop)).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, "foreign-loop", ns) // T-168: the clone gate must not hold the sandbox too
 		reconcileLoop("foreign-loop", ns)
 
 		// The foreign pod must still exist (NOT deleted — I2 never-take-over).

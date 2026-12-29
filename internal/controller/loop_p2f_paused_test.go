@@ -397,6 +397,7 @@ var _ = Describe("P2f: Paused phase, pausedFrom/pausedReason, suspension gate, r
 		recorder := record.NewFakeRecorder(64)
 		r := newP2fReconciler(recorder, nil)
 		loop := createLoop(ns, "p2f-s6", nil)
+		seedLoopBaseCommit(ctx, k8sClient, "p2f-s6", ns) // T-168: the clone gate must not hold the sandbox too
 		primeProxy(r, loop)
 		reconcile(r, ns, "p2f-s6")
 		setPhase(getLoop(ns, "p2f-s6"), coxv1alpha1.LoopPhaseImplementing)

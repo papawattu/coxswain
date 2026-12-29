@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -328,95 +329,100 @@ func TestReadAllowsBadPolicy(t *testing.T) {
 
 // --- CONNECT SNI read-path tests (the P1 fix) ---
 //
-// These drive the real handleConnect via an httptest server with the dialer
-// seam swapped for a fake-upstream dialer (a TCP listener on localhost). The
-// client sends the CONNECT request, then the ClientHello over the hijacked
-// tunnel. A blocked CONNECT is closed by the proxy; an allowed one is
-// relayed (the fake upstream receives the ClientHello).
+// These drive the real handleConnect via an httptest server. The client sends
+// the CONNECT request, then the ClientHello over the hijacked tunnel. The
+// dialTunnel seam leads to a fake upstream on localhost, so no spec leaves the
+// machine (T-187).
 
-// runConnectSNIRead sets up an httptest server backed by the proxy handler
-// (with the dialer seam pointing at a fake upstream), sends a CONNECT
-// request plus the ClientHello over the tunnel, and reports whether the
-// proxy allowed the tunnel (the fake upstream received the ClientHello) or
-// blocked it (the tunnel was closed before the ClientHello arrived).
-func runConnectSNIRead(t *testing.T, p *h, clientHello []byte) (allowed bool) {
+// runConnectSNIRead sends a CONNECT request and then clientHello over the
+// tunnel. It reports whether the proxy allowed the tunnel: the fake upstream
+// got the whole ClientHello and the client got its answer. A tunnel that the
+// proxy closed is blocked. Any other end fails the spec, and so does a dial to
+// another address than the resolved IP that the handler checked.
+func runConnectSNIRead(t *testing.T, clientHello []byte) (allowed bool) {
 	t.Helper()
-	// Fake upstream: a TCP listener on localhost that accepts one conn and
-	// records what it receives.
+	const answer = 'A'
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("fake upstream listen: %v", err)
 	}
 	defer func() { _ = ln.Close() }()
-	// The proxy dials the RESOLVED IP:port. Make the mock resolver return a
-	// public IP (151.101.0.223) so the carve-out check passes, and swap the
-	// dialer seam so the dial lands on the fake listener (the dialer ignores
-	// the addr and connects to ln).
-	fakeIP := netip.MustParseAddr("151.101.0.223")
-	p.resolver = &mockResolver{ips: []netip.Addr{fakeIP}}
-	p.dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	upstreamGot := make(chan []byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			upstreamGot <- nil
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		got := make([]byte, len(clientHello))
+		n, _ := io.ReadFull(conn, got)
+		upstreamGot <- got[:n]
+		if n > 0 {
+			_, _ = conn.Write([]byte{answer})
+		}
+	}()
+
+	const checkedIP = "151.101.0.223"
+	target := testAllowHost + ":443"
+	p := newHandlerWithResolver([]string{target}, nil, "l", "ns", "h",
+		&mockResolver{ips: []netip.Addr{netip.MustParseAddr(checkedIP)}})
+	dialled := make(chan string, 2)
+	p.dialTunnel = func(addr string) (net.Conn, error) {
+		dialled <- addr
 		return net.Dial("tcp", ln.Addr().String())
 	}
 	srv := httptest.NewServer(p)
 	defer srv.Close()
-	// Dial the proxy and send the CONNECT request.
 	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
-	target := testAllowHost + ":443"
 	_, _ = conn.Write([]byte("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"))
-	// Read the 200 (allowed) or 403 (blocked).
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	tunnel := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(tunnel, nil)
 	if err != nil {
 		t.Fatalf("read CONNECT response: %v", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		return false // blocked (403/502)
-	}
 	_ = resp.Body.Close()
-	// The tunnel is established. Send the ClientHello over it. A well-formed
-	// hello with a matching SNI is allowed (the 200 is the verdict); a
-	// silent client (nil) or an oversized/malformed record is blocked
-	// (the proxy closes the tunnel after the SNI read fails). For the
-	// blocked cases, wait for the tunnel to close (EOF on the client conn).
+	// The proxy opens the tunnel before it reads the ClientHello, so another
+	// status says nothing about the SNI check.
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT response = %d, want 200", resp.StatusCode)
+	}
+	if got, want := <-dialled, checkedIP+":443"; got != want {
+		t.Fatalf("the handler dialled %q, want the checked address %q", got, want)
+	}
 	if len(clientHello) > 0 {
 		_, _ = conn.Write(clientHello)
 	}
-	// A silent client or a malformed record: the proxy closes the tunnel
-	// after the SNI read fails (deadline / cap deny). Detect by reading
-	// until EOF within the read deadline + margin.
-	_ = conn.SetReadDeadline(time.Now().Add(sniReadTimeout + 2*time.Second)) // errcheck: best-effort deadline
-	_, err = conn.Read(make([]byte, 1))
-	// EOF (or a deadline error) means the proxy closed the tunnel -> blocked.
-	// A non-EOF read (relay data) or nil error means the tunnel is open ->
-	// allowed.
-	if err != nil {
-		return false // tunnel closed: blocked (silent client or oversized record)
+	_ = conn.SetReadDeadline(time.Now().Add(sniReadTimeout + 2*time.Second))
+	b, err := tunnel.ReadByte()
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		t.Fatal("the proxy neither relayed the tunnel nor closed it")
 	}
-	return true // tunnel open: allowed
+	got := <-upstreamGot
+	if err != nil {
+		if len(got) > 0 {
+			t.Fatalf("the proxy closed the tunnel, but the upstream got %d bytes", len(got))
+		}
+		return false
+	}
+	if b != answer || !bytes.Equal(got, clientHello) {
+		t.Fatalf("the upstream got %d bytes and the client read %q, want the %d bytes of the ClientHello and %q", len(got), b, len(clientHello), answer)
+	}
+	return true
 }
 
 // TestConnectSNIShortHello proves a ClientHello under 512 bytes is still
 // parsed and allowed (the old Peek(512) blocked on short hellos forever).
 func TestConnectSNIShortHello(t *testing.T) {
-	// T-102: this spec dials real internet (151.101.0.223:443): the CONNECT
-	// path dials the resolved IP directly (main.go) and bypasses the p.dialer
-	// test seam. Under -short (the verify-go image sets GOFLAGS=-short; the
-	// verify env is default-deny, so the dial would time out) the spec skips;
-	// a plain host/CI `go test` runs it.
-	if testing.Short() {
-		t.Skip("requires real internet (dials 151.101.0.223:443); verify env is default-deny (T-102)")
-	}
 	hello := egresstest.BuildClientHello(testAllowHost)
 	if len(hello) >= 512 {
 		t.Fatalf("test setup: hello is %d bytes, want < 512", len(hello))
 	}
-	res := &mockResolver{ips: []netip.Addr{netip.MustParseAddr("151.101.0.223")}}
-	p := newHandlerWithResolver([]string{testAllowHost + ":443"}, nil, "l", "ns", "h", res)
-	if !runConnectSNIRead(t, p, hello) {
+	if !runConnectSNIRead(t, hello) {
 		t.Fatal("a short ClientHello with a matching SNI must be allowed")
 	}
 }
@@ -425,19 +431,11 @@ func TestConnectSNIShortHello(t *testing.T) {
 // 512 is still found and allowed (the old Peek(512) returned only the first
 // 512 bytes and reported SNI absent, denying legitimate traffic).
 func TestConnectSNISNIPastByte512(t *testing.T) {
-	// T-102: real-internet dial (151.101.0.223:443) via the CONNECT path's
-	// direct net.DialTimeout; skipped under -short (verify-go image), runs on
-	// host/CI. See TestConnectSNIShortHello.
-	if testing.Short() {
-		t.Skip("requires real internet (dials 151.101.0.223:443); verify env is default-deny (T-102)")
-	}
 	hello := egresstest.BuildHelloWithPadding(testAllowHost, 480) // SNI past byte 512
 	if idx := bytes.Index(hello, []byte(testAllowHost)); idx < 512 {
 		t.Fatalf("test setup: SNI at offset %d is not past byte 512", idx)
 	}
-	res := &mockResolver{ips: []netip.Addr{netip.MustParseAddr("151.101.0.223")}}
-	p := newHandlerWithResolver([]string{testAllowHost + ":443"}, nil, "l", "ns", "h", res)
-	if !runConnectSNIRead(t, p, hello) {
+	if !runConnectSNIRead(t, hello) {
 		t.Fatal("a ClientHello with SNI past byte 512 must be allowed")
 	}
 }
@@ -446,10 +444,8 @@ func TestConnectSNISNIPastByte512(t *testing.T) {
 // the CONNECT tunnel times out (the read deadline fires) and is blocked
 // (the old Peek(512) hung forever on a silent client).
 func TestConnectSNISilentClientTimesOut(t *testing.T) {
-	res := &mockResolver{ips: []netip.Addr{netip.MustParseAddr("151.101.0.223")}}
-	p := newHandlerWithResolver([]string{testAllowHost + ":443"}, nil, "l", "ns", "h", res)
 	start := time.Now()
-	if runConnectSNIRead(t, p, nil) { // nil = send nothing
+	if runConnectSNIRead(t, nil) { // nil = send nothing
 		t.Fatal("a silent client must be blocked (timed out)")
 	}
 	if elapsed := time.Since(start); elapsed > 2*sniReadTimeout {
@@ -462,11 +458,12 @@ func TestConnectSNISilentClientTimesOut(t *testing.T) {
 func TestConnectSNIRecordTooLarge(t *testing.T) {
 	// A record header claiming 65535 bytes; the parser must not allocate it
 	// (the cap denies) and the SNI is absent -> blocked.
-	hdr := []byte{0x16, 0x03, 0x01, 0xff, 0xff}
-	res := &mockResolver{ips: []netip.Addr{netip.MustParseAddr("151.101.0.223")}}
-	p := newHandlerWithResolver([]string{testAllowHost + ":443"}, nil, "l", "ns", "h", res)
-	if runConnectSNIRead(t, p, hdr) {
+	start := time.Now()
+	if runConnectSNIRead(t, []byte{0x16, 0x03, 0x01, 0xff, 0xff}) {
 		t.Fatal("an oversized record must be blocked")
+	}
+	if elapsed := time.Since(start); elapsed >= sniReadTimeout {
+		t.Fatalf("the proxy waited %v for the record, want a refusal from its header", elapsed)
 	}
 }
 

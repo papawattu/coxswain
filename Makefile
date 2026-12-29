@@ -150,9 +150,19 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# from a fixture, or a divergent value, fails the build naming the field; python3+pyyaml, no cluster).
 	$(MAKE) crd-fixture-test
 	@# go test stops a package after 10m by default, so the limit is explicit (TEST_PKG_TIMEOUT). F48d, #262: one local run was stopped at 600 s, two others passed in 471 s and 536 s. Why they differ is not known.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout $(TEST_PKG_TIMEOUT) $$(go list ./... | grep -v /e2e) -skip '^TestControllers$$' -coverprofile cover.out
+	@# T-195: TestControllers is the Ginkgo suite of internal/controller. It runs here and not above, in
+	@# TEST_CONTROLLER_PROCS processes, each with its own API server. Its coverage goes into cover.out too.
+	$(MAKE) controller-specs
+	@tail -n +2 cover-controller-specs.out >> cover.out
 	$(MAKE) runner-test
 	$(call docker_step,standard-agent-runtime-test)
+
+.PHONY: controller-specs
+controller-specs: setup-envtest ## Run the specs of internal/controller in TEST_CONTROLLER_PROCS processes.
+	go build -o "$(LOCALBIN)/ginkgo" github.com/onsi/ginkgo/v2/ginkgo
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" "$(LOCALBIN)/ginkgo" run --no-color --procs=$(TEST_CONTROLLER_PROCS) $(TEST_CONTROLLER_FLAGS) --timeout=$(TEST_PKG_TIMEOUT) \
+		--covermode=set --coverprofile=cover-controller-specs.out --output-dir=. ./internal/controller -- -test.run='^TestControllers$$'
 
 # I3: the runner is a separate Go module (runner/go.mod); the root `go list ./...`
 # skips it. Test it explicitly so `make test` covers both modules.
@@ -811,6 +821,14 @@ ENVTEST_K8S_VERSION ?= 1.34.0
 # shows that the suite gets slower: devops checks its time in each full test of main.
 # For another limit: TEST_PKG_TIMEOUT=60m make test
 TEST_PKG_TIMEOUT ?= 40m
+
+# The number of processes for the specs of internal/controller (T-195). Each one starts
+# its own API server and etcd. Specs in different processes share nothing, but the order
+# of the specs changes: a spec must not need another one to run first.
+# For another number: TEST_CONTROLLER_PROCS=1 make test
+TEST_CONTROLLER_PROCS ?= 4
+# More flags for ginkgo, for example: TEST_CONTROLLER_FLAGS="--randomize-all --seed=7"
+TEST_CONTROLLER_FLAGS ?=
 
 GOLANGCI_LINT_VERSION ?= v2.16.0
 .PHONY: kustomize

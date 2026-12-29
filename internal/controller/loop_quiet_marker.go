@@ -108,22 +108,28 @@ func (r *LoopReconciler) markAndSurfaceQuietly(ctx context.Context, loop *coxv1a
 	if r.Recorder != nil {
 		r.Recorder.Eventf(loop, corev1.EventTypeWarning, m.reason, "%s", m.message)
 	}
+	if err := r.markLoop(ctx, loop, m.key, now.UTC().Format(time.RFC3339)); err != nil {
+		logf.FromContext(ctx).Error(err, "mark quiet-window Event notified", "loop", loop.Name, "annotation", m.key)
+	}
+}
+
+// markLoop writes one operator-owned annotation on the Loop, in the cluster and in
+// memory. The status that this pass has changed in memory stays.
+func (r *LoopReconciler) markLoop(ctx context.Context, loop *coxv1alpha1.Loop, key, value string) error {
 	// Patch a COPY (a full Update would write the server's stale status back
 	// into `loop`, dropping this reconcile's conditions — the S4/S6 lesson).
-	notified := now.UTC().Format(time.RFC3339)
 	patched := loop.DeepCopy()
 	if patched.Annotations == nil {
 		patched.Annotations = make(map[string]string)
 	}
-	patched.Annotations[m.key] = notified
+	patched.Annotations[key] = value
 	if err := r.Patch(ctx, patched, client.MergeFrom(loop.DeepCopy())); err != nil {
-		logf.FromContext(ctx).Error(err, "mark quiet-window Event notified", "loop", loop.Name, "annotation", m.key)
-		return
+		return err
 	}
 	if loop.Annotations == nil {
 		loop.Annotations = make(map[string]string)
 	}
-	loop.Annotations[m.key] = notified
+	loop.Annotations[key] = value
 	// Refresh the caller's resourceVersion (the patch bumped it): this
 	// reconcile's trailing Status().Update sends loop's RV, and a stale one is
 	// a 409 conflict — a lost pass, an error log, and the conditions set
@@ -134,9 +140,10 @@ func (r *LoopReconciler) markAndSurfaceQuietly(ctx context.Context, loop *coxv1a
 	fresh := &coxv1alpha1.Loop{}
 	if gerr := r.Get(ctx, client.ObjectKeyFromObject(loop), fresh); gerr != nil {
 		if !apierrors.IsNotFound(gerr) {
-			logf.FromContext(ctx).Error(gerr, "re-get Loop after the quiet-window Event mark", "loop", loop.Name)
+			logf.FromContext(ctx).Error(gerr, "re-get Loop after the mark", "loop", loop.Name, "annotation", key)
 		}
-		return
+		return nil
 	}
 	loop.ResourceVersion = fresh.ResourceVersion
+	return nil
 }

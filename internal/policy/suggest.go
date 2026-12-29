@@ -298,10 +298,17 @@ func CompactFileTargets(files map[string]int) map[string]int {
 
 // CompactFileEntries is CompactFileTargets, and it also returns the entry that
 // each target compacted into.
+//
+// A path that is not canonical stays as it is and makes no directory busy. Its
+// text does not show its real directory: "/opt/../etc/shadow" is not in /opt,
+// and a symbolic link in front of the ".." can lead to any directory (T-182).
 func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf map[string]string) {
 	stable := make(map[string]int, len(files))
 	entryOf = make(map[string]string, len(files))
 	for target, count := range files {
+		if !canonicalPath(target) {
+			continue
+		}
 		p := stableFilePath(target)
 		stable[p] += count
 		entryOf[target] = p
@@ -310,7 +317,20 @@ func CompactFileEntries(files map[string]int) (entries map[string]int, entryOf m
 	for target, p := range entryOf {
 		entryOf[target] = stableEntryOf[p]
 	}
+	for target, count := range files {
+		if !canonicalPath(target) {
+			entries[target] = count
+			entryOf[target] = target
+		}
+	}
 	return entries, entryOf
+}
+
+// canonicalPath reports whether p has no "//" and no "." or ".." segment.
+func canonicalPath(p string) bool {
+	return !strings.Contains(p, "//") &&
+		!strings.Contains(p, "/./") && !strings.Contains(p, "/../") &&
+		!strings.HasSuffix(p, "/.") && !strings.HasSuffix(p, "/..")
 }
 
 // collapseFileDirs turns each busy directory tree into one "dir/" entry with

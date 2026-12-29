@@ -1,5 +1,27 @@
 # Upgrade notes
 
+## A restart of KubeArmor stops the agents on its node (T-212)
+
+KubeArmor enforces the lists of an AgentPolicy. While it restarts, they do not
+hold for the agents that run on its node. A restart can take only 2 to 3 seconds,
+and until now the operator did not always see it: the agent went on.
+
+Now the operator compares two start times. When KubeArmor on the node started
+after the agent container, or in the same second, the operator stops the agent and
+starts it again in a new pod. The Loop shows `PolicyEnforced=False` with the reason
+`KubeArmorRestarted`, and one Warning Event with the same name.
+
+- **A planned restart of KubeArmor stops the running Loops too,** for example an
+  upgrade or a changed memory limit. If you did not pause them first, each Loop
+  does its current phase again. It uses no sandbox attempt, and the files in the
+  workspace stay. But the phase uses tokens again, and the time counts for
+  `spec.budget.maxWallClock`.
+- **To avoid that,** pause the Loops first with `kubectl cox pause <loop>`. Resume
+  them when all KubeArmor pods are Ready.
+- **The upgrade of the operator can stop a Loop once.** This happens when KubeArmor
+  restarted earlier under an agent that still runs.
+- Nothing changes with `--allow-unenforced`, or for a Loop in learn mode.
+
 ## A hold for a wrong configuration stops the agent (T-191)
 
 The operator holds a Loop while its configuration is wrong, for example when a

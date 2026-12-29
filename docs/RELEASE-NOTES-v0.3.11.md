@@ -86,16 +86,20 @@ v0.3.10 has these defects too.
 
 - *Workaround:* export the memory regularly with `cox memory export`, and check the number of lessons. No run has tested this workaround.
 
-## Known limit: the `exec` and `files` lists do not hold from the first moment
+## Known limit: the `exec`, `files` and DNS lists do not always hold
 
 KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a new container only after a delay. Until then, the agent can start a program or open a file that the lists do not allow. A command that the model chooses can run in that time. The gap comes back each time the agent container restarts.
 
 - For the `exec` list, the delay was 0.28 s to 1.55 s in 22 agent containers. In 5 agent containers after a restart in the same pod it was 0.29 s to 3.89 s. The `files` list was measured only in probe pods.
 - The largest delay that we measured is **30.96 s** in a new container and **29.64 s** after a restart in the same pod. Both are from probe pods that start many processes.
 - These numbers are measurements, not upper limits. They are from one cluster with KubeArmor v1.7.5. The long delays came while KubeArmor wrote many records on the node. We have not proved that this is the cause.
-- The network fence does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
+- The NetworkPolicy does not depend on this. In all 29 agent containers that we tested, connections to another pod and to the API server failed from the first try.
 
-[OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements. A design to close this gap exists ([ADR-0017](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release.
+**The same gap opens in a running container when KubeArmor on its node is killed.** We killed it 12 times on a test cluster. Each time, containers that had been refused every time could start a forbidden program and open a forbidden file within 0.5 seconds. This lasted from 32 seconds to 3 minutes and 23 seconds. It lasts longer when KubeArmor is killed again and again, because Kubernetes then waits longer before it starts KubeArmor. The lists held again only 22 to 29 seconds after KubeArmor showed Ready, so Ready does not mean that the lists hold again. A connection that the NetworkPolicy refuses was refused the whole time. These numbers are measurements, not upper limits. On the same cluster, KubeArmor was killed for its memory use while one test pod read files without a pause. We have not tested whether an agent in a Loop can cause this.
+
+**The DNS list has a gap too.** A lookup through the resolver of the system is refused for a name that is not in the list. A program in the sandbox that sends its own DNS query can get an answer. So an agent can look up any name, and it could probably send small amounts of data out in the names; we did not test that. The DNS forwarder of the Loop records each lookup. We have not measured whether `PolicyBlocked` shows it. We saw this on this release. No part of Coxswain refuses a DNS name in the verify Job, which runs the code of the agent; we tested that with one lookup. The code that makes the list is the same in v0.3.10. Connections are not affected: the NetworkPolicy refused every forbidden connection in our tests. Until this is repaired, do not give a Loop data that must not leave the cluster.
+
+[OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements of the start of a container. A design to close that gap exists ([ADR-0017](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release. It covers the start of a container, and not a kill of KubeArmor later.
 
 ## Upgrade
 

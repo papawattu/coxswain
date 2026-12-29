@@ -863,10 +863,10 @@ iteration or the desired phase moved), a phase claim the operator accepts
 (`advancePhaseFromClaim`), a completed restore — the lost-PVC/fork rebuild and
 the rollback — and the A2 empty-workspace rebuild. A UID change does **not**
 reset it: the operator's own retry recreates the sandbox, so a reset there would
-make the bound unreachable (that was the F6/#266 defect). But a Loop already
-`Failed:SandboxFailed` stays `Failed` through a rollback (a rollback never
-changes the phase), so use `cox retry` (it applies only to `SandboxFailed`;
-every other Failed reason is refused).
+make the bound unreachable (that was the F6/#266 defect). Use `cox retry` to
+resume the phase that failed (it applies only to `SandboxFailed`; every other
+Failed reason is refused). A rollback is different: it clears `Failed` and
+sets the phase to `Verifying` for the restored commit (D84b).
 Notes: a wedge that produces no such Event (e.g. a
 node that cannot schedule the pod) is still only surfaced as
 `SandboxNotStarting`, not failed; the kubelet's Events expire with the
@@ -1690,10 +1690,11 @@ Loop; it can only hide a checkpoint, which is why the entry is dropped and the
 real checkpoint taken.
 
 **What it means:** a `status.checkpoints` entry named a VolumeSnapshot that
-the operator did not write for this Loop. `status` is user-writable
-(anyone bound to the editor role can write `/status` — `cox approve` /
-`cox reject` use the same path), so the operator does not trust a name it
-read from status. An entry is "trusted" only when **both** of these hold
+the operator did not write for this Loop. Only the operator may write
+`status`: the policy `coxswain-deny-loop-status-writes` refuses every other
+writer (P6c, D114), and `cox approve` / `cox reject` write an annotation. The
+operator still does not trust a name it read from status, because a cluster
+without that policy, or an entry from before it, gives no such protection. An entry is "trusted" only when **both** of these hold
 (`checkpointEntryTrusted` in `internal/controller/loop_checkpoint.go`):
 
 1. the name has exactly the shape `checkpoint-<loop>-iter-<N>` for this

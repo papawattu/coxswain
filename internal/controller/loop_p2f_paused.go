@@ -473,7 +473,7 @@ func (r *LoopReconciler) emitResumeRefusedEvent(loop *coxv1alpha1.Loop) {
 		reason = string(loop.Status.Budget.ExceededReason)
 	}
 	r.Recorder.Eventf(loop, corev1.EventTypeWarning, resumeRefusedEventReason,
-		"resume refused: budget cap still exceeded (%s); raise the cap and retry", reason)
+		"resume refused: budget cap still exceeded (%s); raise the cap, then run cox resume again", reason)
 }
 
 // removeResumeAnnotation patches the Loop to drop the coxswain.io/resume

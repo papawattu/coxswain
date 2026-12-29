@@ -852,20 +852,27 @@ kubectl cox redeliver <loop>
 This sets the `coxswain.io/redeliver` annotation, which the operator picks
 up on the next reconcile and re-runs the deliver Job.
 
-**Redeliver the EXISTING instance across review rounds (T-104, ruling 3).**
-When a delivered task needs another delivery round (e.g. after a review
-round lands changes on the same work), redeliver the existing Loop
-instance: its delivery branch — and the open PR for that branch — carry
-over, and the per-branch reuse opens no second PR. A NEW instance of the
-same-named Loop delivers to a new branch; the deliver Job then closes the
-previous open PR(s) of that Loop name (the invariant: at most one open PR
-per Loop name after a successful delivery) and records each closure in a
-`SupersededPRClosed` event and the new PR body. A new instance of a
-differently-NAMED Loop (a per-round naming scheme, as the 2026-12-12
-dogfood used) is a different Loop name: the close does not fire across
-names, and its old PR lingers — the redeliver path is what keeps a task's
-PRs from accumulating. The deliver Job knows an earlier instance by its
-branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
+This works only after a failed delivery: the Loop is `Succeeded` and
+`Delivered=False`. For any other Loop, `cox redeliver` refuses and says why. If
+you set the annotation by hand on such a Loop, the operator removes it and sends
+one Warning Event, `RedeliverIgnored`, with the reason.
+
+**A new review round needs a new Loop (T-190).** A delivered Loop cannot deliver
+again: its verified commit is still the same. Delete the old Loop and create a
+new one with the same name.
+
+- The new Loop starts from the newest commit of `spec.workspace.ref` at the time
+  of the clone. When `ref` is empty, it starts from the default branch of the
+  repo.
+- It does not contain the work of the old PR, unless that work is merged into
+  this ref.
+- It delivers to a new branch and opens a new PR. The deliver Job first closes
+  the open PR of the old Loop. It records this in a `SupersededPRClosed` Event
+  and in the body of the new PR.
+
+The invariant is: at most one open PR for each Loop name after a successful
+delivery. A new Loop with a different name does not close the old PR.
+The deliver Job knows an earlier instance by its branch: exactly `<branchPrefix><loop-name>-` and 8 lowercase hex characters
 (T-137). So Loop `x` never closes the PR of Loop `x-2`. v0.3.10 does close
 it: with that release, do not run two Loops on one repo when one name is the
 other name plus `-` and more text.

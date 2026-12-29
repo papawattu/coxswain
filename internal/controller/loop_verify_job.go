@@ -1896,7 +1896,7 @@ func (r *LoopReconciler) buildVerifyJobSpec(loop *coxv1alpha1.Loop, dnsClusterIP
 		verifyDNSPolicy = corev1.DNSNone
 		verifyDNSConfig = &corev1.PodDNSConfig{
 			Nameservers: []string{dnsClusterIP},
-			Searches:    dnsSearchesClusterFirst(loop.Namespace),
+			Searches:    dnsSearchesClusterFirst(loop.Namespace, r.clusterDomain()),
 			Options:     dnsNdotsOneOption(),
 		}
 	}

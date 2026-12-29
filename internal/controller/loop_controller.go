@@ -945,6 +945,21 @@ func (r *LoopReconciler) validateStep(ctx context.Context, loop *coxv1alpha1.Loo
 	return ctrl.Result{}, false
 }
 
+// fenceAndValidate replaces an outdated DNS forwarder (fenceDNS) and then runs
+// validateStep. The order matters: a Loop that validateStep holds must not keep a
+// forwarder that answers every name. An error of fenceDNS does not hide the hold.
+func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (ctrl.Result, bool, error) {
+	fenceErr := r.fenceDNS(ctx, loop)
+	res, held := r.validateStep(ctx, loop)
+	if !held {
+		return ctrl.Result{}, false, fenceErr
+	}
+	if fenceErr != nil {
+		logf.FromContext(ctx).Error(fenceErr, "Could not replace the DNS forwarder of a held Loop; retrying", "loop", loop.Name)
+	}
+	return r.terminalHoldResult(ctx, loop, res), true, nil
+}
+
 // applyBudgetStep is the P2d budget step extracted from Reconcile to keep
 // the top-level reconcile within the gocyclo budget. It snapshots the
 // budget before the applyBudget call (a COPY of the struct, not a pointer
@@ -1261,8 +1276,8 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
-	if res, done := r.validateStep(ctx, &loop); done {
-		return r.terminalHoldResult(ctx, &loop, res), nil
+	if res, done, err := r.fenceAndValidate(ctx, &loop); done || err != nil {
+		return res, err
 	}
 
 	kaptCRDMissing, err := r.applyEffectivePolicyAndConditions(ctx, &loop)
@@ -2835,7 +2850,7 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 			desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
 			desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
 				Nameservers: []string{dnsClusterIP},
-				Searches:    dnsSearchesClusterFirst(loop.Namespace),
+				Searches:    dnsSearchesClusterFirst(loop.Namespace, r.clusterDomain()),
 				Options:     dnsNdotsOneOption(),
 			}
 		}
@@ -5680,8 +5695,8 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 // (gitea.samples.svc) has no resolvable expansion and is NXDOMAIN — the
 // shipped sample's repo URL is exactly such a short name (the I284B kind
 // finding).
-func dnsSearchesClusterFirst(ns string) []string {
-	return []string{ns + ".svc.cluster.local", "svc.cluster.local", "cluster.local"}
+func dnsSearchesClusterFirst(ns, clusterDomain string) []string {
+	return []string{ns + ".svc." + clusterDomain, "svc." + clusterDomain, clusterDomain}
 }
 
 // dnsNdotsOneOption returns the ndots:1 dnsConfig option. ndots:1 keeps the
@@ -6938,7 +6953,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("suspended sandbox (policy invalid)", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 

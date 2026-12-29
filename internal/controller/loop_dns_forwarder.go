@@ -4,8 +4,8 @@ package controller
 // ADR-0007 revision 3). This file is the forwarder's CONTROL PLANE: the per-Loop
 // forwarder pod, Service and NetworkPolicy, and the DNSForwarderNotReady
 // condition (the ModelProxyNotReady pattern, F84). The forwarder DATA PLANE (the
-// cmd/dns-forwarder binary: records every query, forwards to the cluster DNS)
-// is in cmd/dns-forwarder; the Q4 audit envelope + coalescer are in
+// cmd/dns-forwarder binary: records every query, forwards the names of its list to
+// the cluster DNS and refuses all others) is in cmd/dns-forwarder; the Q4 audit envelope + coalescer are in
 // internal/dnsforwarder; the relay integration (the source, label + parser) is
 // in internal/alerts.
 //
@@ -25,14 +25,19 @@ package controller
 // pass on a ClusterIP whose pod is absent or foreign.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"slices"
+	"strings"
 
 	"github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/internal/alerts"
+	"github.com/papawattu/coxswain/internal/dnsforwarder"
 	"github.com/papawattu/coxswain/internal/policy"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,6 +45,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -132,8 +138,8 @@ func mutateDNSForwarderService(scheme *runtime.Scheme, loop *v1alpha1.Loop, svcD
 // forwarder's configuration (DNS_FORWARDER_PORT, LOOP_NAME, LOOP_NAMESPACE);
 // the forwarder's OWN /etc/resolv.conf (the default ClusterFirst dnsPolicy)
 // names the cluster DNS, which the forwarder dials by IP (its audit is
-// readable). It records every query (the cmd/dns-forwarder data plane) and
-// forwards it to the cluster DNS; it never blocks.
+// readable). It records every query (the cmd/dns-forwarder data plane). The list
+// of names that it answers comes from desiredDNSForwarderPod.
 func (r *LoopReconciler) buildDNSForwarderPod(loopName, ns string) *corev1.Pod {
 	falseP := false
 	trueP := true
@@ -160,6 +166,8 @@ func (r *LoopReconciler) buildDNSForwarderPod(loopName, ns string) *corev1.Pod {
 				Name:    dnsForwarderComponent,
 				Image:   r.dnsForwarderImage(),
 				Command: []string{dnsForwarderBinaryPath},
+				// A forwarder that cannot read its list writes why to its log and ends.
+				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 				Resources: corev1.ResourceRequirements{
 					Limits: corev1.ResourceList{
 						corev1.ResourceCPU:              resource.MustParse("50m"),
@@ -290,12 +298,14 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 	}
 
 	// --- forwarder pod (Get/create/delete, never Update a Pod spec) ---
-	podDesired := r.buildDNSForwarderPod(loopName, ns)
+	podDesired, err := r.desiredDNSForwarderPod(ctx, loop)
+	if err != nil {
+		return err
+	}
+	specHash := podDesired.Annotations[proxySpecHashAnnotation]
 	if ownerErr := controllerutil.SetControllerReference(loop, podDesired, r.Scheme); ownerErr != nil {
 		return fmt.Errorf("set owner ref on dns forwarder pod %s/%s: %w", ns, dnsForwarderPodName(loopName), ownerErr)
 	}
-	specHash := dnsForwarderPodSpecHash(podDesired)
-	podDesired.Annotations = map[string]string{proxySpecHashAnnotation: specHash}
 
 	existingPod := &corev1.Pod{}
 	err = r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dnsForwarderPodName(loopName)}, existingPod)
@@ -319,7 +329,7 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 			"forwarder", dnsForwarderPodName(loopName), "namespace", ns, "loop", loopName)
 	} else if err != nil {
 		return fmt.Errorf("get dns forwarder pod %s/%s: %w", ns, dnsForwarderPodName(loopName), err)
-	} else if existingPod.Annotations[proxySpecHashAnnotation] != specHash {
+	} else if existingPod.DeletionTimestamp == nil && existingPod.Annotations[proxySpecHashAnnotation] != specHash {
 		// Spec drift: delete and recreate (the Owns(Pod) watch re-reconciles).
 		log.Info("dns forwarder pod spec drift detected, deleting for recreation",
 			"forwarder", dnsForwarderPodName(loopName), "loop", loopName)
@@ -344,6 +354,140 @@ func (r *LoopReconciler) ensureDNSForwarder(ctx context.Context, loop *v1alpha1.
 		r.surfaceDNSForwarderNotReady(loop, why)
 	} else {
 		r.clearDNSForwarderNotReady(loop)
+	}
+	return nil
+}
+
+// dnsForwarderAllow is the list of names that the forwarder answers, as JSON
+// (docs/specs/dns-name-fence.md). It holds only the names that the operator itself puts
+// into the sandbox pod and the verify pod. The hosts of spec.network are not in it: the
+// egress proxy looks them up. Both pods share one list, and the NetworkPolicies still
+// decide who can connect.
+func (r *LoopReconciler) dnsForwarderAllow(ctx context.Context, loop *v1alpha1.Loop) (string, error) {
+	domain := r.clusterDomain()
+	names := []string{} // not nil: a list without names is a list
+	addService := func(service string) {
+		names = append(names, service+"."+loop.Namespace+".svc."+domain)
+	}
+	if loop.Spec.Agent.EndpointSecretRef != "" {
+		addService(proxyServiceName(loop.Name))
+	}
+	_, egressProxy, err := r.egressProxyAllows(ctx, loop)
+	if err != nil {
+		return "", err
+	}
+	if egressProxy {
+		addService(egressProxyServiceName(loop.Name))
+	}
+	effective, err := r.effectivePolicy(ctx, loop)
+	if err != nil {
+		return "", err
+	}
+	for _, tool := range effective.Tools {
+		addService(toolProxyServiceName(loop.Name, tool.Name))
+	}
+	// Only an in-cluster repository is reached directly; the egress proxy looks up others.
+	repoHost := workspaceRepoHost(loop.Spec.Workspace.Repo)
+	if _, inCluster := r.serviceNamespaceFromHost(repoHost); inCluster {
+		names = append(names, strings.TrimSuffix(repoHost, "."+domain)+"."+domain)
+	}
+	slices.Sort(names) // the order must not change the spec hash
+	data, err := json.Marshal(dnsforwarder.AllowConfig{
+		Names:    slices.Compact(names),
+		Searches: dnsSearchesClusterFirst(loop.Namespace, domain),
+	})
+	return string(data), err
+}
+
+// desiredDNSForwarderPod is the forwarder pod with the current list and its spec hash.
+func (r *LoopReconciler) desiredDNSForwarderPod(ctx context.Context, loop *v1alpha1.Loop) (*corev1.Pod, error) {
+	allow, err := r.dnsForwarderAllow(ctx, loop)
+	if err != nil {
+		return nil, fmt.Errorf("make the list of allowed names of the dns forwarder: %w", err)
+	}
+	pod := r.buildDNSForwarderPod(loop.Name, loop.Namespace)
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: dnsforwarder.EnvAllow, Value: allow})
+	pod.Annotations = map[string]string{proxySpecHashAnnotation: dnsForwarderPodSpecHash(pod)}
+	return pod, nil
+}
+
+// fenceDNS replaces an outdated forwarder before any step can hold the Loop. Without it, a
+// held Loop would go on after an upgrade with a forwarder that answers every name. If such
+// a forwarder cannot be replaced, fenceDNS stops the pods that run code of the agent.
+//
+// It does nothing for a Loop without such a pod, so a Loop that was held from the start
+// gets no forwarder.
+func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) error {
+	if terminalQuiescent(loop) {
+		return nil
+	}
+	inUse, err := r.dnsForwarderInUse(ctx, loop)
+	if err != nil || !inUse {
+		return err
+	}
+	ensureErr := r.ensureDNSForwarder(ctx, loop)
+	pod := &corev1.Pod{}
+	key := client.ObjectKey{Namespace: loop.Namespace, Name: dnsForwarderPodName(loop.Name)}
+	if err := r.Get(ctx, key, pod); err != nil {
+		return cmp.Or(ensureErr, client.IgnoreNotFound(err)) // no forwarder answers no name
+	}
+	why := ""
+	switch {
+	case !metav1.IsControlledBy(pod, loop):
+		why = "a foreign forwarder pod occupies the name"
+	case ensureErr != nil && !hasDNSAllowList(pod):
+		why = "it answers every name and cannot be replaced: " + ensureErr.Error()
+	default:
+		return ensureErr
+	}
+	if err := cmp.Or(r.suspendSandboxIfRunning(ctx, loop), r.deleteOwnVerifyJob(ctx, loop)); err != nil {
+		r.surfaceDNSForwarderNotReady(loop, why+"; the sandbox and the verify Job could not be stopped: "+err.Error())
+		return cmp.Or(ensureErr, err)
+	}
+	r.surfaceDNSForwarderNotReady(loop, why+"; the sandbox and the verify Job are stopped")
+	return ensureErr
+}
+
+// hasDNSAllowList reports whether the pod got a list. A forwarder of an operator without
+// this list answers every name.
+func hasDNSAllowList(pod *corev1.Pod) bool {
+	for i := range pod.Spec.Containers {
+		for _, e := range pod.Spec.Containers[i].Env {
+			if e.Name == dnsforwarder.EnvAllow {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dnsForwarderInUse reports whether the Loop has a running sandbox or a verify Job.
+func (r *LoopReconciler) dnsForwarderInUse(ctx context.Context, loop *v1alpha1.Loop) (bool, error) {
+	sb := &sandboxv1beta1.Sandbox{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, sb)
+	if err == nil && sb.Spec.OperatingMode != sandboxv1beta1.SandboxOperatingModeSuspended {
+		return true, nil
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return false, fmt.Errorf("get sandbox %s/%s: %w", loop.Namespace, sandboxName(loop.Name), err)
+	}
+	err = r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: verifyJobName(loop)}, &batchv1.Job{})
+	if client.IgnoreNotFound(err) != nil {
+		return false, fmt.Errorf("get verify job %s/%s: %w", loop.Namespace, verifyJobName(loop), err)
+	}
+	return err == nil, nil
+}
+
+// deleteOwnVerifyJob deletes the verify Job of the current iteration with its pods. The
+// operator makes a new one when the gates allow it.
+func (r *LoopReconciler) deleteOwnVerifyJob(ctx context.Context, loop *v1alpha1.Loop) error {
+	job := &batchv1.Job{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: verifyJobName(loop)}, job)
+	if err == nil && !foreignVerifyJob(job, loop) {
+		err = r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete verify job %s/%s: %w", loop.Namespace, verifyJobName(loop), err)
 	}
 	return nil
 }
@@ -465,11 +609,25 @@ func (r *LoopReconciler) clearDNSForwarderNotReady(loop *v1alpha1.Loop) {
 	}
 }
 
+// dnsForwarderEndMessage says why the forwarder ended, for example because it could not read
+// its list.
+func dnsForwarderEndMessage(pod *corev1.Pod) string {
+	for _, cs := range pod.Status.ContainerStatuses {
+		for _, end := range []*corev1.ContainerStateTerminated{cs.State.Terminated, cs.LastTerminationState.Terminated} {
+			if end != nil && end.Message != "" {
+				return ": " + strings.TrimSpace(end.Message[:min(len(end.Message), 500)])
+			}
+		}
+	}
+	return ""
+}
+
 // dnsForwarderReadiness is the SINGLE readiness fact the sandbox gate, the
 // verify Job gate and the condition all read (I284B review round 1 P1-2):
 // the forwarder is Ready when its Service has a ClusterIP (the resolver
-// target) AND its pod exists, is owned by the Loop, and is Ready (the
-// readiness probe on the pod's port). Waiting on the ClusterIP alone was
+// target) AND its pod exists, is owned by the Loop, has the current spec hash (so it has
+// the current list of names), is not being deleted, and is Ready (the readiness probe on
+// the pod's port). Waiting on the ClusterIP alone was
 // unsafe (a ClusterIP routes through kube-proxy DNAT to whatever pod the
 // Service selects at query time — and a ClusterIP can be assigned while the
 // pod is absent, restarting, or foreign), and each gate reading its own
@@ -500,8 +658,18 @@ func (r *LoopReconciler) dnsForwarderReadiness(ctx context.Context, loop *v1alph
 	if !metav1.IsControlledBy(pod, loop) {
 		return svc.Spec.ClusterIP, true, "a foreign forwarder pod occupies the name", nil
 	}
+	if pod.DeletionTimestamp != nil {
+		return svc.Spec.ClusterIP, true, "the forwarder pod is being deleted", nil
+	}
+	desired, err := r.desiredDNSForwarderPod(ctx, loop)
+	if err != nil {
+		return svc.Spec.ClusterIP, true, "", err
+	}
+	if pod.Annotations[proxySpecHashAnnotation] != desired.Annotations[proxySpecHashAnnotation] {
+		return svc.Spec.ClusterIP, true, "the forwarder pod is older than the current list of names or operator; it is being replaced", nil
+	}
 	if !isPodReady(pod) {
-		return svc.Spec.ClusterIP, true, "the forwarder pod is not Ready yet", nil
+		return svc.Spec.ClusterIP, true, "the forwarder pod is not Ready yet" + dnsForwarderEndMessage(pod), nil
 	}
 	return svc.Spec.ClusterIP, false, "", nil
 }

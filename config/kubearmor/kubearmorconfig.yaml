@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/instance: kubearmorconfig-default
     app.kubernetes.io/part-of: kubearmoroperator
 spec:
-  # Block must be set before the agent starts for the first time: KubeArmor
+  # Set block before the first Loop, and do not change it later: KubeArmor
   # decides by defaultFilePosture if the exec allowlist blocks or only audits.
   defaultFilePosture: block
   defaultNetworkPosture: block

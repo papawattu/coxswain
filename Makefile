@@ -565,7 +565,7 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 	kubectl rollout status deploy/agent-sandbox-controller -n agent-sandbox-system --timeout=120s
 	@bash hack/install-kubearmor.sh "$$(kubectl config current-context)"
 	@echo "Verifying the KubeArmor default posture is block (BPF-LSM exec/whitelist enforcement)."
-	@echo "The posture is set in config/kubearmor/kubearmorconfig.yaml, NOT by editing the config + restarting the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so block must be in place before the agent first starts. A post-install config edit + agent rollout-restart is also host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
+	@echo "The posture is set in config/kubearmor/kubearmorconfig.yaml, NOT by a restart of the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so set block before the first Loop. A change of the posture needs no restart of the agent. A restart is host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
 		&& KA_NS=$$(kubectl get configmap -A --no-headers 2>/dev/null | awk '$$2=="kubearmor-config"{print $$1; exit}') \
 		&& [ -n "$$KA_NS" ] \
 		&& FP=$$(kubectl -n "$$KA_NS" get configmap kubearmor-config -o jsonpath='{.data.defaultFilePosture}' 2>/dev/null) \

@@ -453,18 +453,71 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 		return cmp.Or(ensureErr, client.IgnoreNotFound(err)) // no forwarder answers no name
 	}
 	why := ""
+	// passContinues reports whether the pass must CONTINUE after the agent is
+	// stopped (return nil instead of ensureErr), as T-235's gone-pod branch does.
+	passContinues := false
 	switch {
 	case !metav1.IsControlledBy(pod, loop):
 		why = "a foreign forwarder pod occupies the name"
 	case ensureErr != nil && !hasDNSAllowList(pod):
 		why = "it answers every name and cannot be replaced: " + ensureErr.Error()
+	case ensureErr != nil && r.dnsForwarderPartGone(ctx, loop):
+		// T-240 (bug against T-210, the same class as T-235): the pod is there,
+		// but a part of the forwarder — its Service or its NetworkPolicy — is gone
+		// and its recreation is refused (a quota at zero, a refused verb), so the
+		// forwarder can no longer be fully restored. The sandbox's dnsConfig names
+		// the forwarder Service's ClusterIP (I284 part 2 / D146 (a)) and the
+		// NetworkPolicy is the forwarder's only fence, so a refused recreation
+		// leaves the agent running without a usable, fenced DNS route. T-235's
+		// branch needs a GONE pod; this is the pod-present half of the same class
+		// (T-210 criterion 1: every gate that can stop a running sandbox is looked
+		// at in each pass).
+		//
+		// The branch stops the agent and surfaces the hold, then returns nil so the
+		// pass CONTINUES: PolicyEnforced is rewritten from the live engine
+		// observation instead of the pass ending on the stale True (T-235 PART 2:
+		// a stopped agent must not keep claiming PolicyEnforced=True). The retry
+		// signal still reaches the caller — phaseBootstrap's ensureDNSForwarder
+		// refuses the create again and ends the pass with the same error.
+		//
+		// The case keys on the parts being GONE (dnsForwarderPartGone), not on
+		// any ensure error: ensureDNSForwarder also fails when a REFERENCED
+		// AgentPolicy is missing (T-204: "a policy that is gone stops no verify
+		// Job") or when an unrelated read errors (T-191: "the agent goes on"),
+		// and those must not stop the agent — the forwarder's own infrastructure
+		// is intact there.
+		why = "the forwarder cannot be fully restored (a part of it is gone and its recreation is refused): " + ensureErr.Error()
+		passContinues = true
 	default:
 		return ensureErr
 	}
 	if err := r.stopAgentAndSurfaceDNSHold(ctx, loop, why); err != nil {
 		return cmp.Or(ensureErr, err)
 	}
+	if passContinues {
+		return nil
+	}
 	return ensureErr
+}
+
+// dnsForwarderPartGone reports whether one of the forwarder's own
+// infrastructure parts — its Service or its NetworkPolicy — is absent from the
+// cluster. T-240: the stop decision must key on the parts being GONE, not on
+// any ensureDNSForwarder error (a missing referenced AgentPolicy or an
+// unrelated read error also fails the ensure and must not stop the agent).
+// Uses the same cached client as fenceDNS's own pod Get; a stale cache delays
+// the stop by one pass (the error requeues), it never skips it.
+func (r *LoopReconciler) dnsForwarderPartGone(ctx context.Context, loop *v1alpha1.Loop) bool {
+	svc := &corev1.Service{}
+	if apierrors.IsNotFound(r.Get(ctx, client.ObjectKey{
+		Namespace: loop.Namespace, Name: dnsForwarderServiceName(loop.Name),
+	}, svc)) {
+		return true
+	}
+	np := &networkingv1.NetworkPolicy{}
+	return apierrors.IsNotFound(r.Get(ctx, client.ObjectKey{
+		Namespace: loop.Namespace, Name: dnsForwarderNetpolName(loop.Name),
+	}, np))
 }
 
 // stopAgentAndSurfaceDNSHold stops the pods that run the agent's code (the

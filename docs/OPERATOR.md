@@ -1627,6 +1627,36 @@ logs (0005-A1 row 8). What the agent receives depends on
   the tunnel-only egress proxy, not solved (ADR-0007, "Known limits of
   tunnel-only mode").
 
+## The block count and KubeArmor's alert throttling
+
+KubeArmor has an alert-throttling setting (`alertThrottling`, on by default,
+with `maxAlertPerSec: 10` in the configuration QUICKSTART applies). When an
+agent refuses more than `maxAlertPerSec` actions in a second, it stops writing
+a record per refusal and writes one `AlertThreshold` record instead (the T-173
+run recorded `MaxAlertsPerSec=10`, `DroppingAlertsInterval=30`). The setting
+changes how to read `status.policy.blockedCount` and `PolicyBlocked`:
+
+- **Throttling on (the default):** the count is a lower bound. After an
+  AlertThreshold record the operator reports "at least N action(s) blocked …
+  LOWER BOUND" (PolicyBlocked=True). If the count is 0 after an AlertThreshold
+  record, the operator reports PolicyBlocked=Unknown with reason
+  `AlertThreshold` and clears `BlockedCount` — a 0 there does not mean nothing
+  was blocked.
+- **Throttling off:** every refusal writes a Block record. The measured cost:
+  the same burst of 300 refused reads of a blocked file wrote 500 Block
+  records with throttling off (KubeArmor writes more than one record per
+  refusal) and 242 with it on. Off means more agent log lines on stdout —
+  more log disk and memory on a busy cluster.
+- **Turning throttling off does not recover the DNS count.** In the same
+  measured runs (kind, KubeArmor v1.7.5, one burst each with throttling on and
+  off), refused DNS lookups appeared as audit-level Network records (action
+  unset) and never as Block records, in either mode. That is what the runs
+  show; why KubeArmor records them that way is not established. No setting
+  recovers the DNS symptom in the block count.
+
+Evidence: `.samples/t206/throttle/` (`run-on.txt`, `run-off.txt`,
+`SUMMARY.txt`). See also TROUBLESHOOTING.md, the blocked-action count table.
+
 ## Reading the DNS forwarder log
 
 Every Loop has a DNS forwarder:

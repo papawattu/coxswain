@@ -56,7 +56,7 @@ spec:
     image: coxswain-runner:latest
     endpointSecretRef: vllm-no-auth
     modelEndpoint: 192.168.1.20:8000
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
   # No policyRefs (D46, owner decision (c), 2026-10-03): exec fencing
   # applies to the operator-owned proxies, not the agent — an agent exec
   # list that omits the runner's shell (/bin/sh) fails fast (reason
@@ -111,7 +111,7 @@ spec:
     image: coxswain-runner:latest
     endpointSecretRef: vllm-no-auth
     modelEndpoint: 192.168.1.20:8000
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
   # No policyRefs (D46, as task 1)
 ```
 

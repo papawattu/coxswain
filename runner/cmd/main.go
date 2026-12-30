@@ -27,7 +27,7 @@
 //   - COX_WORKSPACE: the workspace directory (default /workspace).
 //   - COX_MODEL: the model name passed to /v1/chat/completions (default
 //     "local-model"). It must match a model the upstream model server serves
-//     (vLLM validates it; e.g. 'qwen3.8-27b' on the local 192.168.1.20:8000).
+//     (vLLM validates it; e.g. 'qwen4-35b-a3b-pool' on the local 192.168.1.20:8000).
 //   - COX_MODEL_TIMEOUT: optional per-request model timeout (F46), a Go
 //     duration ("90s") or a bare number of seconds. Absent, invalid or <= 0
 //     keeps the runner default (120s). Set by the operator from

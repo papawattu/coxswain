@@ -48,7 +48,7 @@ metadata:
 spec:
   agent:
     endpointSecretRef: beta-model-creds
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
     modelEndpoint: 192.168.1.20:8000
   delivery:
     mode: PullRequest

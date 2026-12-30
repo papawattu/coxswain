@@ -39,7 +39,7 @@
 # kind-coxswain-dev, kind-coxswain-calico and kind-coxswain-alpha are NEVER
 # touched or deleted.
 #
-# Model: the REAL vLLM endpoint 192.168.1.20:8000 (qwen3.8-27b), as A6 did.
+# Model: the REAL vLLM endpoint 192.168.1.20:8000 (qwen4-35b-a3b-pool), as A6 did.
 # Reachability is PROVEN from a pod in this cluster before any Loop is
 # applied; an unreachable endpoint is a hard STOP with the failing probe
 # pasted (no silent stub fallback, #124 norm).
@@ -63,7 +63,7 @@ CLUSTER="coxswain-snap"
 NS="${NS:-beta-e2e}"
 REPO="${REPO:-https://github.com/papawattu/coxswain-sandbox.git}"
 VLLM_ENDPOINT="${VLLM_ENDPOINT:-192.168.1.20:8000}"
-VLLM_MODEL="${VLLM_MODEL:-qwen3.8-27b}"
+VLLM_MODEL="${VLLM_MODEL:-qwen4-35b-a3b-pool}"
 AGENT_IMG="docker.io/library/golang:1.26"
 PHASE_POLL=4
 # PHASE_CAP: how long a run may sit in one non-terminal phase before it is

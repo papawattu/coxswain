@@ -193,7 +193,8 @@ The A0.1 procedure (`docs/DOGFOOD.md`, T-110) executed for one opted-in goal:
 
 Evidence in the task history and a mail to the PO + orchestrator: the GitOps
 apply (the homelab-repo commit), the `kubectl get` outputs (quota, limits,
-pods), the fence probes (both outcomes), `kubectl get loop` (final state with
+pods), the fence probes (the failing probe's output, plus the Loop's own
+clone/model/verify success as the control pair), `kubectl get loop` (final state with
 the Judge column), the delivered PR (candidate 1/2; the body carries the
 declared checks and their output, T-73), the cleanup orphan check, and the
 capture directory as the durable record. Evidence claims name the file and,

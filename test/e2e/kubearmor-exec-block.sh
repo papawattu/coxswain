@@ -42,7 +42,6 @@ cd "$(dirname "$0")/../../.."
 export PATH="$PATH:$(go env GOPATH)/bin"
 
 KIND_CLUSTER="${KIND_CLUSTER:-coxswain-dev}"
-KUBEARMOR_VERSION="${KUBEARMOR_VERSION:-v1.7.5}"   # the v-prefix is mandatory (Docker Hub tags)
 NAMESPACE=default
 LOOP=execblock
 AGENT_POLICY=allow-go

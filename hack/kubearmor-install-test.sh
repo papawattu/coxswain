@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="$ROOT/config/kubearmor/kubearmorconfig.yaml"
 SCRIPT="$ROOT/hack/install-kubearmor.sh"
 TMP="$(mktemp -d)"
-trap 'rm -f "$TMP"/bin/karmor "$TMP"/bin/kubectl "$TMP"/config.txt "$TMP"/calls "$TMP"/out "$TMP"/nodes "$TMP"/pods.json "$TMP"/old-install "$TMP"/ctx; rmdir "$TMP/bin" "$TMP"' EXIT
+trap 'rm -f "$TMP"/bin/karmor "$TMP"/bin/kubectl "$TMP"/config.txt "$TMP"/calls "$TMP"/out "$TMP"/nodes "$TMP"/pods.json "$TMP"/old-install "$TMP"/ctx; rm -rf "$TMP/kindup" "$TMP/kindup-calls"; rmdir "$TMP/bin" "$TMP"' EXIT
 mkdir "$TMP/bin"
 FAILED=0
 ok() { echo "ok: $1"; }
 bad() { echo "FAIL: $1"; FAILED=1; }
 
-# 1. The config: four images with a version tag, a memory limit, and the block posture.
+# 1. The config: four images with a version tag, a memory limit, the block posture, the stdout log (Q1), and visibility off (Q2).
 python3 - "$CONFIG" >"$TMP/config.txt" <<'EOF'
 import re, sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))["spec"]
@@ -32,10 +32,15 @@ for k in ("kubearmorImage", "kubearmorInitImage", "kubearmorControllerImage", "k
     print("image", k, image, "pinned" if re.search(r":v\d+\.\d+\.\d+$", image) else "NOT-PINNED")
 print("limit", s["kubearmorImage"].get("resources", {}).get("limits", {}).get("memory", "none"))
 print("posture", s["defaultFilePosture"], s["defaultNetworkPosture"], s["defaultCapabilitiesPosture"])
+logpath = next((e.get("value") for e in s.get("globalEnv", []) if e.get("name") == "LOGPATH"), "missing")
+print("logpath", logpath)
+print("visibility", s.get("defaultVisibility", "missing"))
 EOF
 if [ "$(grep -c ' pinned$' "$TMP/config.txt")" = 4 ]; then ok "the config pins four images"; else bad "an image of the config has no version tag: $(grep NOT-PINNED "$TMP/config.txt")"; fi
 if grep -qE '^limit [0-9]+(Mi|Gi)$' "$TMP/config.txt"; then ok "the config sets a memory limit"; else bad "the config sets no memory limit"; fi
 if grep -q '^posture block block block$' "$TMP/config.txt"; then ok "the config blocks"; else bad "the posture is not block: $(grep posture "$TMP/config.txt")"; fi
+if [ "$(awk '$1=="logpath"{print $2}' "$TMP/config.txt")" = "stdout" ]; then ok "the config logs to stdout (Q1)"; else bad "the config does not log to stdout: $(grep logpath "$TMP/config.txt")"; fi
+if [ "$(awk '$1=="visibility"{print $2}' "$TMP/config.txt")" = "none" ]; then ok "the config has visibility off (Q2)"; else bad "the config does not have visibility off: $(grep visibility "$TMP/config.txt")"; fi
 
 # 2. The script: the operator is pinned, the config of karmor is not used, ours is applied.
 cat >"$TMP/bin/karmor" <<EOF
@@ -90,6 +95,7 @@ if [ -z "$left" ]; then ok "every install is pinned"; else bad "an install witho
 op="$(sed -n 's/^KUBEARMOR_OPERATOR_VERSION=//p' "$SCRIPT")"
 if [ -n "$op" ] && grep -q -- "^karmor install --operator-tag $op --skip-deploy" "$ROOT/docs/QUICKSTART.md"; then ok "the QUICKSTART installs the operator version of the script"; else bad "the QUICKSTART does not install operator '$op'"; fi
 if grep -q "memory.*$want\|$want.*memory" "$ROOT/docs/QUICKSTART.md"; then ok "the QUICKSTART names the limit"; else bad "the QUICKSTART does not name the limit $want"; fi
+if grep -qF "kubectl apply -f config/kubearmor/kubearmorconfig.yaml" "$ROOT/docs/QUICKSTART.md"; then ok "the QUICKSTART applies our config (Q4)"; else bad "the QUICKSTART has no apply line for config/kubearmor/kubearmorconfig.yaml (Q4)"; fi
 
 # 4. T-224: the kind-up context guard. It runs the REAL
 # hack/kind-up-context-check.sh with a stub kubectl that reports one
@@ -134,6 +140,34 @@ if guard "coxswain"; then bad "the guard passed when no context is set"; else
 	ok "the guard fails when no context is set"
 	grep -q "No kubectl context" "$TMP/out" || bad "the no-context message is missing: $(cat "$TMP/out")"
 fi
+
+# 5. T-226: the kind-up target installs KubeArmor (Q5), runs the context guard
+# (T-224 (a)(i)), and matches an existing cluster's name with a whole-line grep
+# ((a)(ii): a substring match would treat "cox" as "coxswain-dev"). These read
+# the real Makefile's kind-up recipe.
+kindup="$(awk '/^kind-up:/{f=1; print; next} f && /^[^[:space:]]/{exit} f{print}' "$ROOT/Makefile")"
+if [ -n "$kindup" ]; then ok "the kind-up target is found"; else bad "the kind-up target is not found in the Makefile"; fi
+if printf '%s\n' "$kindup" | grep -q 'hack/install-kubearmor.sh'; then ok "kind-up installs KubeArmor (Q5)"; else bad "kind-up does not call hack/install-kubearmor.sh (Q5)"; fi
+if printf '%s\n' "$kindup" | grep -q 'hack/kind-up-context-check.sh'; then ok "kind-up runs the context guard (a-i)"; else bad "kind-up does not call hack/kind-up-context-check.sh (a-i)"; fi
+if printf '%s\n' "$kindup" | grep -q 'get clusters | grep -qxF'; then ok "kind-up matches the cluster name with a whole-line grep (a-ii)"; else bad "kind-up does not use grep -qxF for the cluster name (a-ii)"; fi
+
+# 6. T-226 (b): an empty KIND_CLUSTER must stop kind-up with the NAME message
+# before any cluster is created. Run the REAL kind-up recipe with a stubbed
+# kind/kubectl/docker/curl/karmor (no cluster, no network): the name check must
+# fire ahead of "kind create cluster".
+mkdir "$TMP/kindup"
+for t in kind kubectl docker curl karmor; do
+	printf '#!/usr/bin/env bash\necho "%s $*" >>"%s"\nexit 0\n' "$t" "$TMP/kindup-calls" >"$TMP/kindup/$t"
+	chmod +x "$TMP/kindup/$t"
+done
+: >"$TMP/kindup-calls"
+set +e
+env -u MAKEFLAGS -u MAKELEVEL PATH="$TMP/kindup:$PATH" make -C "$ROOT" --no-print-directory kind-up KIND_CLUSTER="" KIND="$TMP/kindup/kind" >"$TMP/out" 2>&1
+rc=$?
+set -e
+if [ "$rc" != 0 ]; then ok "kind-up stops when KIND_CLUSTER is empty (b)"; else bad "kind-up exited 0 when KIND_CLUSTER is empty (b)"; fi
+if grep -q "KIND_CLUSTER is empty" "$TMP/out"; then ok "kind-up names the empty KIND_CLUSTER (b)"; else bad "the empty-KIND_CLUSTER message is missing: $(cat "$TMP/out")"; fi
+if grep -q "create cluster" "$TMP/kindup-calls"; then bad "kind-up created a cluster when KIND_CLUSTER is empty (b): $(cat "$TMP/kindup-calls")"; else ok "kind-up did not create a cluster when KIND_CLUSTER is empty (b)"; fi
 
 [ "$FAILED" = 0 ] || exit 1
 echo "PASS"

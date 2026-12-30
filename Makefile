@@ -288,7 +288,6 @@ KIND_NODE_IMAGE ?= kindest/node:v1.34.0
 # no controller image existed). The version is pinned here, in exactly one
 # place, and the release manifest is derived from it.
 AGENT_SANDBOX_VERSION ?= v1.0.4
-KUBEARMOR_VERSION ?= v1.7.5
 # D38: the enforcing-CNI profile. Calico is pinned; the cluster and pool
 # CIDRs must keep matching config/dev (POD_CIDR 10.244.0.0/16, service CIDR
 # 10.96.0.0/12 — kind's default, left as-is). The Calico manifest URL is
@@ -545,6 +544,10 @@ kind-calico-up: ## D38: create the coxswain-calico kind cluster (Calico $(CALICO
 
 .PHONY: kind-up
 kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGENT_SANDBOX_VERSION)
+	@if [ -z "$(KIND_CLUSTER)" ]; then \
+		echo "KIND_CLUSTER is empty. Set KIND_CLUSTER=<name> before kind-up; an empty name would match every existing cluster and install against the wrong one." >&2; \
+		exit 1; \
+	fi
 	@command -v $(KIND) >/dev/null 2>&1 || { \
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
@@ -605,7 +608,7 @@ setup-test-e2e: kind-up crd-drift-check ## Set up a Kind cluster for e2e tests (
 # the agent container is blocked by the operator's KubeArmorPolicy. Requires the
 # kind cluster + operator (make deploy with --allow-unenforced) already running.
 kubearmor-e2e:
-	@KUBEARMOR_VERSION=$(KUBEARMOR_VERSION) bash test/e2e/kubearmor-exec-block.sh
+	@bash test/e2e/kubearmor-exec-block.sh
 
 .PHONY: test-e2e
 test-e2e: evil-probes-test evil-standin-test evil-agent-e2e-selftest setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.

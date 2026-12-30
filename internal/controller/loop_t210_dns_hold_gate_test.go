@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/cni"
 )
 
 var _ = Describe("T-210: the DNS hold does not blind the other gates", func() {
@@ -208,5 +209,48 @@ var _ = Describe("T-210: the DNS hold does not blind the other gates", func() {
 			"T-210 criterion 4: the model-proxy reason must be shown even though enforcement ")
 		Expect(proxy.Status).To(Equal(metav1.ConditionTrue),
 			"the model proxy never came up, so ModelProxyNotReady must be True")
+	})
+
+	It("suspends a running sandbox when the clone gate is closed during the hold (T-210 AC1, gate 11)", func() {
+		// The clone gate is closed: baseCommit is not yet pinned (the clone has
+		// not completed), so cloneGateSuspended holds fail-closed. Enforcement
+		// is enforcing and every other gate is open, so this suspension can
+		// only come from the clone gate.
+		r.Enforcer = &fakeEnforcer{enforcing: true, reason: "Enforcing"}
+
+		name := "t210-clone-gate"
+		Expect(k8sClient.Create(ctx, buildLoop(name))).To(Succeed())
+		// baseCommit is deliberately NOT seeded: an empty baseCommit is the
+		// "clone not pinned" state the clone gate holds on (fail-closed).
+		seedRunningSandbox(name)
+
+		reconcileLoop(name)
+
+		Expect(sandboxMode(name)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"T-210 AC1: the clone gate must be examined during the DNS hold; a running "+
+				"sandbox with an unpinned clone is suspended fail-closed, not left Running")
+	})
+
+	It("suspends a running sandbox when the CNI gate is closed during the hold (T-210 AC1, gate 12)", func() {
+		// The CNI gate is closed: the prober reports CNIUnenforced, so the
+		// network layer does not police egress and the sandbox is held
+		// Suspended (fail-closed). Enforcement is enforcing, the clone is
+		// pinned, and every other gate is open, so this suspension can only
+		// come from the CNI gate.
+		r.Enforcer = &fakeEnforcer{enforcing: true, reason: "Enforcing"}
+		prober := cni.NewFakeProber()
+		prober.SetResult(cni.CNIProbeResult{Reason: cni.ReasonCNIUnenforced})
+		r.CNIProber = prober
+
+		name := "t210-cni-gate"
+		Expect(k8sClient.Create(ctx, buildLoop(name))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, name, t210NS)
+		seedRunningSandbox(name)
+
+		reconcileLoop(name)
+
+		Expect(sandboxMode(name)).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"T-210 AC1: the CNI gate must be examined during the DNS hold; a running "+
+				"sandbox with a non-enforcing CNI is suspended fail-closed, not left Running")
 	})
 })

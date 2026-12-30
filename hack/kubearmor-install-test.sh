@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="$ROOT/config/kubearmor/kubearmorconfig.yaml"
 SCRIPT="$ROOT/hack/install-kubearmor.sh"
 TMP="$(mktemp -d)"
-trap 'rm -f "$TMP"/bin/karmor "$TMP"/bin/kubectl "$TMP"/config.txt "$TMP"/calls "$TMP"/out "$TMP"/nodes "$TMP"/pods.json "$TMP"/old-install; rmdir "$TMP/bin" "$TMP"' EXIT
+trap 'rm -f "$TMP"/bin/karmor "$TMP"/bin/kubectl "$TMP"/config.txt "$TMP"/calls "$TMP"/out "$TMP"/nodes "$TMP"/pods.json "$TMP"/old-install "$TMP"/ctx; rmdir "$TMP/bin" "$TMP"' EXIT
 mkdir "$TMP/bin"
 FAILED=0
 ok() { echo "ok: $1"; }
@@ -90,6 +90,50 @@ if [ -z "$left" ]; then ok "every install is pinned"; else bad "an install witho
 op="$(sed -n 's/^KUBEARMOR_OPERATOR_VERSION=//p' "$SCRIPT")"
 if [ -n "$op" ] && grep -q -- "^karmor install --operator-tag $op --skip-deploy" "$ROOT/docs/QUICKSTART.md"; then ok "the QUICKSTART installs the operator version of the script"; else bad "the QUICKSTART does not install operator '$op'"; fi
 if grep -q "memory.*$want\|$want.*memory" "$ROOT/docs/QUICKSTART.md"; then ok "the QUICKSTART names the limit"; else bad "the QUICKSTART does not name the limit $want"; fi
+
+# 4. T-224: the kind-up context guard. It runs the REAL
+# hack/kind-up-context-check.sh with a stub kubectl that reports one
+# current-context. The guard must pass only when that context is kind-<cluster>,
+# and must stop (loudly) on an empty KIND_CLUSTER, a foreign context, or no
+# context. It never changes the context itself.
+GUARD="$ROOT/hack/kind-up-context-check.sh"
+set_ctx() { # <context>: the stub kubectl reports it as the current context
+	printf '%s' "$1" >"$TMP/ctx"
+	cat >"$TMP/bin/kubectl" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = config ] && [ "\$2" = current-context ]; then
+	c=\$(cat "$TMP/ctx" 2>/dev/null) || c=
+	if [ -n "\$c" ]; then printf '%s\n' "\$c"; exit 0; fi
+	exit 1
+fi
+exit 0
+EOF
+	chmod +x "$TMP/bin/kubectl"
+}
+guard() { # <cluster>: run the real guard with the stub; output lands in $TMP/out
+	PATH="$TMP/bin:$PATH" bash "$GUARD" "$1" >"$TMP/out" 2>&1
+}
+
+set_ctx ""
+if guard ""; then bad "the guard passed when KIND_CLUSTER is empty"; else
+	ok "the guard fails loudly when KIND_CLUSTER is empty"
+	grep -q "KIND_CLUSTER is empty" "$TMP/out" || bad "the empty-KIND_CLUSTER message is missing: $(cat "$TMP/out")"
+fi
+
+set_ctx "kind-coxswain"
+if guard "coxswain"; then ok "the guard passes when the context is kind-<cluster>"; else bad "the guard failed when the context is kind-<cluster>: $(cat "$TMP/out")"; fi
+
+set_ctx "hermes"
+if guard "coxswain"; then bad "the guard passed when the context points at another cluster"; else
+	ok "the guard stops when the context points at another cluster"
+	grep -q "hermes" "$TMP/out" || bad "the foreign-context message does not name it: $(cat "$TMP/out")"
+fi
+
+set_ctx ""
+if guard "coxswain"; then bad "the guard passed when no context is set"; else
+	ok "the guard fails when no context is set"
+	grep -q "No kubectl context" "$TMP/out" || bad "the no-context message is missing: $(cat "$TMP/out")"
+fi
 
 [ "$FAILED" = 0 ] || exit 1
 echo "PASS"

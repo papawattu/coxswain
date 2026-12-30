@@ -549,13 +549,13 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)*") \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)' on $(KIND_NODE_IMAGE)..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) ;; \
-	esac
+	@if $(KIND) get clusters | grep -qxF "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)' on $(KIND_NODE_IMAGE)..."; \
+		$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE); \
+	fi
+	@bash hack/kind-up-context-check.sh "$(KIND_CLUSTER)"
 	@echo "Installing agent-sandbox $(AGENT_SANDBOX_VERSION) from the release manifest..."
 	curl -fsSL "$(AGENT_SANDBOX_MANIFEST)" | kubectl apply -f -
 	@echo "Pre-loading the controller image into the kind node (offline-host fallback)"

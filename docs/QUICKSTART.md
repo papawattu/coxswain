@@ -888,7 +888,7 @@ record per refusal once the rate is exceeded. After it, the Loop's block count
 reads as a lower bound ("at least N"), and a 0 after a threshold record reads
 as Unknown — not "nothing blocked". Turning it off records every refusal at
 the cost of agent log volume. Refused DNS lookups are Block records in both
-modes (measured: 37 of 40 with throttling on, 36 of 40 with it off, at 4
+modes (measured: 39 of 40 with throttling on, 35 of 40 with it off, at 4
 lookups per second); at that rate throttling removed none of them.
 The full trade-off: [OPERATOR.md](OPERATOR.md#the-block-count-and-kubearmors-alert-throttling).
 

@@ -203,21 +203,10 @@ log agent-sandbox "Ready"
 # KubeArmor (QUICKSTART: REQUIRED — the A1 policy gate + the tool proxy's
 # BPF-LSM DNS fence). The QUICKSTART's `make kind-up` path: the pinned karmor
 # CLI installs the agent.
-KUBEARMOR_VERSION="v1.7.5"
-KARMOR="$ROOT/bin/karmor"
-mkdir -p "$ROOT/bin"
-if [ ! -x "$KARMOR" ]; then
-	log kubearmor "pinning the karmor CLI (karmor_1.4.9) to bin/karmor"
-	curl -sfL "https://github.com/kubearmor/kubearmor-client/releases/download/v1.4.9/karmor_1.4.9_linux_amd64.tar.gz" \
-		| tar xz -C "$ROOT/bin" || die "karmor download failed"
-fi
-# karmor 1.4.9 has no --context flag: install into the CURRENT kubectl
-# context (set to the fresh cluster for the duration, then restored).
-PREV_CTX="$(kubectl config current-context 2>/dev/null || echo "")"
-kubectl config use-context "$CTX" >/dev/null 2>&1 || true
-"$KARMOR" install -b all --viz process,file,network --tag "$KUBEARMOR_VERSION" \
-	>"$EVIDENCE/kubearmor-install.log" 2>&1 || { kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true; tail -20 "$EVIDENCE/kubearmor-install.log"; die "KubeArmor install failed (see $EVIDENCE/kubearmor-install.log)"; }
-kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true
+# The pins (operator, agent, controller, relay) and the memory limit of the
+# agent are in the script and in config/kubearmor/kubearmorconfig.yaml (T-208).
+bash "$ROOT/hack/install-kubearmor.sh" "$CTX" >"$EVIDENCE/kubearmor-install.log" 2>&1 ||
+	{ tail -20 "$EVIDENCE/kubearmor-install.log"; die "KubeArmor install failed (see $EVIDENCE/kubearmor-install.log)"; }
 for i in $(seq 1 30); do
 	ready=$(kc -n kubearmor get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatuses[0].ready}{"\n"}{end}' 2>/dev/null | awk '/bpf/ && $2=="true"{print $1}')
 	[ -n "$ready" ] && { log kubearmor "BPF agent pod Ready on the node: $ready"; break; }
@@ -226,7 +215,7 @@ for i in $(seq 1 30); do
 done
 BPF_NODES=$(kc get nodes -l "kubearmor.io/enforcer=bpf" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | tr '\n' ' ')
 [ -n "$BPF_NODES" ] || die "no node carries the BPF-LSM label (the A1 fact is absent; see $EVIDENCE/kubearmor-install.log)"
-log kubearmor "KubeArmor $KUBEARMOR_VERSION installed (BPF-LSM nodes: $BPF_NODES)"
+log kubearmor "KubeArmor installed (BPF-LSM nodes: $BPF_NODES)"
 
 # snapshot-controller (external-snapshotter master; the B1-B4 runs installed it
 # the same way — its Deployment in kube-system + the hostpath plugin's sidecar
@@ -480,6 +469,8 @@ kc -n coxswain-system get deploy coxswain-controller-manager -o jsonpath='{.spec
 # path) must reach the endpoint. Unreachable => STOP with the failing probe
 # pasted (no silent stub fallback).
 kc get ns "$NS" >/dev/null 2>&1 || kc create ns "$NS" >/dev/null
+# KubeArmor visibility is off for the cluster (config/kubearmor/kubearmorconfig.yaml).
+kc annotate ns "$NS" kubearmor-visibility=process,file,network --overwrite >/dev/null
 cat >"$EVIDENCE/reach-eth0.yaml" <<EOF
 apiVersion: v1
 kind: Pod

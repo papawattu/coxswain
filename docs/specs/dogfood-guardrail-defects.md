@@ -1,8 +1,8 @@
 # Spec: dogfood guardrail defects (T-113 D1 to D6)
 
-**Status:** accepted, not in a release yet. Slice 1: T-129, #711, `a200649`.
+**Status:** accepted, released in v0.3.11. Slice 1: T-129, #711, `a200649`.
 Slice 2: T-130, #714, `9af4ee9`. Criterion 8 of slice 2 (the status in
-`docs/ADOPTION-DEFECTS.md`) is still to do, in T-140.
+`docs/ADOPTION-DEFECTS.md`): T-140.
 (product-owner, 2026-12-27)
 **Origin:** `docs/ADOPTION-DEFECTS.md`, run 2026-12-18. All six entries were
 "unsliced". Phase 9 cannot close while a P1 is open.

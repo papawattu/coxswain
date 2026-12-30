@@ -24,6 +24,7 @@ see `docs/QUICKSTART.md`.
 - [Reading the egress proxy log](#reading-the-egress-proxy-log)
 - [Pinning Loops to a node pool (C2)](#pinning-loops-to-a-node-pool-c2)
 - [k3s / flannel / SMB profile (C3)](#k3s--flannel--smb-profile-c3)
+- [The memory limit of KubeArmor](#the-memory-limit-of-kubearmor)
 - [Upgrade](#upgrade)
 
 ---
@@ -36,8 +37,8 @@ The `v*` release tags publish the public images and the `install.yaml` that
 points at them. Fetch and apply:
 
 ```sh
-# Pin the tag. v0.3.10 is the latest release (as of 2026-12-24).
-TAG=v0.3.10
+# Pin the tag. v0.3.11 is the latest release (as of 2026-12-29).
+TAG=v0.3.11
 curl -sfL "https://github.com/papawattu/coxswain/releases/download/${TAG}/install.yaml" \
   -o install.yaml
 kubectl apply -f install.yaml
@@ -759,6 +760,7 @@ field is the most useful diagnostic:
   longer holds every Loop for a full interval.
 - `PolicyEnforced=False` → the KubeArmor policy gate is not enforced. Check
   that KubeArmor is installed and the BPF-LSM hooks are active.
+- `PolicyEnforced=False` reason `KubeArmorRestarted` → KubeArmor on the node of the sandbox started after the agent container, or in the same second, so the lists did not hold for a time. The operator stops the agent and starts it again in a new pod. This uses no sandbox attempt. See "KubeArmor restarted under the agent" in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - `PolicyEnforced=False` reason `AuditOnly` → learn mode (P6b): every policy the Loop references has `spec.auditOnly: true`, so KubeArmor records the agent's activity but blocks nothing. Remove `auditOnly` (or reference an enforcing policy) to enforce.
 
 ### 2. Read the verify Job log
@@ -1185,6 +1187,71 @@ it **watches** the kind: an edit to a `ClusterAgentPolicy` re-reconciles every
 Loop in every namespace that names it, including a narrowing edit (the
 watch's map, `clusterAgentPolicyToLoopRequests`, lists all namespaces).
 
+### The KubeArmor default posture must be `block`
+
+KubeArmor has a default posture for files and one for the network. Both must be
+`block`. With `audit`, KubeArmor writes a record and refuses nothing:
+
+| Setting with the value `audit` | Lists of an AgentPolicy that do not hold |
+| --- | --- |
+| `defaultFilePosture` | `exec` and `files` |
+| `defaultNetworkPosture` | the DNS list of KubeArmor |
+
+The NetworkPolicy does not depend on this setting. `audit` is KubeArmor's own
+default. The install steps in [QUICKSTART.md](QUICKSTART.md) set `block`.
+
+**The operator checks this on every pass of an enforcing Loop** (T-216). It reads
+the two annotations of the Loop's namespace and the `kubearmor-config` ConfigMap
+in the KubeArmor agent namespace. If either does not say `block`, the Loop is held
+with `PolicyEnforced=False` and a reason that names the policy and the list:
+`NamespaceNotTracked` (the namespace is in `spec.untrackedNs`),
+`PostureNotBlocking` (an annotation or the ConfigMap is not `block`, or only one
+of the two annotations is set), or `PostureUnknown` (a read fails, or the
+operator has no right to read). A Loop held for its posture spends no sandbox
+attempt and no active time. A temporary read failure does not stop a running agent
+at once: the Loop is held only after a full minute of failed
+reads. A read the cluster refuses, such as `Forbidden`, holds
+the Loop at once. A failed read before the sandbox's first start also holds the
+Loop at once: the minute of grace protects a running agent, and before the
+first start nothing is running. While reads keep failing, a Warning event
+`PostureReadFailed` marks each failure episode: one event per episode, not
+one per retry. The operator needs `get` on
+`namespaces` for this check. Check the setting yourself:
+
+```sh
+kubectl -n kubearmor get cm kubearmor-config -o jsonpath='{.data.defaultFilePosture} {.data.defaultNetworkPosture}{"\n"}'
+# must print: block block
+```
+
+Look also at the namespaces of your Loops. The annotations
+`kubearmor-file-posture` and `kubearmor-network-posture` on a namespace replace
+the setting of the cluster there.
+
+To correct the setting:
+
+1. Pause the Loops, and wait until their agent pods are gone.
+2. Set the values. This applies to the whole cluster, so look first at other
+   KubeArmor policies that you use:
+
+   ```sh
+   kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"defaultFilePosture":"block","defaultNetworkPosture":"block"}}'
+   ```
+
+   If a namespace has one of these annotations, set both to `block` there too. Do
+   not only remove an annotation: in our test, KubeArmor kept using the old value
+   for new Loops. This is a known limit: the operator reads "no annotation" and
+   still answers that the cluster setting applies, so it cannot see the namespace,
+   and the check above cannot find it either. For the `exec` and `files` lists the
+   harness proof of enforcement (ADR-0017) is a backstop: the harness does not
+   start until a refusal proves the lists are enforced.
+
+   Without a `KubeArmorConfig` the patch command fails. Then change the two values
+   where you installed KubeArmor, for example in its Helm values.
+3. Run the check again, and resume the Loops.
+
+KubeArmor does not need a restart for this. In our test, a Loop that was paused
+and resumed had its lists again.
+
 <a id="when-the-exec-list-starts-to-apply"></a>
 
 ### When the exec and files lists start to apply
@@ -1222,6 +1289,31 @@ The network fence does not depend on this. In all 29 agent containers that we
 tested, connections to another pod and to the API server failed from the first
 try.
 
+### When KubeArmor stops while an agent runs
+
+The `exec`, `files` and DNS lists hold only while KubeArmor runs on the node. We
+killed KubeArmor 12 times on one kind cluster (T-173, the code of v0.3.11,
+KubeArmor v1.7.5):
+
+- In a container that keeps running, the lists did not hold for 32 to 203
+  seconds. The first forbidden program ran within 0.5 seconds.
+- KubeArmor was Ready about 20 to 30 seconds before the lists held again. So
+  Ready does not mean that the lists hold.
+- The NetworkPolicy refused every forbidden connection the whole time.
+
+The operator stops the agent of a Loop when it sees that KubeArmor is not Ready.
+After 4 kills by hand this took 3 to 8 seconds. It does not see every stop: in 2 of
+10 memory kills, in another run, KubeArmor was back within about 3 seconds, and the
+agent ran on. The
+operator can also start the agent again before the lists hold.
+
+Two Loops that open files as fast as they can got KubeArmor killed for its memory
+use, with a limit of 600 MiB and KubeArmor visibility on for the whole cluster.
+The operator then stopped the agents of all Loops, again and again. Turn
+visibility on only for the namespaces that run Loops, and pause such Loops.
+
+These numbers are measurements from one cluster, not upper limits.
+
 ### Learn mode: auditOnly policies (P6b)
 
 `spec.auditOnly: true` on an `AgentPolicy` or a `ClusterAgentPolicy` (the
@@ -1234,7 +1326,11 @@ with `spec.action: Audit` — KubeArmor records the agent's activity but never
 blocks. So learn mode does not block the exec, the file access and the connections of the
 agent. DNS is different: the Loop's DNS forwarder refuses every name outside the
 platform list, also in learn mode (see
-[Reading the DNS forwarder log](#reading-the-dns-forwarder-log)). The model and egress
+[Reading the DNS forwarder log](#reading-the-dns-forwarder-log)). KubeArmor also
+refuses these lookups in learn mode when its default network posture is `block`
+(a known defect, T-209). The learn summary and `cox policy suggest` do not show
+it, so check the output of the agent for failed lookups. Do not change the posture
+for this: Loops that enforce their policy need it. The model and egress
 proxies' policies stay `Block`. The Loop shows
 `PolicyEnforced=False` with reason `AuditOnly`. The D30 gate is unchanged: a
 learn-mode Loop still needs a working engine (KubeArmor installed and the node
@@ -1517,6 +1613,10 @@ logs (0005-A1 row 8). What the agent receives depends on
   re-check anchored to the pod's landed node (0007-A2 A1 row 30). (If no
   labelled node remains, the gate reports `NodeNotEnforcing` and the sandbox
   **is** re-suspended.)
+- After a restart of KubeArmor the operator stops the agent on that node (T-212),
+  but not at once: it needs a pass, and the agent has a grace period to end. The
+  agent runs without its lists in that time. The model proxy, the egress proxy and
+  the tool proxies are not stopped.
 - A NetworkPolicy drop is unaudited: there is no producer that translates
   engine or CNI denials into the Q4 audit envelope (0007-A2 row 26,
   pointing at I107 row 25).
@@ -1896,7 +1996,7 @@ kubectl -n coxswain-system patch deploy coxswain-controller-manager \
 | KubeArmor BPF-LSM (policy gate, ADR-0007) | **Not installed; BPF-LSM requires `lsm=…,bpf` on kernel cmdline** | H5: enable BPF-LSM on pool nodes only, then install KubeArmor v1.7.5 with a nodeSelector to the pool |
 | VolumeSnapshot CRDs + snapshot-controller + VolumeSnapshotClass (checkpoints, fork, rollback) | **Not installed** (no snapshot CRDs found; ceph-csi's csi-snapshotter sidecar is present but there is no controller or class) | H1: install external-snapshotter CRDs + controller + a VolumeSnapshotClass for `rbd.csi.ceph.com` (the default StorageClass). Until this lands, `spec.checkpoints: Required` Loops will fail at start with `Failed:CheckpointUnavailable`; the default (best-effort) path sets `CheckpointsAvailable=False` and carries on |
 | flannel + k3s embedded network-policy controller (D38 gate) | **On by default** (H4 evidence above; 32 NetworkPolicies in use) | Confirm `disable-network-policy` is absent from the k3s config / unit / cmdline; the 2026-11-04 D103 two-pass re-run of `make verify-cni` gave 22 BLOCKED, 13 NOT_LISTENING, 2 UNRESOLVED (pi12, `192.168.1.52`, cordoned) — overall UNPROVEN only because of that one node; the REJECT-style controller measured as enforcing on every reachable node (`.samples/verify-cni-20261104/homelab-k3s-d103.txt`, uncommitted) — run `make verify-cni K8S_CONTEXT=<ctx>` before a coxswain run |
-| Multi-arch images (C1) | **Available since v0.2.0** (checked 2026-12-28): the images of v0.2.0 and of v0.3.0 to v0.3.10 are for linux/amd64 and linux/arm64. The images of v0.1.3 and older are amd64-only | Use v0.2.0 or newer on arm64 nodes. The arm64 images are built but not run in our tests, so amd64 nodes are the safer choice for Loops (C2 flags, next row) |
+| Multi-arch images (C1) | **Available since v0.2.0** (checked 2026-12-29): the images of v0.2.0 and of v0.3.0 to v0.3.11 are for linux/amd64 and linux/arm64. One exception: `coxswain-verify-go` is only for linux/amd64, so a verify Job with that image cannot start on an arm64 node. The images of v0.1.3 and older are amd64-only | Use v0.2.0 or newer on arm64 nodes. The arm64 images are built but not run in our tests, so amd64 nodes are the safer choice for Loops (C2 flags, next row) |
 | `--loop-node-selector` / `--loop-tolerations` (C2) | **Merged** (main) | Use the C2 flags to pin Loops to a dedicated amd64 pool (the H2 pool) |
 | NetworkPolicy count | 32 existing NetworkPolicies | The D38 probe applies its own netpol in `coxswain-cni-probe`; the existing 32 do not interfere |
 
@@ -1926,6 +2026,64 @@ records what was verified from the coxswain side on 2026-11-03:
   cannot be enforced without KubeArmor + BPF-LSM. The D57 decision says
   the alpha ships KubeArmor-only — a cluster without BPF-LSM is not
   running coxswain as designed.
+
+## The memory limit of KubeArmor
+
+KubeArmor enforces the `exec`, `files` and DNS lists of an AgentPolicy. When
+it is killed for its memory use, these lists do not hold until it is back and
+has loaded the policies again. The NetworkPolicy still holds. So the memory
+limit of KubeArmor is part of the fence.
+
+`config/kubearmor/kubearmorconfig.yaml` sets a limit of **2Gi** for the
+KubeArmor agent on each node. The value comes from a test with Loops that open
+files as fast as they can, for 11 minutes, with visibility on for the whole
+cluster:
+
+| Limit | Busy Loops | Highest memory of an agent | Killed |
+|-------|------------|----------------------------|--------|
+| 600Mi | 1 | 586 MiB | no |
+| 600Mi | 2 | 599 MiB | 9 times in 11 minutes |
+| 1Gi   | 2 | 984 MiB | after 27 seconds; the test was stopped |
+| 2Gi   | 1 | 589 MiB | no |
+| 2Gi   | 2 | 1084 MiB | no |
+| 2Gi   | 4 | 965 MiB | no |
+
+With 2Gi the memory rose in the first minute and then stayed almost level. A
+higher CPU limit is not a replacement: with 2 CPUs instead of 400m, two Loops
+still needed 944 MiB.
+
+2Gi was enough in this test. It is not a proof that it is always enough. The
+test ran on kind, where all nodes share one kernel. On your nodes the value can
+differ. This command shows if a KubeArmor agent was killed for its memory
+use:
+
+```sh
+kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o custom-columns='POD:.metadata.name,LIMIT:.spec.containers[0].resources.limits.memory,RESTARTS:.status.containerStatuses[0].restartCount,LAST:.status.containerStatuses[0].lastState.terminated.reason'
+```
+
+`LAST` = `OOMKilled` means that the limit is too low.
+
+**Without a limit** (`LIMIT` = `<none>`), the memory of the node is the limit.
+KubeArmor is then not killed at a fixed value, but it can take memory from
+every other pod of the node, and the kernel chooses what it kills.
+
+**Visibility.** `config/kubearmor/kubearmorconfig.yaml` turns it off for the
+cluster. Turn it on only for the namespaces that run Loops, as
+[QUICKSTART.md](QUICKSTART.md) shows. The same test with two busy Loops, highest
+memory of an agent:
+
+| Visibility | Limit | Node of the Loops | Other node | Killed |
+|------------|-------|-------------------|------------|--------|
+| the whole cluster | 2Gi | 275 MiB | 1084 MiB | no |
+| the namespace of the Loops | 2Gi | 358 MiB | 158 MiB | no |
+| the namespace of the Loops | 600Mi | 364 MiB | 156 MiB | no |
+| none | 600Mi | 216 MiB | 155 MiB | no |
+
+The gain was on the node without a Loop. That is probably an effect of kind,
+where KubeArmor also sees the programs of the other nodes. We have not measured
+a cluster with real nodes, so 2Gi stays as a reserve. With
+no visibility at all, learn mode records little or nothing, and the count of
+blocked actions is too low.
 
 ## Upgrade
 

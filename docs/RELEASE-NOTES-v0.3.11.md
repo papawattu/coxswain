@@ -101,6 +101,12 @@ KubeArmor enforces the `exec` list and the `files` list of an AgentPolicy on a n
 
 [OPERATOR.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/OPERATOR.md#when-the-exec-and-files-lists-start-to-apply) has all the measurements of the start of a container. A design to close that gap exists ([ADR-0017](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/adr/0017-harness-starts-after-enforcement-proof.md)). It is not in this release. It covers the start of a container, and not a kill of KubeArmor later.
 
+**Added after the release (2026-12-29).** The [release page](https://github.com/papawattu/coxswain/releases/tag/v0.3.11) names three more known defects at its top, with what to do:
+
+- With the KubeArmor default posture `audit`, the `exec`, `files` and DNS lists do not hold, and the Loop still says that its policy is enforced.
+- Two busy Loops can get KubeArmor killed for its memory use. The operator then stops the agents of all Loops, again and again.
+- Learn mode can refuse DNS lookups, so a suggested policy can be incomplete.
+
 ## Upgrade
 
 **Apply the whole `install.yaml` (or the chart), not only the new operator image.** [UPGRADE.md](https://github.com/papawattu/coxswain/blob/v0.3.11/docs/UPGRADE.md) has the details.

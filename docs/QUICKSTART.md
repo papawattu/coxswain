@@ -38,12 +38,12 @@ later. Go builds the `kubectl cox` CLI (§5).
 **The kind path, in order.** `make kind-up`, `hack/github-secret.sh` and
 `config/samples/` all live in the repo, so get it at the release tag first
 (`<release tag>` is the tag whose `install.yaml` you use in §2; the example
-is `v0.3.10`):
+is `v0.3.11`):
 
 1. Get the repo at the release tag:
    ```sh
    git clone https://github.com/papawattu/coxswain.git && cd coxswain
-   git checkout v0.3.10       # your <release tag>
+   git checkout v0.3.11       # your <release tag>
    ```
 2. Create the cluster. `KIND_CLUSTER` is its name; `make kind-up` also makes it
    the current `kubectl` context:
@@ -150,10 +150,10 @@ kubectl -n coxswain-system rollout status deploy/coxswain-controller-manager
 
 Fetch the release's `install.yaml` and apply it. It installs the controller
 into the `coxswain-system` namespace (the manifest is namespaced + prefixed
-`coxswain-`). From a release tag (pin it; v0.3.10 is the latest release as of 2026-12-24, and the tag that [QUICKSTART-PROOF.md](QUICKSTART-PROOF.md) covers; newer tags are at https://github.com/papawattu/coxswain/releases):
+`coxswain-`). From a release tag (pin it; v0.3.11 is the latest release as of 2026-12-29; [QUICKSTART-PROOF.md](QUICKSTART-PROOF.md) is a run with v0.3.10; newer tags are at https://github.com/papawattu/coxswain/releases):
 
 ```sh
-curl -sfL "https://github.com/papawattu/coxswain/releases/download/v0.3.10/install.yaml" \
+curl -sfL "https://github.com/papawattu/coxswain/releases/download/v0.3.11/install.yaml" \
   -o install.yaml
 kubectl apply -f install.yaml
 kubectl rollout status deploy/coxswain-controller-manager -n coxswain-system
@@ -199,7 +199,12 @@ guide writes it as `<namespace>`:
 
 ```sh
 kubectl create namespace <namespace>
+kubectl annotate namespace <namespace> kubearmor-visibility=process,file,network
 ```
+
+The annotation turns KubeArmor visibility on for this namespace. Do it before
+the first Loop. Without it learn mode records little or nothing, and the count
+of blocked actions (`PolicyBlocked`) is too low.
 
 There are two ways to create the Secret:
 
@@ -525,7 +530,7 @@ Without a checkout, `go install` builds the same binary from the module
 (into `$(go env GOBIN)`, default `~/go/bin`, which must be on `PATH`):
 
 ```sh
-go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.10    # your <release tag>
+go install github.com/papawattu/coxswain/cmd/kubectl-cox@v0.3.11    # your <release tag>
 ```
 
 The `cox` CLI (also installed as the `kubectl cox` plugin — `cmd/cox` and
@@ -806,47 +811,71 @@ kubectl --context kind-coxswain-ref get nodes -w
 curl -sfSL https://raw.githubusercontent.com/kubearmor/kubearmor-client/main/install.sh | \
   sudo bash -s -- -b /usr/local/bin v1.4.9
 
-# KubeArmor v1.7.5 with BPF-LSM enforcement + network/process/file viz
-sudo karmor install -b all --viz process,file,network --tag v1.7.5
+# The KubeArmor operator, pinned. --skip-deploy: karmor prints its own
+# configuration and does not apply it; the next command applies ours.
+karmor install --operator-tag v1.7.8 --skip-deploy
+
+# Our configuration: the pinned images, block posture, visibility off for the
+# cluster, the log on stdout, and a memory limit of 2Gi for each KubeArmor agent
+kubectl apply -f config/kubearmor/kubearmorconfig.yaml
+
+# Verify: the pinned images, and memory 2Gi for each kubearmor-bpf-... pod
+kubectl -n kubearmor get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image,MEMORY:.spec.containers[0].resources.limits.memory,READY:.status.containerStatuses[0].ready'
 
 # Verify the enforcer is BPF-LSM
 karmor probe
 # Expected: "Active LSM: BPFLSM" and node label kubearmor.io/enforcer: bpf
+
+# KubeArmor labels the control-plane node too, but its agent cannot run there
+# (the node is tainted). The label then holds every Loop with NodeNotEnforcing,
+# so remove it. Do this again after each restart of the KubeArmor operator.
+kubectl get nodes -l kubearmor.io/enforcer=bpf
+kubectl label node coxswain-ref-control-plane kubearmor.io/enforcer-
 ```
 
-KubeArmor's agents default to `logPath=none`, which sends alerts over gRPC only
-and writes nothing to the agent pod's stdout. coxswain's relay reads exactly
-that stdout, so without this patch the blocked-action count and the audit trail
-stay empty:
+`hack/install-kubearmor.sh <kubectl context>` does the first two steps and
+waits until every agent is Ready.
 
-Apply this patch once, **before any Loop runs**: it rolls the agent DaemonSet
-(the same agent restart that the "Known limitations" section warns against —
-never restart the KubeArmor agent while Loops run), and `Makefile:433` notes
-"A post-install config edit + agent rollout-restart is also host-disruptive: on
-kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge
-the node's BPF subsystem (see ADR-0007, findings)."
+The `status` of the KubeArmorConfig can stay `Pending` ("Installation is
+in-progress") although KubeArmor works. We saw this on every cluster that we
+checked. Look at the pods, not at this field.
+
+**Why the operator is pinned.** Without `--operator-tag`, karmor installs the
+operator `:stable`, and the memory limit of the agent changes when that tag
+moves. v1.7.5 of the operator sets no limit, v1.7.6 to v1.7.8 set 600Mi. Only
+v1.7.8 and later let you choose the value. karmor always takes the newest
+release of the KubeArmor Helm chart and has no flag to pin it.
+
+**Why 2Gi.** When KubeArmor is killed for its memory use, the `exec`, `files`
+and DNS lists of an AgentPolicy do not hold until it is back. See
+[OPERATOR.md](OPERATOR.md#the-memory-limit-of-kubearmor).
+
+The configuration sets `LOGPATH=stdout`. KubeArmor's own default sends alerts
+over gRPC only. Coxswain reads the stdout of the agent, so without this setting
+the count of blocked actions and the audit trail stay empty.
+
+Apply the configuration **before any Loop runs**, and wait one minute after all
+KubeArmor pods are Ready: they can be Ready up to 30 seconds before the lists
+hold. Do not change the configuration while
+Loops run. A change restarts the KubeArmor agent on every node (see "Known
+limitations").
 
 ```bash
-# Point the KubeArmor agent pods at stdout (the KubeArmor operator reads
-# LOGPATH from the agent's environment and rolls the DaemonSet)
-kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"globalEnv":[{"name":"LOGPATH","value":"stdout"}]}}'
-
 # Verify: the agent log's "Final Configuration" line shows the applied value
 kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | grep 'Final Configuration' | grep -o 'LogPath:[a-z]*' | sort -u
 # Expected: LogPath:stdout
 ```
 
-Cluster-wide visibility makes the agent log a visibility event for every pod
-on the node — with the agent logging to stdout, the log rotated about every
-20s on the kind-ref cluster — so turn visibility on only where Loops run.
-With `defaultVisibility: none`, KubeArmor emits no alerts at all,
-not even the policy-matched Audit ones, so learn mode records nothing. The
-fix keeps cluster-wide visibility off and turns it on only for namespaces
-that run Loops:
+**Turn visibility on for each namespace that runs Loops**, before the first
+Loop. The configuration sets `defaultVisibility: none`, so it is off for all
+other namespaces. With visibility on for the whole cluster, two busy Loops got
+KubeArmor killed for its memory use (see
+[OPERATOR.md](OPERATOR.md#the-memory-limit-of-kubearmor)). Without visibility
+the lists still hold, but KubeArmor reports only a few of the blocked actions.
+In one test it reported 6, and more than 1000 were refused. Learn mode then
+records little or nothing.
 
 ```bash
-# Keep cluster-wide visibility off, and turn it on only for namespaces that run Loops
-kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"defaultVisibility":"none"}}'
 kubectl annotate ns <loop-namespace> kubearmor-visibility=process,file,network --overwrite
 # Verify: the latest line for the namespace shows File/Process/Network true
 kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | grep -o 'Namespace <loop-namespace> visibility configured {[^}]*}' | tail -1
@@ -1086,6 +1115,7 @@ scp hack/github-secret.sh <vm>:/tmp/github-secret.sh
 ssh <vm> "
   NS=d61
   kubectl --context kind-coxswain-ref create namespace $NS
+  kubectl --context kind-coxswain-ref annotate namespace $NS kubearmor-visibility=process,file,network
   # Model secret (vLLM is no-auth; the metering proxy needs a non-empty key)
   kubectl --context kind-coxswain-ref -n $NS create secret generic beta-model-creds \
     --from-literal='model-key=d61-dummy-key' \
@@ -1188,7 +1218,7 @@ blocked-egress and egress-proxy SNI logs) is under
 | kindest/node  | v1.34.0 | `kindest/node:v1.34.0`, passed with `--image` |
 | kubectl       | v1.34.0 | `dl.k8s.io` (client) |
 | Calico        | v3.30.1 | `projectcalico/calico/manifests/calico.yaml` |
-| KubeArmor     | v1.7.5  | `karmor install --tag v1.7.5` |
+| KubeArmor     | agent v1.7.5, operator and controller v1.7.8, relay v1.5.0 | both steps of "Install KubeArmor" above, or `hack/install-kubearmor.sh`. The posture `block` comes from `config/kubearmor/kubearmorconfig.yaml`; `karmor install` alone sets `audit` |
 | karmor CLI    | v1.4.9  | `kubearmor/kubearmor-client/main/install.sh` |
 | agent-sandbox | v1.0.4  | release `sandbox.yaml`; Deployment `agent-sandbox-controller` (the original VM proof ran v0.5.2) |
 

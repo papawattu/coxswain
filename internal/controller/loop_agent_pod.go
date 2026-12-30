@@ -158,12 +158,18 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// ("Usage of EmptyDir volume scratch exceeds the limit 350Mi", seen on
 	// T-22's Loop). The /tmp emptyDir is sized by spec.agent.tmpSizeLimit
 	// (default 1Gi, the tmpSizeLimit() below), so the caches live there.
-	// Not operator-reserved like COX_*: a Loop-provided GOCACHE/GOMODCACHE
-	// (spec.agent.env) is appended after this and wins, the same last-wins
-	// semantics GOTMPDIR has.
+	// T-222: GOPATH belongs on /tmp too — Go keeps the checksum database
+	// under $GOPATH/pkg/sumdb, the image's /go does not exist, and the root
+	// filesystem is read-only, so `go mod download` of a module whose hash is
+	// not in go.sum fails (homelab v0.3.11, Loop dt). The verify Job sets
+	// GOPATH=/tmp/gopath (loop_verify_job.go); the agent must match.
+	// Not operator-reserved like COX_*: a Loop-provided
+	// GOCACHE/GOMODCACHE/GOPATH (spec.agent.env) is appended after this and
+	// wins, the same last-wins semantics GOTMPDIR has.
 	agentEnv = append(agentEnv,
 		corev1.EnvVar{Name: "GOCACHE", Value: "/tmp/go-build"},
 		corev1.EnvVar{Name: "GOMODCACHE", Value: "/tmp/go-mod"},
+		corev1.EnvVar{Name: "GOPATH", Value: "/tmp/gopath"},
 	)
 	// T-223: git must trust the /workspace repo from the agent's own shell.
 	// The workspace volume's mount point is root-owned (the clone init

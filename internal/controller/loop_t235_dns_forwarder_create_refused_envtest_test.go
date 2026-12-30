@@ -98,7 +98,7 @@ var _ = Describe("T-235: the forwarder pod gone and its create refused stops the
 		}
 		Expect(k8sClient.Create(ctx, l)).To(Succeed())
 		seedLoopBaseCommit(ctx, k8sClient, name, ns)
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			Expect(rec(name, ns)).To(Succeed(), "setup pass %d", i)
 		}
 		sb := &sandboxv1beta1.Sandbox{}
@@ -191,7 +191,7 @@ var _ = Describe("T-235: the forwarder pod gone and its create refused stops the
 		// Stability: four more passes hold the same state — the hold does not
 		// flap back to Running or True while the create stays refused, and the
 		// retry signal keeps reaching the caller.
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			Expect(rec(name, ns)).To(HaveOccurred(), "stability pass %d", i)
 		}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sandboxName(name), Namespace: ns}, sb)).To(Succeed())
@@ -220,7 +220,7 @@ var _ = Describe("T-235: the forwarder pod gone and its create refused stops the
 		// enf stays enforcing=true.
 
 		var lastErr error
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			lastErr = rec(name, ns)
 		}
 		Expect(lastErr).To(HaveOccurred())

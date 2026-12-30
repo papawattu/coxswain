@@ -1,5 +1,42 @@
 # Upgrade notes
 
+## Loops are held when the KubeArmor posture does not enforce their lists (T-216)
+
+KubeArmor has a posture for files and one for the network. With `audit` it only
+records, and the `exec`, `files` and DNS lists of an AgentPolicy do not hold. The
+operator used to report `PolicyEnforced=True` anyway, so a Loop could say its policy
+was enforced while no list held. The network fence (NetworkPolicy) held.
+
+Now the operator reads the posture that applies to the namespace of the Loop — the
+cluster setting, and any annotation on the namespace — before it lets an enforcing
+Loop run. When a list the policy carries would not hold, the Loop is held as
+Suspended and `PolicyEnforced` is not True. The reason is `PostureNotBlocking` (the
+posture is not `block`), `PostureUnknown` (the operator cannot read the setting), or
+`NamespaceNotTracked` (the namespace is in the KubeArmor `untrackedNs` list). A Loop
+in learn mode is not held, and with `--allow-unenforced` nothing changes.
+
+**A cluster with the posture `audit` holds every enforcing Loop after the upgrade.**
+Check the posture BEFORE you upgrade, with the same commands as the release notice:
+
+```bash
+kubectl -n kubearmor get cm kubearmor-config -o jsonpath='{.data.defaultFilePosture} {.data.defaultNetworkPosture}{"\n"}'
+# must print: block block
+```
+
+Look also at the namespaces of your Loops: the annotation `kubearmor-file-posture`
+or `kubearmor-network-posture` replaces the cluster setting. If the check prints
+anything else or an error, pause your Loops, set both values to `block`, check again,
+and resume them. Do not only remove the annotations: KubeArmor can keep the old value
+until its agent restarts, so set them to `block`.
+
+```bash
+kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"defaultFilePosture":"block","defaultNetworkPosture":"block"}}'
+```
+
+The operator needs one new right, `get` on `namespaces`, which the release install and
+the Helm chart bring. Without it every enforcing Loop waits with `PostureUnknown` and
+the message names the missing right; no Loop fails because of it.
+
 ## A restart of KubeArmor stops the agents on its node (T-212)
 
 KubeArmor enforces the lists of an AgentPolicy. While it restarts, they do not

@@ -438,6 +438,10 @@ type LoopReconciler struct {
 	// FenceWaitBudget bounds the sandbox's fence-wait (--cni-fence-wait-budget;
 	// zero = cni.DefaultFenceWaitBudget).
 	FenceWaitBudget time.Duration
+	// EnforcementProofTimeout is how long the runner waits for the proof that
+	// KubeArmor enforces the policy (--enforcement-proof-timeout, ADR-0017; zero =
+	// DefaultEnforcementProofTimeout).
+	EnforcementProofTimeout time.Duration
 
 	// MemoryStorageClass is the P5a memory PVC's StorageClass (nil/empty =
 	// the cluster default). On kind clusters whose default StorageClass
@@ -3225,6 +3229,9 @@ func clearModelProxyNotReady(loop *coxv1alpha1.Loop) {
 // location: ensureSandbox's D30/D35a/I42b/I42c/I42f/D38 gate comments above
 // the CreateOrUpdate, and the D41c/foreignKapt comments below).
 func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	// ADR-0017: a list allows the path that the enforcement proof tries. This is
+	// looked at first, so that another closed gate does not hide the reason.
+	proofPathHeld := r.proofPathHold(ctx, loop)
 	if r.b2RestoreHoldSuspended(loop) {
 		return true
 	}
@@ -3256,7 +3263,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// SURFACED (condition + one Warning Event on the transition) — the budget
 	// read treats this shape as "no reading yet" (proxy.ErrNotReady), so
 	// BudgetReadingStale cannot fire on a proxy that never comes up.
-	if r.modelProxyHold(ctx, loop) {
+	if r.modelProxyHold(ctx, loop) || proofPathHeld {
 		return true
 	}
 	// I42b: the egress proxy pod must be Ready and owned by the Loop when the

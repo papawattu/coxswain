@@ -88,4 +88,8 @@ const (
 	// before the write — the Kapt spec-hash gate is the one gate that must be
 	// order-independent, like C6b/D41c).
 	ReasonKaptTampered = "KaptTampered"
+	// ReasonKubeArmorRestarted (T-212): KubeArmor on the node of the sandbox
+	// started after the agent container that runs there, so the agent ran for a
+	// time without its exec, files and DNS lists.
+	ReasonKubeArmorRestarted = "KubeArmorRestarted"
 )

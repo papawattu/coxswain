@@ -1899,8 +1899,8 @@ Four states, four different meanings:
 
 | `status.policy.blockedCount` | `PolicyBlocked` | Means |
 |---|---|---|
-| a number above 0 | `True`, reason `BlocksObserved` | at least that many actions were blocked; the message names the latest blocked target. If the stream is degraded (a gap or outage) the message says "at least N" and names why — the number is a proven lower bound (ADR-0016) |
-| `0` | `False`, reason `NoBlocksObserved` | the stream was healthy and nothing has been blocked for this Loop |
+| a number above 0 | `True`, reason `BlocksObserved` | at least that many actions were blocked; the message names the latest blocked target. If the stream is degraded (a gap or outage), or KubeArmor has written an `AlertThreshold` record (it reached its alert threshold and dropped further alerts), the message says "at least N" and names why — the number is a proven lower bound (ADR-0016, T-206) |
+| `0` | `False`, reason `NoBlocksObserved` | no blocked action has been **reported** for this Loop. KubeArmor does not report every action it refuses (T-173 measured 40 refused DNS lookups with no alert line for them), so this is **not** a claim that nothing was blocked |
 | absent | `Unknown` | there is **no trustworthy number** — never read this as "nothing was blocked" (I32) |
 | absent | no condition | the relay has no news for this Loop yet (no sandbox pod, or no stream attached yet) |
 
@@ -1923,6 +1923,7 @@ Four states, four different meanings:
 - `AuditStreamUndecodable` — a run of lines it could not decode (the engine's
   alert format changed, or the stream is not the one it expected).
 - `AuditStreamNoAlerts` — the engine's log is readable but no KubeArmor alert line has arrived from that node yet (D111). Usually KubeArmor is running with `logPath=none`; see "No KubeArmor line ever arrives" below.
+- `AlertThreshold` — KubeArmor reached its alert threshold and wrote an `AlertThreshold` record: it dropped further alerts for a while, so a counted 0 cannot rule out refused actions. The count is cleared, never published as a trustworthy 0 (T-206, the same rule a gap gives a 0). With a count above 0 the condition stays `True` with an "at least N" lower bound.
 
 **The operator logs `Alert relay reached its limit of remembered lines`.** The
 relay remembers the lines it accepted, so that a re-attach does not count them
@@ -1957,7 +1958,8 @@ Two notes here: before D118 (#426), the relay dropped out-of-order KubeArmor
 lines; and cluster-wide visibility makes the agent log a visibility event for
 every pod on the node, so keep it scoped to the Loop namespaces to limit the
 volume. With `defaultVisibility: none` and no annotation on the namespace, KubeArmor
-reports only a few of the blocked actions, and learn mode records little or
+reports only a few of the blocked actions — T-173 measured 40 refused DNS lookups
+with no alert line for them (T-206) — and learn mode records little or
 nothing. Keep cluster-wide visibility off, and annotate each namespace that runs
 Loops with `kubearmor-visibility=process,file,network` (QUICKSTART Step 3).
 

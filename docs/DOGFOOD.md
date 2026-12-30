@@ -159,19 +159,12 @@ Secret without the label holds the Loop with `SecretsUsable=False`, reason
 **Step 4. Render the sample.** Copy `config/samples/dogfood-homelab.yaml` and
 fill every `<...>` placeholder, the goal, the repo and the ref.
 
-- `<GIT-CIDR>`: for GitHub, use the ranges it publishes, not the address you
-  look up. That address changes between lookups, and the fence then blocks the
-  clone. This prints one `ipBlock` per range, for the clone, the push and the
-  PR. Paste the lines in place of the sample's one git `ipBlock`:
-
-  ```console
-  $ curl -s https://api.github.com/meta | jq -r '[.git[], .api[]] | unique[]
-      | select(contains(":") | not) | "        - ipBlock:\n            cidr: " + .'
-  ```
-
-- `<REGISTRY-CIDR>` is the registry's address today. If it has several, add one
-  `ipBlock` for each. Only pods that pull images themselves need this rule: the
-  node pulls the run's own images.
+- The fence has no rules to fill (T-218): `dogfood-fence` is deny-all
+  (`podSelector: {}`, no ingress rules, no egress rules). What the Loop's
+  pods may reach — the git host, the registries, the model — is carried
+  by the operator's per-Loop policies and proxies, not by the fence. Do
+  not add allow rules to the fence: policies are additive, so a fence
+  rule only widens what the operator's policies allow (§2, guardrail 4).
 - On kind-ref, remove the `target: homelab` label.
 - The checks are the goal's own test command and a smoke check, not coxswain's
   lint.
@@ -254,20 +247,28 @@ has not opted in runs on kind-ref, full stop.
 
 4. **NetworkPolicy / CNI fence (the I265 rule, applied to the live
    cluster).** The sample's `dogfood-fence` policy: `podSelector: {}` +
-   `policyTypes: [Ingress, Egress]` with **no ingress rules** and egress
-   only to DNS, the model endpoint (single-host CIDR, model port only),
-   the git host, and the image registries. Everything else — owner
-   workloads, other namespaces' services — is denied by the default.
-   The operator's per-Loop egress proxy already narrows the agent pod
-   (ADR-0007/0008); this is the NAMESPACE-level fence around the whole
-   run, so a per-Loop policy defect cannot reach owner workloads either.
-   **The fence is shown, not asserted** (T-110 AC4): the rendered egress
-   section is pasted into the capture/PR with the negative control — the
-   rules that WOULD allow owner workloads (an owner-CIDR beyond the
-   single model host, a `namespaceSelector`/`serviceSelector` peer into
-   another namespace, a catch-all `0.0.0.0/0`) are absent, proven by a
-   grep with a positive control (the same pattern matching a known
-   allow line).
+   `policyTypes: [Ingress, Egress]` with **no rules at all** — a
+   deny-all fence. Every pod in the namespace that no operator policy
+   selects has no ingress and no egress: a stray or leftover pod reaches
+   nothing, owner workloads included.
+   The fence has NO allow rules, and that is the fix (T-218).
+   NetworkPolicies are additive — a connection is allowed when ONE
+   policy that selects the pod allows it — so a fence rule cannot narrow
+   what the operator's per-Loop policies allow; it can only widen it.
+   The fence's old shape (egress allow rules for DNS, the model, the git
+   host and the registries) gave the agent and verify pods direct paths
+   past the operator's proxies and DNS forwarder: measured on
+   kind-katest with v0.3.11 code (qa, `.samples/t218/RESULT.md`), the
+   agent and the verify check reached github.com:443, the cluster DNS
+   and 1.1.1.1, 3 of 3, while every Loop still reported Succeeded. With
+   the deny-all fence they reach nothing. What a Loop's pods may reach
+   is the operator's job: the per-Loop policies, the egress proxy
+   (ADR-0007/0008) and the DNS forwarder (T-204). The fence is the
+   namespace-level backstop for pods WITHOUT an operator policy.
+   **The fence is shown, not asserted**: the rendered policy is pasted
+   into the capture/PR, and the check is that its `ingress` and `egress`
+   sections are empty — a fence with allow rules is the defect, not the
+   guardrail (the sample spec pins this shape: T-218).
 
 5. **Owner gate per goal.** As above: the opt-in is recorded (the
    `target: homelab` label + the owner's decision in the capture README),

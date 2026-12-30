@@ -138,8 +138,11 @@ GitOps/Flux); this slice adds the *isolation* procedure, not new operator code.
    needs (GitHub, the model endpoint). No run gets cluster-wide or
    cross-namespace access.
 4. **NetworkPolicy / CNI fence.** The CNI fence (the probe's policy pass)
-   enforces that the agent pod cannot reach owner workloads outside its
-   namespace. This is the I265 rule, applied to the live cluster.
+   is a deny-all backstop (T-218): every pod no operator policy selects
+   reaches nothing, owner workloads included. It cannot narrow the
+   Loop's own policies — NetworkPolicies are additive, so a fence rule
+   only widens what they allow. This is the I265 rule, applied to the
+   live cluster.
 5. **Owner gate per goal.** The owner explicitly opts each live-cluster goal
    in (a `Loop` with a note "target: homelab"). No auto-targeting of the live
    cluster; kind-ref is the default, the live cluster is per-goal.
@@ -158,8 +161,8 @@ GitOps/Flux); this slice adds the *isolation* procedure, not new operator code.
 1. On the live cluster (via the homelab GitOps path — the owner's cluster is
    at `.21`, reached through the `papawattu/homelab` repo, not direct kubectl),
    create a fresh namespace for the run.
-2. Apply the ResourceQuota + NetworkPolicy + egress-proxy + GitHub token
-   Secret, scoped to that namespace.
+2. Apply the ResourceQuota + NetworkPolicy (the deny-all fence, no rules)
+   + egress-proxy + GitHub token Secret, scoped to that namespace.
 3. Create the `Loop` with the real goal and `spec.goal` pointing at the
    owner repo.
 4. Run it; capture the same evidence as A0 step 3.

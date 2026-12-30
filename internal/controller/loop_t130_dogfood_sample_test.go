@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -38,17 +39,17 @@ import (
 // T-130 (T-113-D1, D4, D5): a dogfood run made from the shipped sample must not
 // need a patch by hand. These specs render config/samples/dogfood-homelab.yaml
 // the way docs/DOGFOOD.md says and check the parts the T-113 run had to add.
+// T-218: the namespace fence is deny-all — no ingress, no egress rules.
 var _ = Describe("T-130: the guardrailed dogfood sample", func() {
 	const namespace = "dogfood-t130-20261227-120000"
 
 	// Every placeholder the sample header lists, with a value of the right shape.
+	// T-218: the fence is deny-all, so the old fence placeholders
+	// (<MODEL-CIDR>, <MODEL-PORT>, <GIT-CIDR>, <REGISTRY-CIDR>) are gone
+	// from the sample. render() fails on any placeholder not in this map.
 	values := map[string]string{
 		"<RUN-NAMESPACE>":         namespace,
 		"<GOAL>":                  "todo",
-		"<MODEL-CIDR>":            "192.0.2.20/32",
-		"<MODEL-PORT>":            "8000",
-		"<GIT-CIDR>":              "192.0.2.30/32",
-		"<REGISTRY-CIDR>":         "192.0.2.40/32",
 		"<MODEL-HOST:PORT>":       "192.0.2.20:8000",
 		"<MODEL>":                 "test-model",
 		"<THE-GOAL-TEST-COMMAND>": "go test ./...",
@@ -101,6 +102,19 @@ var _ = Describe("T-130: the guardrailed dogfood sample", func() {
 		Expect(binding.Subjects).To(ConsistOf(rbacv1.Subject{
 			Kind: rbacv1.ServiceAccountKind, Name: "coxswain-controller-manager", Namespace: "coxswain-system",
 		}))
+	})
+
+	It("fences the run namespace deny-all: no ingress, no egress rules (T-218)", func() {
+		fence := &networkingv1.NetworkPolicy{}
+		only("NetworkPolicy", fence)
+		Expect(fence.Namespace).To(Equal(namespace))
+		Expect(fence.Spec.PodSelector).To(Equal(metav1.LabelSelector{}),
+			"the fence selects every pod in the run namespace")
+		Expect(fence.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress))
+		Expect(fence.Spec.Ingress).To(BeEmpty(),
+			"NetworkPolicies are additive: a fence rule cannot narrow what an operator policy allows, only widen it (T-218)")
+		Expect(fence.Spec.Egress).To(BeEmpty(),
+			"a fence egress rule gives every pod a way out past the operator's proxies and DNS forwarder (T-218)")
 	})
 
 	It("holds the plan for the owner and keeps the go preset (D4, D5)", func() {

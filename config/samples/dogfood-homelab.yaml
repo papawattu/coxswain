@@ -20,12 +20,15 @@
 #                      Job (not the cluster): a runaway run cannot starve
 #                      owner workloads (the vLLM nodes, ComfyUI, the
 #                      operator).
-#   NetworkPolicy    — guardrail 4 (the CNI fence, I265): default-deny
-#                      ingress + egress for every pod in the run namespace;
-#                      egress is allowed ONLY to DNS, the model endpoint,
-#                      the git host and the image registries — never to
-#                      owner workloads (see docs/DOGFOOD.md §2, guardrail 4,
-#                      for the negative control that pins this).
+#   NetworkPolicy    — guardrail 4 (the CNI fence, I265): a deny-all
+#                      fence for every pod in the run namespace — no
+#                      ingress rules, no egress rules. A pod no operator
+#                      policy selects reaches nothing. What a Loop's own
+#                      pods may reach is carried by the operator's
+#                      per-Loop policies and proxies, never by this
+#                      fence: policies are additive, so a fence rule
+#                      could only WIDEN what they allow (T-218; see
+#                      docs/DOGFOOD.md §2, guardrail 4).
 #   Loop             — the run itself. Guardrail 3 (egress + secret
 #                      scoping) is carried by its fields: the
 #                      gitCredentialSecret is a per-run Secret scoped to
@@ -120,29 +123,35 @@ spec:
     persistentvolumeclaims: "4"
     requests.storage: 16Gi
 ---
-# Guardrail 4 — the CNI fence (I265), in operational form.
+# Guardrail 4 — the CNI fence (I265), in operational form: a deny-all
+# fence.
 #
-# podSelector {} + policyTypes [Ingress, Egress]: EVERY pod in the run
-# namespace — including the agent sandbox, the proxies the operator
-# creates for the Loop, and the verify Job — has:
+# podSelector {} + policyTypes [Ingress, Egress] with NO rules at all:
+# every pod in the run namespace that no operator policy selects has no
+# ingress and no egress. A pod the operator did not create — a stray
+# debug pod, a pod a defect left behind — reaches nothing: not owner
+# workloads on the LAN, not other namespaces' services.
 #
-#   - NO ingress (a dogfood pod is a client, not a service endpoint),
-#   - egress ONLY to the four allow rules below. Anything else — owner
-#     workloads on the LAN (the .20 vLLM LB is the ONLY allowed owner
-#     service, and only on its model port), other namespaces' services,
-#     the kubernetes API from a pod the operator would not create — is
-#     denied by the default.
+# This fence has NO allow rules, and that is the point (T-218).
+# NetworkPolicies are additive: a connection is allowed when ONE policy
+# that selects the pod allows it. The old shape of this fence (four
+# egress allow rules: DNS, the model, the git host, the registries) did
+# not narrow the run — it WIDENED it: the agent and verify pods, whose
+# egress the operator's per-Loop policies (<loop>-agent-netpol, the
+# proxies, the DNS forwarder) already scope to those proxies and
+# forwarder, could also reach github.com:443, the registries, the model
+# and any DNS server directly, past all of them (measured on
+# kind-katest, v0.3.11 code: .samples/t218/RESULT.md — qa). A fence
+# rule can never take away what an operator policy gives; it can only
+# add more. What a Loop's pods may reach is the operator's job (the
+# per-Loop policies, the egress proxy, the DNS forwarder —
+# ADR-0007/0008, T-204); the fence is the namespace-level backstop for
+# pods WITHOUT one.
 #
-# The operator's per-Loop egress proxy (J5b) already narrows the agent
-# pod's egress to its allowlist (ADR-0007/0008); this policy is the
-# NAMESPACE-level fence around the whole run, so a defect in the
-# per-Loop policy cannot reach owner workloads either.
-#
-# Negative control (T-110 AC4, in the PR): the rendered egress section
-# contains exactly these four allow rules and no rule that would allow
-# owner workloads — no owner-CIDR beyond the single model-host /32,
-# no namespaceSelector/serviceSelector peer into another namespace,
-# no catch-all ipBlock 0.0.0.0/0.
+# Check (T-218): in a Loop with this fence, a connection from the agent
+# container and from a verify check to the cluster DNS and to
+# github.com:443 fails. The same with the old four-rule fence is the
+# control — there the connection passed (qa's measurement, cited above).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -153,49 +162,11 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  # No rules at all (T-218): NetworkPolicies are additive, so a rule
+  # here could only WIDEN what the operator's per-Loop policies allow.
+  # A pod no operator policy selects reaches nothing.
   ingress: []
-  egress:
-    # 1. DNS — cluster resolution (the egress proxy resolves its
-    #    allowlist names; the runner resolves the git host). No `to`:
-    #    any destination on 53 (kube-dns answers in-cluster).
-    - ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    # 2. The model endpoint — the ONLY owner service a run may touch,
-    #    on its model port only. <MODEL-CIDR>:<MODEL-PORT> is the run's
-    #    model (e.g. the lab vLLM load balancer 192.168.1.20/32:8000).
-    #    `ports` is a sibling of `to` (the API rejects `to[].ports`).
-    - to:
-        - ipBlock:
-            cidr: <MODEL-CIDR> # e.g. 192.168.1.20/32
-      ports:
-        - protocol: TCP
-          port: <MODEL-PORT> # e.g. 8000
-    # 3. The git host — the goal's repo only (the token in
-    #    gitCredentialSecret is scoped to that repo; guardrail 3).
-    #    <GIT-CIDR> is the repo host's address range. github.com's address
-    #    changes between lookups: use one ipBlock per range that GitHub
-    #    publishes (docs/DOGFOOD.md §1.1 step 4). Another host: resolve it
-    #    again for each run (a CNI with FQDN support may prefer a dnsName
-    #    rule — document the substitution in the capture).
-    - to:
-        - ipBlock:
-            cidr: <GIT-CIDR> # e.g. github.com at run time
-      ports:
-        - protocol: TCP
-          port: 443
-    # 4. The image registries the sandbox pulls from (runner/verify
-    #    images). In-cluster pulls are done by the kubelet from the node
-    #    network (outside this policy), so this rule guards the
-    #    in-namespace pulls and any image work the run does itself.
-    - to:
-        - ipBlock:
-            cidr: <REGISTRY-CIDR> # e.g. ghcr.io / docker.io at run time
-      ports:
-        - protocol: TCP
-          port: 443
+  egress: []
 ---
 # The run itself (guardrails 3 + 5 live on its fields/label).
 #
@@ -253,8 +224,12 @@ spec:
     # check requests this much node disk, so the sample asks for less.
     tmpSizeLimit: 4Gi
   agent:
-    # The model (placeholders: the run's endpoint + key Secret).
-    modelEndpoint: <MODEL-HOST:PORT> # e.g. 192.168.1.20:8000
+    # The model (placeholders: the run's endpoint + key Secret). With
+    # the deny-all fence the model address needs no fence rule (T-218).
+    # On the homelab the model is a Service in the cluster, so the
+    # endpoint may be the Service name, as the Loops of aw use it —
+    # not only the load balancer's address.
+    modelEndpoint: <MODEL-HOST:PORT> # e.g. 192.168.1.20:8000 or a Service name
     endpointSecretRef: model-endpoint-key # Secret in <RUN-NAMESPACE>
     model: <MODEL> # e.g. qwen3.8-27b
     # A0.2 step 4 (T-26): 4Gi scratch, proven by the probe.

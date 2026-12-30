@@ -453,16 +453,42 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 		return cmp.Or(ensureErr, client.IgnoreNotFound(err)) // no forwarder answers no name
 	}
 	why := ""
+	// passContinues reports whether the pass must CONTINUE after the agent is
+	// stopped (return nil instead of ensureErr), as T-235's gone-pod branch does.
+	passContinues := false
 	switch {
 	case !metav1.IsControlledBy(pod, loop):
 		why = "a foreign forwarder pod occupies the name"
 	case ensureErr != nil && !hasDNSAllowList(pod):
 		why = "it answers every name and cannot be replaced: " + ensureErr.Error()
+	case ensureErr != nil:
+		// T-240 (bug against T-210, the same class as T-235): the pod is there,
+		// but a part of the forwarder — its Service or its NetworkPolicy — is gone
+		// and its recreation is refused (a quota at zero, a refused verb), so the
+		// forwarder can no longer be fully restored. The sandbox's dnsConfig names
+		// the forwarder Service's ClusterIP (I284 part 2 / D146 (a)) and the
+		// NetworkPolicy is the forwarder's only fence, so a refused recreation
+		// leaves the agent running without a usable, fenced DNS route. T-235's
+		// branch needs a GONE pod; this is the pod-present half of the same class
+		// (T-210 criterion 1: every gate that can stop a running sandbox is looked
+		// at in each pass).
+		//
+		// The branch stops the agent and surfaces the hold, then returns nil so the
+		// pass CONTINUES: PolicyEnforced is rewritten from the live engine
+		// observation instead of the pass ending on the stale True (T-235 PART 2:
+		// a stopped agent must not keep claiming PolicyEnforced=True). The retry
+		// signal still reaches the caller — phaseBootstrap's ensureDNSForwarder
+		// refuses the create again and ends the pass with the same error.
+		why = "the forwarder cannot be fully restored (a part of it is gone and its recreation is refused): " + ensureErr.Error()
+		passContinues = true
 	default:
 		return ensureErr
 	}
 	if err := r.stopAgentAndSurfaceDNSHold(ctx, loop, why); err != nil {
 		return cmp.Or(ensureErr, err)
+	}
+	if passContinues {
+		return nil
 	}
 	return ensureErr
 }

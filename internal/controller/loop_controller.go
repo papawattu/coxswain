@@ -1605,7 +1605,7 @@ func (r *LoopReconciler) reconcileFinal(ctx context.Context, loop *coxv1alpha1.L
 		// (and zeroes otherwise).
 		baseCommitPending, memoryRequeue = false, 0
 	}
-	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase), postureRequeueFor(loop)), nil
+	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase), postureRequeueFor(loop, r.postureFailing(loop))), nil
 }
 
 // finalizeLoopStatus persists the reconcile's status changes (the trailing
@@ -2176,6 +2176,15 @@ const kaptCRDMissingRequeue = time.Minute
 // CRD-missing window. It does not by itself clear the hold: that needs the
 // posture to actually block, or a failing read to recover.
 const postureHoldRequeue = time.Minute
+
+// postureRetryRequeue is the retry pace for a transiently failing posture read
+// (T-216, PLAN §2 rule 5): while the grace minute runs, the operator re-reads
+// the posture every 15 s, so the episode starts or closes on a timer rather
+// than waiting for an unrelated event. The grace minute itself is the engine's
+// (postureGracePeriod); this window is what makes "the operator retries every
+// 15 s" true in the condition and Event messages. It never fires while the
+// Loop is held (the hold window is checked first in postureRequeueFor).
+const postureRetryRequeue = 15 * time.Second
 
 // workRequeue is the "come back soon" window: how long the operator waits before
 // re-running work a pass could not finish. It is the trailing requeue decision's
@@ -6200,21 +6209,47 @@ func postureHoldActive(loop *coxv1alpha1.Loop) bool {
 	return false
 }
 
-// postureRequeueFor returns the posture re-check window for a Loop (T-216): the
-// bounded F92-style window while the Loop is held for its posture, so an
-// annotation fix (which has no watch) is caught. A terminal Loop is excluded (it
-// is never held by the posture gate), and a Loop that is not held has no
-// posture window. The grace-minute read retry (15s while a posture read is
-// transiently failing) is a separate window; it arrives with the read-retry
-// specs.
-func postureRequeueFor(loop *coxv1alpha1.Loop) time.Duration {
+// postureRequeueFor returns the posture re-check window for a Loop (T-216):
+// the bounded F92-style window while the Loop is held for its posture (so an
+// annotation fix, which has no watch, is caught), the retry pace while a
+// posture read is transiently failing (PLAN §2 rule 5: "the operator tries
+// again every 15 seconds"), and — with no hold and no failing read — at least
+// one pass a minute for a running enforcing Loop (PLAN §1 part e, spec 14: the
+// ConfigMap watch covers the ConfigMap, this floor covers the annotations,
+// whose right is only get). A terminal Loop is excluded (it is never held by
+// the posture gate and its posture is not re-read).
+func postureRequeueFor(loop *coxv1alpha1.Loop, failing bool) time.Duration {
 	if isTerminalPhase(loop.Status.Phase) {
 		return 0
 	}
 	if postureHoldActive(loop) {
 		return postureHoldRequeue
 	}
+	if failing {
+		return postureRetryRequeue
+	}
+	// The per-minute floor: PolicyEnforced=True means the posture check runs on
+	// every pass and an annotation change can hold the Loop; without it a
+	// running enforcing Loop has no regular pass at all.
+	if status, _ := priorPolicyEnforced(loop); status == metav1.ConditionTrue {
+		return postureHoldRequeue
+	}
 	return 0
+}
+
+// postureFailing reports whether the Loop's posture read is transiently failing
+// right now (an episode is open in the enforcer): the retry pace window. With
+// no enforcer, or an enforcer without the optional PostureReporter, no read can
+// be failing.
+func (r *LoopReconciler) postureFailing(loop *coxv1alpha1.Loop) bool {
+	if r.Enforcer == nil {
+		return false
+	}
+	rep, ok := r.Enforcer.(engine.PostureReporter)
+	if !ok {
+		return false
+	}
+	return rep.PostureEpisode(loop).Failing
 }
 
 // recordAuditOnlyIgnored is D108 (P6b): a Loop that references an enforcing

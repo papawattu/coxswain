@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -92,12 +93,10 @@ type postureDecision struct {
 //	policies    the Loop's policies and the lists each carries
 func decidePosture(cmData map[string]string, annotations map[string]string, untrackedNs []string, loopNS, agentNS string, policies []posturePolicyList) postureDecision {
 	// 1. An untracked namespace is skipped by KubeArmor whatever the posture.
-	for _, ns := range untrackedNs {
-		if ns == loopNS {
-			return postureDecision{
-				Reason:  ReasonNamespaceNotTracked,
-				Message: fmt.Sprintf("the Loop namespace %q is in the KubeArmor agent's untrackedNs list, so KubeArmor does not enforce the policy lists there whatever the posture says; remove %q from untrackedNs to have it enforced", loopNS, loopNS),
-			}
+	if slices.Contains(untrackedNs, loopNS) {
+		return postureDecision{
+			Reason:  ReasonNamespaceNotTracked,
+			Message: fmt.Sprintf("the Loop namespace %q is in the KubeArmor agent's untrackedNs list, so KubeArmor does not enforce the policy lists there whatever the posture says; remove %q from untrackedNs to have it enforced", loopNS, loopNS),
 		}
 	}
 
@@ -323,8 +322,10 @@ func (e *KubeArmorEnforcer) checkPosture(ctx context.Context, loop *v1alpha1.Loo
 	// posture does not hold the Loop and the posture is not even read. This also
 	// keeps the check out of the way of a Loop whose policy carries no list (the
 	// A1 static-check specs read a Kapt with only a selector).
-	policies := []posturePolicyList{posturePolicyListsFromKapt(agentLiveSpec, "agent")}
-	policies = append(policies, e.proxyPolicyLists(ctx, loop)...)
+	proxies := e.proxyPolicyLists(ctx, loop)
+	policies := make([]posturePolicyList, 0, 1+len(proxies))
+	policies = append(policies, posturePolicyListsFromKapt(agentLiveSpec, "agent"))
+	policies = append(policies, proxies...)
 	needsFile, needsNetwork := false, false
 	for _, p := range policies {
 		if p.HasExec || p.HasFiles {
@@ -466,7 +467,7 @@ func untrackedNsFromCm(cmData map[string]string) []string {
 		return strings.Split(defaultUntrackedNs, ",")
 	}
 	var out []string
-	for _, s := range strings.Split(raw, ",") {
+	for s := range strings.SplitSeq(raw, ",") {
 		if t := strings.TrimSpace(s); t != "" {
 			out = append(out, t)
 		}

@@ -173,6 +173,33 @@ var _ = Describe("C1: sandbox pod hardening + spec.agent (ADR-0006)", func() {
 			"GOCACHE must live on the tmpSizeLimit-sized /tmp, not the 350Mi scratch (HOME)")
 		Expect(envByName["GOMODCACHE"]).To(Equal("/tmp/go-mod"),
 			"GOMODCACHE must live on the tmpSizeLimit-sized /tmp, not the 350Mi scratch (HOME)")
+
+		// T-223: git must trust the /workspace repo from the agent's own
+		// shell. The workspace volume's mount point is root-owned (the clone
+		// init container runs as root) while the agent runs as 65532, so
+		// without this git refuses the repo ("detected dubious ownership in
+		// repository at '/workspace'", exit 128) and every git call the agent
+		// makes fails — including `go build ./...`, which stamps VCS status by
+		// default (homelab v0.3.11, Loop dt: git status at tool-trace step 17,
+		// go build at step 5; the verify pod's checks pass because
+		// verifyCheckEnv carries the same env). The runner's own git calls
+		// already pass -c safe.directory per command (runner/phase.go gitC);
+		// the agent's shell did not have it. The env form
+		// (GIT_CONFIG_COUNT/KEY/VALUE — the verify Job's verifyGitSafeEnv
+		// pattern, reused by the judge's diff init) covers every git
+		// invocation the agent makes, with no argv control and no config file
+		// written into the shared workspace. Only /workspace is trusted — the
+		// same scope as the runner's flag. Not operator-reserved like COX_*:
+		// a Loop-provided GIT_CONFIG_* var (spec.agent.env) is appended after
+		// this and wins, the same last-wins semantics GOTMPDIR has.
+		// Mutation: drop any of the three env vars — this assertion FAILS.
+		By("making git trust the /workspace repo in the agent's shell (T-223)")
+		Expect(envByName["GIT_CONFIG_COUNT"]).To(Equal("1"),
+			"the agent shell must carry git's GIT_CONFIG_COUNT so the safe.directory entry below is read")
+		Expect(envByName["GIT_CONFIG_KEY_0"]).To(Equal("safe.directory"),
+			"the agent shell must trust the workspace volume's owner, or git refuses the repo with 'dubious ownership' (exit 128)")
+		Expect(envByName["GIT_CONFIG_VALUE_0"]).To(Equal("/workspace"),
+			"only /workspace is trusted — the same scope as the runner's per-command -c flag")
 		for _, v := range pod.Volumes {
 			if v.Name == tmpMount.Name {
 				Expect(v.EmptyDir).NotTo(BeNil(), "/tmp must back onto an emptyDir volume")

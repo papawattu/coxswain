@@ -165,6 +165,29 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 		corev1.EnvVar{Name: "GOCACHE", Value: "/tmp/go-build"},
 		corev1.EnvVar{Name: "GOMODCACHE", Value: "/tmp/go-mod"},
 	)
+	// T-223: git must trust the /workspace repo from the agent's own shell.
+	// The workspace volume's mount point is root-owned (the clone init
+	// container runs as root) while the agent runs as 65532, so without this
+	// git refuses the repo ("detected dubious ownership in repository at
+	// '/workspace'", exit 128) and every git call the agent makes fails —
+	// including `go build ./...`, which stamps VCS status by default (homelab
+	// v0.3.11, Loop dt: git status at tool-trace step 17, go build at step 5;
+	// the verify pod's checks pass because verifyCheckEnv carries the same
+	// env). The runner's own git calls already pass -c safe.directory per
+	// command (runner/phase.go gitC); the agent's shell did not have it. The
+	// env form (GIT_CONFIG_COUNT/KEY/VALUE — the verify Job's
+	// verifyGitSafeEnv pattern, reused by the judge's diff init) covers every
+	// git invocation the agent makes, with no argv control and no config file
+	// written into the shared workspace. Only /workspace is trusted — the same
+	// scope as the runner's flag. Not operator-reserved like COX_*: a
+	// Loop-provided GIT_CONFIG_* var (spec.agent.env) is appended after this
+	// and wins, the same last-wins semantics GOTMPDIR has.
+	// Mutation: drop any of the three env vars — the C1 hardening spec FAILS.
+	agentEnv = append(agentEnv,
+		corev1.EnvVar{Name: gitConfigCountKey, Value: "1"},
+		corev1.EnvVar{Name: gitConfigKey0, Value: verifySafeDirectory},
+		corev1.EnvVar{Name: gitConfigValue0Key, Value: agentWorkspaceMount},
+	)
 	// S3 (GAP 1): the goal, set by the operator only (COX_* is I34-protected).
 	// The runner reads it as its prompt; a non-runner image ignores it.
 	agentEnv = append(agentEnv, corev1.EnvVar{Name: coxGoal, Value: kubeletLiteral(loop.Spec.Goal)})

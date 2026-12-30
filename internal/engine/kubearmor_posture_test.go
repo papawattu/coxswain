@@ -221,7 +221,7 @@ func postureCMGetInterceptor(mode string) interceptor.Funcs {
 	}
 }
 
-func postureEnforcer(t *testing.T, withCM bool, mode string, clock *postureTestClock) *KubeArmorEnforcer {
+func postureEnforcer(t *testing.T, withCM bool, mode string, clock *postureTestClock, extra ...client.Object) *KubeArmorEnforcer {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -235,6 +235,7 @@ func postureEnforcer(t *testing.T, withCM bool, mode string, clock *postureTestC
 		objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM})
 	}
 	objs = append(objs, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}})
+	objs = append(objs, extra...)
 	kapt := &unstructured.Unstructured{}
 	kapt.SetGroupVersionKind(KubeArmorGVK)
 	kapt.SetName("coxswain-l1")
@@ -255,6 +256,27 @@ func postureEnforcer(t *testing.T, withCM bool, mode string, clock *postureTestC
 
 func postureLoop() *v1alpha1.Loop {
 	return &v1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: "l1", Namespace: postureLoopNS}}
+}
+
+// runningSandboxPod is the Loop's sandbox pod with its agent container
+// running (spec 9's "a failed read with a running agent"). It carries the
+// labels of the sandbox pod template, so the enforcer's pod list finds it.
+func runningSandboxPod(ns, loopName string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sb-" + loopName,
+			Namespace: ns,
+			Labels:    sandboxPodTemplateLabels(loopName),
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: agentContainer,
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+					StartedAt: metav1.NewTime(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)),
+				}},
+			}},
+		},
+	}
 }
 
 // agentLiveSpecWithExec is an agent Kapt spec carrying an exec/files list, so
@@ -311,7 +333,9 @@ func TestCheckPostureForbidden(t *testing.T) {
 
 func TestCheckPostureTransientGrace(t *testing.T) {
 	clock := &postureTestClock{t: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
-	e := postureEnforcer(t, true, "transient", clock)
+	// Spec 9: the grace minute protects a RUNNING agent, so the test carries a
+	// running sandbox pod.
+	e := postureEnforcer(t, true, "transient", clock, runningSandboxPod(postureLoopNS, postureLoop().Name))
 	loop := postureLoop()
 
 	// First failure: within the grace minute the Loop is tolerated (true).
@@ -356,6 +380,7 @@ func TestCheckPostureTransientRecovers(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}},
+		runningSandboxPod(postureLoopNS, "l1"),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
@@ -385,6 +410,70 @@ func TestCheckPostureTransientRecovers(t *testing.T) {
 	}
 	if e.PostureEpisode(loop).LastPosture == "" {
 		t.Fatal("a successful read must record the last confirmed posture")
+	}
+}
+
+// TestCheckPostureTransientNoAgentHoldsAtOnce is spec 10: a failed read
+// before the first start holds the Loop at once. The grace minute protects a
+// RUNNING agent; with no agent running there is nothing to protect.
+func TestCheckPostureTransientNoAgentHoldsAtOnce(t *testing.T) {
+	clock := &postureTestClock{t: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
+	// No sandbox pod: the read fails and no agent runs.
+	e := postureEnforcer(t, true, "transient", clock)
+	loop := postureLoop()
+
+	enf, reason := e.checkPosture(context.Background(), loop, a1AgentNS, agentLiveSpecWithExec())
+	if enf || reason != ReasonPostureUnknown {
+		t.Fatalf("expected %s at once, got enforcing=%v reason=%q", ReasonPostureUnknown, enf, reason)
+	}
+	msg := e.PostureEpisode(loop).Message
+	for _, want := range []string{"connection refused", "no agent", "held at once"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message %q must mention %q", msg, want)
+		}
+	}
+	// No episode opens: the PostureReadFailed Event is the grace minute's
+	// visibility, and there is no grace minute here.
+	if e.PostureEpisode(loop).Failing {
+		t.Fatal("a hold at once must not open an episode")
+	}
+}
+
+// TestCheckPostureTransientPodListFailsTolerated pins the failed-pod-list
+// decision: a list that fails cannot show that no agent runs, so the grace
+// minute applies as with any other transient failure (PLAN §2 rule 5).
+func TestCheckPostureTransientPodListFailsTolerated(t *testing.T) {
+	clock := &postureTestClock{t: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = v1alpha1.AddToScheme(scheme)
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}},
+	).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				return fmt.Errorf("connection refused")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return fmt.Errorf("connection refused")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
+	e := &KubeArmorEnforcer{Client: cl, PostureNow: clock.Now}
+	loop := postureLoop()
+
+	// The posture read fails and the pod list fails: the grace minute applies.
+	enf, reason := e.checkPosture(context.Background(), loop, a1AgentNS, agentLiveSpecWithExec())
+	if !enf || reason != "" {
+		t.Fatalf("expected tolerance (a failed list cannot disprove a running agent), got enforcing=%v reason=%q", enf, reason)
+	}
+	if !e.PostureEpisode(loop).Failing {
+		t.Fatal("expected an open episode")
 	}
 }
 

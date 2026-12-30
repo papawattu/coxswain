@@ -1211,7 +1211,9 @@ operator has no right to read). A Loop held for its posture spends no sandbox
 attempt and no active time. A temporary read failure does not stop a running agent
 at once: the Loop is held only after a full minute of failed
 reads. A read the cluster refuses, such as `Forbidden`, holds
-the Loop at once. While reads keep failing, a Warning event
+the Loop at once. A failed read before the sandbox's first start also holds the
+Loop at once: the minute of grace protects a running agent, and before the
+first start nothing is running. While reads keep failing, a Warning event
 `PostureReadFailed` marks each failure episode: one event per episode, not
 one per retry. The operator needs `get` on
 `namespaces` for this check. Check the setting yourself:

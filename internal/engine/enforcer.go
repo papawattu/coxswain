@@ -108,8 +108,9 @@ const (
 	// namespace annotations is set.
 	ReasonPostureNotBlocking = "PostureNotBlocking"
 	// ReasonPostureUnknown: the operator could not read the posture (the
-	// ConfigMap is absent, the read is forbidden, or a read keeps failing past
-	// the grace minute). The message names the failure.
+	// ConfigMap is absent, the read is forbidden, a read fails before the
+	// sandbox's first start, or a read keeps failing past the grace minute).
+	// The message names the failure.
 	ReasonPostureUnknown = "PostureUnknown"
 )
 

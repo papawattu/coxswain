@@ -381,19 +381,29 @@ func (e *KubeArmorEnforcer) checkPosture(ctx context.Context, loop *v1alpha1.Loo
 		return false, ReasonPostureUnknown
 	}
 
-	// Transient failure of at least one read: record the episode.
+	// Transient failure of at least one read: record it on the episode.
 	ep.failedRead = failedReadDesc(cmErr, nsErr)
 	ep.err = firstErrStr(cmErr, nsErr)
+
+	// No agent runs (before the first start, spec 10): hold at once. The grace
+	// minute below keeps a RUNNING agent from being stopped by a transient API
+	// failure; with no agent running there is nothing to protect, so the failed
+	// read holds the Loop at once. No episode opens: the PostureReadFailed Event
+	// is the grace minute's visibility, and the condition carries this failure.
+	if !e.sandboxAgentRunning(ctx, loop) {
+		ep.message = fmt.Sprintf("the posture read (%s) failed (%s); no agent of this Loop is running, so the grace minute does not apply and the sandbox is held at once (D30 fail-closed)", ep.failedRead, ep.err)
+		return false, ReasonPostureUnknown
+	}
+
 	if !ep.failing {
 		ep.failing = true
 		ep.seq++
 		ep.started = now
 	}
 
-	// A failing read with a running agent (fact 1 has passed, so the agent IS
-	// running): the agent goes on until the reads have failed for a full minute.
-	// Within the grace minute the posture is tolerated (the condition stays as
-	// it was); after it, PostureUnknown.
+	// A failing read with a running agent: the agent goes on until the reads
+	// have failed for a full minute. Within the grace minute the posture is
+	// tolerated (the condition stays as it was); after it, PostureUnknown.
 	if now.Sub(ep.started) >= postureGracePeriod {
 		lastGoodText := "the posture has never been confirmed"
 		if !ep.lastGood.IsZero() {
@@ -405,6 +415,26 @@ func (e *KubeArmorEnforcer) checkPosture(ctx context.Context, loop *v1alpha1.Loo
 	}
 	ep.message = ""
 	return true, ""
+}
+
+// sandboxAgentRunning reports whether the agent container of the Loop's
+// sandbox pod is running now. A failed posture read holds the Loop at once
+// when no agent runs (PLAN §2 rule 5, spec 10): the grace minute protects a
+// RUNNING agent, and before the first start nothing is running. A pod list
+// that fails cannot show that no agent runs, so it counts as running (the
+// grace minute applies, as with any other transient failure).
+func (e *KubeArmorEnforcer) sandboxAgentRunning(ctx context.Context, loop *v1alpha1.Loop) bool {
+	sandboxPods := &corev1.PodList{}
+	if err := e.a1Reader().List(ctx, sandboxPods, client.InNamespace(loop.Namespace),
+		client.MatchingLabels(sandboxPodTemplateLabels(loop.Name))); err != nil {
+		return true // a failed list cannot show that no agent runs
+	}
+	for i := range sandboxPods.Items {
+		if _, running := lastContainerStart(&sandboxPods.Items[i], agentContainer); running {
+			return true
+		}
+	}
+	return false
 }
 
 // isDefinitive reports whether err is a definitive read failure (forbidden or

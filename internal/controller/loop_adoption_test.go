@@ -6,7 +6,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -20,29 +19,20 @@ import (
 // instance before a crash) is adopted, not re-created. Reconciling must not
 // produce a second sandbox.
 var _ = Describe("Loop existing-sandbox adoption", func() {
-	const (
-		name = "adopt-loop"
-		ns   = "adopt-test"
-	)
 	ctx := context.Background()
-	nn := types.NamespacedName{Name: name, Namespace: ns}
-
-	BeforeEach(func() {
-		nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
-		if err := k8sClient.Create(ctx, nsObj); err != nil && !errors.IsAlreadyExists(err) {
-			_ = err
-		}
-	})
-
-	AfterEach(func() {
-		l := &coxv1alpha1.Loop{}
-		if err := k8sClient.Get(ctx, nn, l); err == nil {
-			_ = k8sClient.Delete(ctx, l)
-		}
-		_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
-	})
 
 	It("adopts a pre-existing sandbox instead of creating a second", func() {
+		// Each spec of this file has its own namespace. envtest never finishes the
+		// deletion of a namespace, so a shared one is unusable after the first spec.
+		const name = "adopt-loop"
+		ns := "adopt-test-" + nowSuffix()
+		nn := types.NamespacedName{Name: name, Namespace: ns}
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		defer func() {
+			_ = k8sClient.Delete(ctx, &coxv1alpha1.Loop{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}})
+			_ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}()
+
 		By("creating a Loop")
 		loop := &coxv1alpha1.Loop{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

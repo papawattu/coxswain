@@ -219,6 +219,9 @@ var _ = Describe("P6a: ClusterAgentPolicy (D81(b))", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
+		// Each spec gets its own reconciler, so it does not need another spec to
+		// run first (T-195). A spec that needs an option sets r again.
+		r = p6aReconciler(false)
 	})
 
 	// p6aModelSecret creates the model-credential Secret p6aBuildLoop's

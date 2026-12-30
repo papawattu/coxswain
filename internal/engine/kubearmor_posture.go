@@ -116,24 +116,35 @@ func decidePosture(cmData map[string]string, annotations map[string]string, untr
 		return postureDecision{} // no list to enforce: the posture does not matter
 	}
 
-	// 2. An annotation wins over the cluster. One of the two annotations set:
-	// both must be there and both must be "block" (without case).
+	// 2. Annotations win over the cluster, per posture (T-230). KubeArmor v1.7.5
+	// (KubeArmor/core/kubeUpdate.go validateDefaultPosture) reads each posture
+	// on its own: the namespace annotation when it is set (case-insensitive),
+	// else that posture's cluster default (case-sensitive, as the ConfigMap
+	// branch below). Only the postures a list needs count (rule 4, above): a
+	// posture none of the policy's lists needs cannot hold the Loop, whatever
+	// its value.
 	fa, hasFa := annotations[annKeyFilePosture]
 	na, hasNa := annotations[annKeyNetworkPosture]
 	if hasFa || hasNa {
-		if !hasFa || !hasNa {
-			return postureDecision{
-				Reason:  ReasonPostureNotBlocking,
-				Message: fmt.Sprintf("only one of the two posture annotations is set on namespace %q (kubearmor-file-posture set=%t, kubearmor-network-posture set=%t); KubeArmor needs both, and both must be block. Set both: %s", loopNS, hasFa, hasNa, annotateFixCmd(loopNS)),
+		if needsFile {
+			if problem := annotationPostureProblem(annKeyFilePosture, fa, hasFa, cmKeyFilePosture, cmData[cmKeyFilePosture]); problem != "" {
+				return postureDecision{
+					Reason:  ReasonPostureNotBlocking,
+					Message: fmt.Sprintf("the file posture of namespace %q is not block (%s), so %s would not be enforced. Set the annotation to block: %s", loopNS, problem, postureListsNeedingBlock(policies, true, false), annotateFixCmd(loopNS)),
+				}
 			}
 		}
-		if !strings.EqualFold(fa, postureBlock) || !strings.EqualFold(na, postureBlock) {
-			return postureDecision{
-				Reason:  ReasonPostureNotBlocking,
-				Message: fmt.Sprintf("the posture annotations of namespace %q are not both block (kubearmor-file-posture=%q, kubearmor-network-posture=%q); a list the policy carries would not be enforced. Set both to block: %s", loopNS, fa, na, annotateFixCmd(loopNS)),
+		if needsNetwork {
+			if problem := annotationPostureProblem(annKeyNetworkPosture, na, hasNa, cmKeyNetworkPosture, cmData[cmKeyNetworkPosture]); problem != "" {
+				return postureDecision{
+					Reason:  ReasonPostureNotBlocking,
+					Message: fmt.Sprintf("the network posture of namespace %q is not block (%s), so %s would not be enforced. Set the annotation to block: %s", loopNS, problem, postureListsNeedingBlock(policies, false, true), annotateFixCmd(loopNS)),
+				}
 			}
 		}
-		return postureDecision{} // both annotations block: the lists are enforced
+		// Every posture a list needs is block: the annotations win, the cluster
+		// values do not matter.
+		return postureDecision{}
 	}
 
 	// 3. No annotation: the ConfigMap values must be exactly "block" (the
@@ -185,6 +196,25 @@ func postureListsNeedingBlock(policies []posturePolicyList, needsFile, needsNetw
 // namespace (the fix for the annotation cases).
 func annotateFixCmd(ns string) string {
 	return fmt.Sprintf("kubectl annotate namespace %s %s=block %s=block --overwrite", ns, annKeyFilePosture, annKeyNetworkPosture)
+}
+
+// annotationPostureProblem reports the effective posture of one posture the way
+// KubeArmor v1.7.5 reads it — the namespace annotation when it is set,
+// else the cluster value — and returns the problem text when the effective
+// value is not block. An annotation value is case-insensitive (KubeArmor
+// compares with EqualFold); the cluster value is exactly "block" (the
+// ConfigMap is case-sensitive, as the ConfigMap branch of decidePosture).
+func annotationPostureProblem(annKey, annValue string, hasAnn bool, clusterKey, clusterValue string) string {
+	if hasAnn {
+		if strings.EqualFold(annValue, postureBlock) {
+			return ""
+		}
+		return fmt.Sprintf("the %s annotation is %q", annKey, annValue)
+	}
+	if clusterValue == postureBlock {
+		return ""
+	}
+	return fmt.Sprintf("the %s annotation is not set and the cluster %s is %q", annKey, clusterKey, clusterValue)
 }
 
 // configFixCmd is the command that sets both cluster posture values on the

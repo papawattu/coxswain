@@ -1,7 +1,7 @@
 # Test map — coxswain (per `aw guide test-strategy`)
 
-Machine map: `qa/test-map.json` (version 1, base 9405bc6, generated 2026-12-15).
-60 units: 31 test-bearing Go packages, 12 script guards, 1 JS runtime suite,
+Machine map: `qa/test-map.json` (version 1, base ce78055, generated 2026-12-30).
+68 units: 33 test-bearing Go packages, 18 script guards, 1 JS runtime suite,
 1 Go e2e suite, 15 e2e groups. Shape: `big_change{paths,max_files,max_lines}`,
 `units[{name,kind,paths,tags,seconds,flaky_rate}]`, `smoke[]`.
 
@@ -24,6 +24,27 @@ lines; 12 files or 500 lines is already cross-area work. **Circuit breaker
 (documented addition beyond the guide):** a targeted selection covering >=50% of
 test-bearing units runs everything anyway (selection is a savings, not a
 guarantee).
+
+## The controller specs (since T-195)
+
+`TestControllers` runs through `make controller-specs`, in 4 processes. `make
+test` leaves it out of its `go test` line. If you run a selection by hand and it
+names `internal/controller`, run both parts:
+
+- `make controller-specs` for the specs;
+- `go test -skip '^TestControllers$' ./internal/controller` for the other tests
+  (set `KUBEBUILDER_ASSETS`).
+
+A plain `go test ./internal/controller` still works, but it runs the specs in
+one process and is about 3 times slower.
+
+| CI run on main | `internal/controller` |
+|---|---|
+| cc5c39b, 48f7eb0, d8aaee0 (before) | 863 s, 792 s, 842 s, one process |
+| 8a09e73, ce78055 (after) | specs 289 s, 258 s in 4 processes; other tests 13 s, 45 s |
+
+These are job times on shared CI nodes, two runs after the change. The nodes
+differ, so read the gain as "about 3 times", not as an exact figure.
 
 ## Metrics (measured 2026-12-14/15, base 9405bc6)
 
@@ -54,8 +75,9 @@ to be meaningful; until then the **ledger** below is the flake record:
 
 ## Smoke (always runs, per guide 2.2)
 
-The 7 `make test` guards + the JS runtime suite (8 units, all ~<10s, cluster-free
-or docker-only). They protect the rendered/installed surface (image args,
+The cluster-free `make test` guards + the JS runtime suite (13 units). Most take
+under 10 s; on CI evil-agent-e2e-selftest takes 40 s and secret-opt-in 12 s.
+`agent-image-package-test` needs Docker and about 45 s, so its paths select it. They protect the rendered/installed surface (image args,
 chart/CRB drift, image provenance, agent matrix harness, evil-agent verdict
 gate, rwx storage, memory-writer image) and the standard-agent package itself.
 
@@ -64,21 +86,22 @@ gate, rwx storage, memory-writer image) and the standard-agent package itself.
 | bug | would selection have caught it? |
 |---|---|
 | T-8 (POD_NAMESPACE env + 9090 usage netpol missing on kind-coxswain) | **Miss (path gap) -> fixed**: the defect lived in `config/manager/manager.yaml` + `config/dev/kustomization.yaml`; p2b-e2e would catch it but its triggers didn't cover those files. Both globs are now in p2b-e2e `paths` and in `big_change.paths`. |
-| T-9 (standard-agent image shipped the `hello` fixture) | **Miss (missing test)**: the change selects image-provenance-test + evil-agent-e2e, but no test asserts the shipped image contains the calculator package, not the fixture. Improvement: a guard that runs the built image and checks its package/entrypoint. |
+| T-9 (standard-agent image shipped the `hello` fixture) | **Miss (missing test) -> fixed by T-95** (`agent-image-package-test`). At the time: the change selects image-provenance-test + evil-agent-e2e, but no test asserts the shipped image contains the calculator package, not the fixture. Improvement: a guard that runs the built image and checks its package/entrypoint. |
 | T-16 (lab harness detached the shared checkout) | **Miss (missing assertion)**: agent-matrix-lab-test runs on a harness change but doesn't assert the R43 "shared tree stays on main" invariant. Improvement: self-test asserts shared HEAD unchanged after a lab run (stubbed git). |
-| T-34 (testdata CRD fixtures stale vs config/crd/bases) | **Miss (missing test)**: a testdata change selects the controller unit, but no spec byte-diffs the fixtures against `config/crd/bases`. Improvement: a crd-fixture-drift guard in `make test`. |
+| T-34 (testdata CRD fixtures stale vs config/crd/bases) | **Miss (missing test) -> fixed by T-97** (`crd-fixture-test`). At the time: a testdata change selects the controller unit, but no spec byte-diffs the fixtures against `config/crd/bases`. Improvement: a crd-fixture-drift guard in `make test`. |
 | T-77 (flaky adoption spec) | **Covered**: the adoption spec is the catching test (controller unit, tagged `flaky`, deflake merged). |
 
 Per the guide, a miss means a missing path or a missing test: T-8's missing
-path is fixed in this map; T-9/T-16/T-34 are **missing tests** — file as tasks
-(outside QA writes).
+path is fixed in this map; T-9 and T-34 have a test now. T-16 is not checked again
+in this refresh.
 
 ## Known limitations (honest)
 
-- **The controller suite dominates.** 97.9% of the root wall is one Ginkgo suite
-  (446 specs, 25+ min). A change to any core package still costs ~25 min because
-  the controller unit (and most e2e groups) is selected. Real wins need the
-  suite split/focused/parallelized (guide 2.4), not smarter selection.
+- **The controller suite is still the longest unit**, about 5 min on CI since
+  T-195 (1364 specs). A change to any core package selects it.
+- `kubearmor-install-test` also reads `docs/QUICKSTART.md`. The selector leaves
+  out `*.md`, so a change to only that file selects nothing. `make test` in CI
+  still runs the guard.
 - e2e `seconds` are null (not measured in a single kind run this round); use
   the script headers: evil-agent ~15 min, fast ~6 min, a3-cli ~7 min,
   standard-agent-runtime ~19s.

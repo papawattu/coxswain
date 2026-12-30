@@ -1980,6 +1980,21 @@ func (r *LoopReconciler) postureHoldMessage(loop *coxv1alpha1.Loop, rs string) s
 	return "the Loop's KubeArmor posture does not enforce its lists (" + rs + "); sandbox held Suspended (D30 fail-closed)"
 }
 
+// postureHoldChangeEvent emits the PolicyPostureHeld Warning Event when the
+// PolicyEnforced condition changes to or between posture hold reasons
+// (T-216, PROPOSAL.md:25): one Event per change, not one per pass. A Loop
+// that stays held re-uses its Event; a recovered Loop emits nothing (the
+// condition is True again, and the recovery path carries no reason).
+func (r *LoopReconciler) postureHoldChangeEvent(loop *coxv1alpha1.Loop, rs, msg string, prevStatus metav1.ConditionStatus, prevReason string, status metav1.ConditionStatus) {
+	if !postureHoldReason(rs) || r.Recorder == nil {
+		return
+	}
+	if prevStatus == status && prevReason == rs {
+		return
+	}
+	r.Recorder.Eventf(loop, corev1.EventTypeWarning, policyPostureHeldEventReason, "%s", msg)
+}
+
 // postureReadFailedEvent emits the PostureReadFailed Warning Event for the
 // Loop's open posture-read-failure episode (T-216, reviewer 36687d7f74 point
 // 1). One Event per episode (the enforcer's episode seq), NOT one per 15 s
@@ -2139,6 +2154,23 @@ const PolicyEnforcementUnavailableEventReason = "PolicyEnforcementUnavailable"
 // an agent because KubeArmor restarted on its node (T-212). There is one Event for
 // each change of the condition, not one for each pass.
 const kubeArmorRestartedEventReason = "KubeArmorRestarted"
+
+// policyPostureHeldEventReason is the Warning Event reason for a Loop held
+// because its KubeArmor posture does not enforce its lists (T-216, PROPOSAL
+// "Decision": one Warning Event for each change). Like the two above, there is
+// one Event for each change of the condition, not one for each pass.
+const policyPostureHeldEventReason = "PolicyPostureHeld"
+
+// postureHoldReason reports whether rs is one of the three posture hold
+// reasons: the namespace is untracked, the posture annotations or the cluster
+// posture do not block, or the posture could not be confirmed (T-216).
+func postureHoldReason(rs string) bool {
+	switch rs {
+	case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
+		return true
+	}
+	return false
+}
 
 // kubeArmorRestartedMessage says what happened and what the operator does. It names
 // no time, because a message that changes would change the condition on each pass.
@@ -6204,14 +6236,7 @@ func priorPolicyEnforced(loop *coxv1alpha1.Loop) (metav1.ConditionStatus, string
 // a posture-held Loop starts no sandbox pod, so infraAttempts never moves.
 func postureHoldActive(loop *coxv1alpha1.Loop) bool {
 	status, reason := priorPolicyEnforced(loop)
-	if status != metav1.ConditionFalse {
-		return false
-	}
-	switch reason {
-	case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
-		return true
-	}
-	return false
+	return status == metav1.ConditionFalse && postureHoldReason(reason)
 }
 
 // postureRequeueFor returns the posture re-check window for a Loop (T-216):
@@ -6417,6 +6442,9 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 		if rs == engine.ReasonKubeArmorRestarted && prevReason != rs && r.Recorder != nil {
 			r.Recorder.Eventf(loop, corev1.EventTypeWarning, kubeArmorRestartedEventReason, "%s", msg)
 		}
+		// T-216: one Warning Event per CHANGE of the posture hold (see
+		// postureHoldChangeEvent).
+		r.postureHoldChangeEvent(loop, rs, msg, prevStatus, prevReason, status)
 	}
 	// T-216: the PostureReadFailed Event (visibility during the grace minute).
 	// One Event per read-failure episode, not one per retry. Read from the

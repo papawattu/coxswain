@@ -427,4 +427,23 @@ var _ = Describe("T-204: the DNS forwarder has a list of allowed names", func() 
 		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: loop.Namespace, Name: dnsForwarderPodName(loop.Name)}, &corev1.Pod{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
+
+	// T-217 (point 1 of T-204): the upgrade path of dnsForwarderInUse when only the
+	// verify Job uses the forwarder (the sandbox is suspended). Mutation: the last
+	// "return err == nil, nil" of dnsForwarderInUse -> "return false, nil" makes this
+	// spec fail (fenceDNS then does nothing and the old forwarder keeps its UID).
+	It("replaces an old forwarder that only a verify Job uses", func() {
+		Expect(l.r.suspendSandboxIfRunning(ctx, l.get())).To(Succeed())
+		old := l.oldForwarder()
+		Expect(l.r.fenceDNS(ctx, l.get())).To(Succeed())
+		Expect(l.forwarder().UID).To(Equal(old), "control: nothing uses it, so it stays")
+		l.createVerifyJob()
+		Expect(l.r.fenceDNS(ctx, l.get())).To(Succeed())
+		pod := &corev1.Pod{}
+		err := k8sClient.Get(ctx, l.forwarderKey(), pod)
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		if err == nil {
+			Expect(pod.UID).NotTo(Equal(old))
+		}
+	})
 })

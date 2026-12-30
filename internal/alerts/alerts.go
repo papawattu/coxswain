@@ -61,6 +61,12 @@ const (
 	// ReasonNoAlerts is an engine stream that is attached but has produced no
 	// decoded alert line yet (owner D111): the count is still UNKNOWN.
 	ReasonNoAlerts = "AuditStreamNoAlerts"
+	// ReasonAlertThreshold is KubeArmor's own announcement that it DROPPED
+	// alerts (T-206): the engine reached its alert threshold and wrote an
+	// AlertThreshold SystemEvent, so every action refused after that moment
+	// may be missing from the stream. A count from such a stream is a lower
+	// bound, and a 0 is not a trustworthy 0.
+	ReasonAlertThreshold = "AlertThreshold"
 )
 
 // Action values a parsed alert can carry. The engine's block verdict is the
@@ -138,6 +144,15 @@ type Alert struct {
 	// is the runner's own check only if the pod is also the Loop's sandbox pod,
 	// which the relay decides.
 	ProofRefusal bool
+	// AlertThreshold marks KubeArmor's AlertThreshold SystemEvent (T-206):
+	// the engine reached its alert threshold and is DROPPING further alerts
+	// for a while. The record itself is not a block; it says the stream
+	// below it is incomplete, so any count for that workload is a lower
+	// bound. MaxAlertsPerSec and DroppingAlertsInterval are the threshold
+	// the record carries (KubeArmor v1.7.5: 10 and 30 by default).
+	AlertThreshold         bool
+	MaxAlertsPerSec        int
+	DroppingAlertsInterval int
 }
 
 // The files that the operator mounts so that the runner can prove that KubeArmor
@@ -335,6 +350,15 @@ func parseKubeArmor(raw map[string]json.RawMessage) (Alert, bool) {
 	al.ProofRefusal = isProofRefusal(al.Blocked, al.Operation,
 		str(raw, "Resource", "resource"), str(raw, "ProcessName", "processName"))
 	al.Target = firstNonEmpty(str(raw, "Resource", "resource"), str(raw, "Source", "source"), str(raw, "Operation", "operation"))
+	// T-206 criterion 4: AlertThreshold is KubeArmor's own SystemEvent saying
+	// it reached its alert threshold and is DROPPING further alerts. The
+	// record is not a block; it makes every count below it a lower bound, so
+	// the relay carries the flag (and the threshold values) into the Snapshot.
+	if strings.EqualFold(str(raw, "Operation", "operation"), "AlertThreshold") {
+		al.AlertThreshold = true
+		al.MaxAlertsPerSec = num(raw, "MaxAlertsPerSec")
+		al.DroppingAlertsInterval = num(raw, "DroppingAlertsInterval")
+	}
 	// P6b-2: the operation (Process/File/Network) is kept first in the detail,
 	// so `cox policy suggest` can tell an exec path from a file path (the
 	// record's action carries KubeArmor's Action, e.g. Block or Audit).
@@ -486,6 +510,22 @@ func str(raw map[string]json.RawMessage, keys ...string) string {
 func has(raw map[string]json.RawMessage, key string) bool {
 	_, ok := raw[key]
 	return ok
+}
+
+// num reads a JSON number field (0 when absent or not a number: an unknown
+// threshold value is shown as absent, never guessed).
+func num(raw map[string]json.RawMessage, keys ...string) int {
+	for _, k := range keys {
+		v, ok := raw[k]
+		if !ok {
+			continue
+		}
+		var n int
+		if err := json.Unmarshal(v, &n); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 // firstNonEmpty returns the first non-empty string.

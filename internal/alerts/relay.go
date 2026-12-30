@@ -135,6 +135,15 @@ type Snapshot struct {
 	// attribute to any Loop (a pod without a Loop label, a pod already gone).
 	// It is a diagnostic, never a Loop's count.
 	Unattributed int64
+	// AlertThreshold is set once KubeArmor has written an AlertThreshold
+	// SystemEvent for this Loop's sandbox (T-206): the engine dropped
+	// alerts after reaching its threshold, so Count is a lower bound and a
+	// 0 cannot be published as a trustworthy zero. MaxAlertsPerSec and
+	// DroppingAlertsInterval are the threshold values the record carried,
+	// for the condition message.
+	AlertThreshold         bool
+	MaxAlertsPerSec        int
+	DroppingAlertsInterval int
 }
 
 // Holder is the thread-safe in-memory state the relay writes and the Loop
@@ -198,6 +207,15 @@ func (h *Holder) observe(uid types.UID, al Alert) {
 		snap.Count++
 		snap.LatestTarget = al.Target
 		snap.LatestAt = al.Time
+	}
+	if al.AlertThreshold {
+		// T-206 criterion 4: KubeArmor announced it dropped alerts after
+		// reaching its threshold. Keep the most recent record's values; the
+		// flag stays set for the snapshot's whole life — a stream whose
+		// engine admitted dropping alerts never becomes exact again.
+		snap.AlertThreshold = true
+		snap.MaxAlertsPerSec = al.MaxAlertsPerSec
+		snap.DroppingAlertsInterval = al.DroppingAlertsInterval
 	}
 	h.loops[uid] = snap
 }

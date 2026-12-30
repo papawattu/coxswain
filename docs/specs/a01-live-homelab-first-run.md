@@ -57,8 +57,8 @@ mail). PO-proposed candidates, owner's choice:
    run.
 2. **A small real goal on an owner repo** (owner's choice, e.g. a
    docs/config change on the homelab repo or a small pixme fix): higher
-   value, higher sensitivity; the quota and fence are sized to the goal and
-   the owner is told before plan approval (AC4).
+   value, higher sensitivity; the quota is sized to the goal, the fence is
+   deny-all (T-218), and the owner is told before plan approval (AC4).
 3. **Owner's own choice.**
 
 The opt-in (goal text, run namespace name, the owner's message + timestamp)
@@ -76,10 +76,11 @@ The A0.1 procedure (`docs/DOGFOOD.md`, T-110) executed for one opted-in goal:
 2. **Apply the guardrailed sample** (T-110's
    `config/samples/dogfood-homelab.yaml`, parameterised on the run namespace):
    `Namespace`, `ResourceQuota` (sized to one Loop + its verify Job, not the
-   cluster), `NetworkPolicy` (the CNI fence: no egress from the run namespace
-   to owner workloads; egress allowed only to the model endpoint, the git
-   host, and the registries the sandbox pulls), and the `Loop` CR (the opted-in
-   goal, current CRD fields, `spec.loop.maxSteps` 25,
+   cluster), `NetworkPolicy` (the deny-all fence, T-218: `podSelector: {}`,
+   no ingress rules, no egress rules — what the Loop's pods may reach is
+   carried by the operator's per-Loop policies and proxies, not by the
+   fence; do not add allow rules to it), and the `Loop` CR (the opted-in
+   goal, current CRD fields, the sample's `spec.loop.maxSteps` step budget,
    `spec.verify.tmpSizeLimit` 4Gi, `spec.agent.tmpSizeLimit` 4Gi,
    `maxIterations` set).
 3. **GitHub token Secret** scoped to the goal's repo (fine-grained PAT; for
@@ -160,10 +161,15 @@ The A0.1 procedure (`docs/DOGFOOD.md`, T-110) executed for one opted-in goal:
    the probe as evidence needs its control pair):**
    - the ResourceQuota and the run pods' `resources.limits` are present
      (`kubectl get` output pasted);
-   - the fence is live: an egress probe from the run namespace to an owner
-     workload **fails** while the model endpoint and the git host **succeed**
-     (the probe commands + both outcomes pasted — positive and negative
-     control);
+   - the fence is live: an egress probe from a run-namespace pod that no
+     operator policy selects **fails to every target** — owner workload,
+     model endpoint, git host (probe commands + failing outputs pasted).
+     The control is the Loop itself: its pods reach the git host, the
+     model and the registries via the operator's per-Loop policies and
+     proxies — the run's clone, model calls and verify succeeding is the
+     positive control (T-218: the deny-all fence has no fence-level
+     "model succeeds" outcome; a failing probe is the fence working, not
+     a defect);
    - the token Secret is in the run namespace only; the evidence names the
      Secret's name, type, and key names, never its data (A6).
 6. **The capture is complete:** `.samples/dogfood-<slug>-<TS>/` with the

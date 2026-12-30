@@ -137,14 +137,18 @@ var _ = Describe("T-235: the forwarder pod gone and its create refused stops the
 		// KubeArmor stops enforcing while the forwarder is unreachable.
 		enf.enforcing, enf.reason = false, "NotEnforcing"
 
-		// Five whole Reconcile passes — the QA T-210 reproduction's exact
-		// shape. The pass may end on the create error (the retry signal
-		// phaseBootstrap returns); every decision must already be on the
-		// objects when it does.
-		var lastErr error
-		for i := 0; i < 5; i++ {
-			lastErr = rec(name, ns)
-		}
+		// The pass that FINDS the enforcement gone rewrites the condition on
+		// THAT pass: one Reconcile after the flip must already leave the
+		// sandbox Suspended, PolicyEnforced=False and the hold surfaced (the
+		// pass ends on the create error — the retry signal — but every
+		// decision is on the objects when it does).
+		//
+		// One pass, not five: a variant that ends the pass on the create error
+		// BEFORE rewriting PolicyEnforced would still pass a five-pass check
+		// (the fence stops the sandbox on pass 1, dnsForwarderInUse goes false
+		// from pass 2 on, and the later passes rewrite the condition), so the
+		// first-pass assertion is what pins the design.
+		lastErr := rec(name, ns)
 		Expect(lastErr).To(HaveOccurred(),
 			"the refused create must still reach the caller as the retry signal")
 		Expect(lastErr.Error()).To(ContainSubstring("forbidden"),
@@ -183,6 +187,21 @@ var _ = Describe("T-235: the forwarder pod gone and its create refused stops the
 		Expect(fwd.Status).To(Equal(metav1.ConditionTrue))
 		Expect(fwd.Message).To(ContainSubstring("forbidden"),
 			"the condition must name the refused create, not report the forwarder Ready")
+
+		// Stability: four more passes hold the same state — the hold does not
+		// flap back to Running or True while the create stays refused, and the
+		// retry signal keeps reaching the caller.
+		for i := 0; i < 4; i++ {
+			Expect(rec(name, ns)).To(HaveOccurred(), "stability pass %d", i)
+		}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sandboxName(name), Namespace: ns}, sb)).To(Succeed())
+		Expect(sb.Spec.OperatingMode).To(Equal(sandboxv1beta1.SandboxOperatingModeSuspended),
+			"the sandbox must stay Suspended while the forwarder stays unreplaceable")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, loop)).To(Succeed())
+		pol = apimeta.FindStatusCondition(loop.Status.Conditions, PolicyEnforcedCondition)
+		Expect(pol.Status).To(Equal(metav1.ConditionFalse), "PolicyEnforced must stay False")
+		fwd = apimeta.FindStatusCondition(loop.Status.Conditions, coxv1alpha1.DNSForwarderNotReadyCondition)
+		Expect(fwd.Status).To(Equal(metav1.ConditionTrue), "the hold must stay surfaced")
 	})
 
 	It("stops the sandbox even when the engine is still enforcing (the DNS fence is gone)", func() {

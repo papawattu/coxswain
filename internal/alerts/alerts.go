@@ -350,6 +350,15 @@ func parseKubeArmor(raw map[string]json.RawMessage) (Alert, bool) {
 	al.ProofRefusal = isProofRefusal(al.Blocked, al.Operation,
 		str(raw, "Resource", "resource"), str(raw, "ProcessName", "processName"))
 	al.Target = firstNonEmpty(str(raw, "Resource", "resource"), str(raw, "Source", "source"), str(raw, "Operation", "operation"))
+	// T-206 criterion 4: AlertThreshold is KubeArmor's own SystemEvent saying
+	// it reached its alert threshold and is DROPPING further alerts. The
+	// record is not a block; it makes every count below it a lower bound, so
+	// the relay carries the flag (and the threshold values) into the Snapshot.
+	if strings.EqualFold(str(raw, "Operation", "operation"), "AlertThreshold") {
+		al.AlertThreshold = true
+		al.MaxAlertsPerSec = num(raw, "MaxAlertsPerSec")
+		al.DroppingAlertsInterval = num(raw, "DroppingAlertsInterval")
+	}
 	// P6b-2: the operation (Process/File/Network) is kept first in the detail,
 	// so `cox policy suggest` can tell an exec path from a file path (the
 	// record's action carries KubeArmor's Action, e.g. Block or Audit).
@@ -501,6 +510,22 @@ func str(raw map[string]json.RawMessage, keys ...string) string {
 func has(raw map[string]json.RawMessage, key string) bool {
 	_, ok := raw[key]
 	return ok
+}
+
+// num reads a JSON number field (0 when absent or not a number: an unknown
+// threshold value is shown as absent, never guessed).
+func num(raw map[string]json.RawMessage, keys ...string) int {
+	for _, k := range keys {
+		v, ok := raw[k]
+		if !ok {
+			continue
+		}
+		var n int
+		if err := json.Unmarshal(v, &n); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 // firstNonEmpty returns the first non-empty string.

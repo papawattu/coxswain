@@ -163,7 +163,14 @@ var _ = Describe("T-206: PolicyBlocked tells the truth about what KubeArmor repo
 		Expect(cond.Status).To(Equal(metav1.ConditionUnknown),
 			"the engine dropped alerts: a 0 here cannot rule out refused actions, the same way a gap's 0 cannot")
 		Expect(cond.Reason).To(Equal(alerts.ReasonAlertThreshold))
-		Expect(loop.Status.Policy.BlockedCount).To(BeNil(),
+		// The count is CLEARED, never left at an untrustworthy 0 (I32).
+		// Status.Policy may be nil entirely (nothing ever wrote a count) —
+		// the degraded path leaves it nil too, so both shapes mean "no count".
+		var count *int64
+		if loop.Status.Policy != nil {
+			count = loop.Status.Policy.BlockedCount
+		}
+		Expect(count).To(BeNil(),
 			"the count is CLEARED, never left at an untrustworthy 0 (I32)")
 		Expect(cond.Message).To(ContainSubstring("UNKNOWN"))
 	})

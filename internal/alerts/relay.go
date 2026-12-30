@@ -208,6 +208,15 @@ func (h *Holder) observe(uid types.UID, al Alert) {
 		snap.LatestTarget = al.Target
 		snap.LatestAt = al.Time
 	}
+	if al.AlertThreshold {
+		// T-206 criterion 4: KubeArmor announced it dropped alerts after
+		// reaching its threshold. Keep the most recent record's values; the
+		// flag stays set for the snapshot's whole life — a stream whose
+		// engine admitted dropping alerts never becomes exact again.
+		snap.AlertThreshold = true
+		snap.MaxAlertsPerSec = al.MaxAlertsPerSec
+		snap.DroppingAlertsInterval = al.DroppingAlertsInterval
+	}
 	h.loops[uid] = snap
 }
 

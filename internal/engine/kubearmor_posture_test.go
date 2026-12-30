@@ -232,7 +232,7 @@ func postureEnforcer(t *testing.T, withCM bool, mode string, clock *postureTestC
 	}
 	var objs []client.Object
 	if withCM {
-		objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM})
+		objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: KubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM})
 	}
 	objs = append(objs, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}})
 	objs = append(objs, extra...)
@@ -298,7 +298,7 @@ func TestCheckPostureAuditHolds(t *testing.T) {
 	_ = corev1.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: map[string]string{cmKeyFilePosture: "audit", cmKeyNetworkPosture: "audit"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: KubearmorConfigName, Namespace: a1AgentNS}, Data: map[string]string{cmKeyFilePosture: "audit", cmKeyNetworkPosture: "audit"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}},
 	).Build()
 	e := &KubeArmorEnforcer{Client: cl}
@@ -315,7 +315,7 @@ func TestCheckPostureConfigMapNotFound(t *testing.T) {
 	if enf || reason != ReasonPostureUnknown {
 		t.Fatalf("expected %s, got enforcing=%v reason=%q", ReasonPostureUnknown, enf, reason)
 	}
-	if msg := e.PostureEpisode(postureLoop()).Message; !strings.Contains(msg, kubearmorConfigName) {
+	if msg := e.PostureEpisode(postureLoop()).Message; !strings.Contains(msg, KubearmorConfigName) {
 		t.Fatalf("message %q must name the missing ConfigMap", msg)
 	}
 }
@@ -378,7 +378,7 @@ func TestCheckPostureTransientRecovers(t *testing.T) {
 	// store, so a successful read must close the episode the failure opened.
 	calls := 0
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: KubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}},
 		runningSandboxPod(postureLoopNS, "l1"),
 	).WithInterceptorFuncs(interceptor.Funcs{
@@ -448,7 +448,7 @@ func TestCheckPostureTransientPodListFailsTolerated(t *testing.T) {
 	_ = corev1.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: KubearmorConfigName, Namespace: a1AgentNS}, Data: blockCM},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: postureLoopNS}},
 	).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

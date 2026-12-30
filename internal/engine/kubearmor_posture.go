@@ -36,7 +36,7 @@ import (
 // ConfigMap is read by name in the agent namespace; these key names are the
 // KubeArmor v1.7.5 config keys (KubeArmor/config/config.go).
 const (
-	kubearmorConfigName  = "kubearmor-config"
+	KubearmorConfigName  = "kubearmor-config"
 	cmKeyFilePosture     = "defaultFilePosture"
 	cmKeyNetworkPosture  = "defaultNetworkPosture"
 	cmKeyUntrackedNs     = "untrackedNs"
@@ -150,7 +150,7 @@ func decidePosture(cmData map[string]string, annotations map[string]string, untr
 		return postureDecision{
 			Reason: ReasonPostureNotBlocking,
 			Message: fmt.Sprintf("the cluster posture in the %s ConfigMap of namespace %q is not block (%s), so %s would not be enforced. Set both to block: %s",
-				kubearmorConfigName, agentNS, strings.Join(bad, ", "), postureListsNeedingBlock(policies, needsFile, needsNetwork), configFixCmd(agentNS)),
+				KubearmorConfigName, agentNS, strings.Join(bad, ", "), postureListsNeedingBlock(policies, needsFile, needsNetwork), configFixCmd(agentNS)),
 		}
 	}
 	return postureDecision{}
@@ -343,7 +343,7 @@ func (e *KubeArmorEnforcer) checkPosture(ctx context.Context, loop *v1alpha1.Loo
 	// the Loop's namespace object (its annotations). Both go through a1Reader
 	// (the direct API reader), past any cache.
 	cm := &corev1.ConfigMap{}
-	cmErr := e.a1Reader().Get(ctx, client.ObjectKey{Namespace: agentNS, Name: kubearmorConfigName}, cm)
+	cmErr := e.a1Reader().Get(ctx, client.ObjectKey{Namespace: agentNS, Name: KubearmorConfigName}, cm)
 	nsObj := &corev1.Namespace{}
 	nsErr := e.a1Reader().Get(ctx, client.ObjectKey{Name: loop.Namespace}, nsObj)
 
@@ -372,7 +372,7 @@ func (e *KubeArmorEnforcer) checkPosture(ctx context.Context, loop *v1alpha1.Loo
 	// transient failure gets the grace minute.
 	if cmDef := isDefinitive(cmErr); cmDef {
 		ep.failing = false
-		ep.message = definitiveReadMsg("the "+kubearmorConfigName+" ConfigMap", cmErr, agentNS)
+		ep.message = definitiveReadMsg("the "+KubearmorConfigName+" ConfigMap", cmErr, agentNS)
 		return false, ReasonPostureUnknown
 	}
 	if nsDef := isDefinitive(nsErr); nsDef {

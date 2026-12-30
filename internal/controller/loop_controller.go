@@ -488,6 +488,11 @@ type LoopReconciler struct {
 	// a change of a KubeArmor pod starts no pass.
 	KubeArmorPodCache cache.Cache
 
+	// KubeArmorConfigMapCache is the cache of NewKubeArmorConfigMaps (the posture
+	// ConfigMap watch, T-216). When it is nil (envtest), a change of the posture
+	// ConfigMap starts no pass; the per-minute floor still re-checks.
+	KubeArmorConfigMapCache cache.Cache
+
 	// Recorder emits the Kubernetes Event on a NetworkEnforced condition
 	// change (D38 design point 3). nil (most envtests) = no Event. Typed with
 	// client-go's record.EventRecorder so the manager's GetEventRecorderFor and
@@ -7000,6 +7005,13 @@ func (r *LoopReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.KubeArmorPodCache != nil {
 		b = b.WatchesRawSource(r.kubeArmorPodSource(r.KubeArmorPodCache))
+	}
+	// T-216 (PLAN §1 part e, spec 14): the posture ConfigMap watch. A change of
+	// kubearmor-config gives the enforcing Loops a pass at once, so a posture flip
+	// to a non-blocking value stops a running agent without waiting for the
+	// per-minute floor. Nil (envtest): not registered, the floor covers it.
+	if r.KubeArmorConfigMapCache != nil {
+		b = b.WatchesRawSource(r.kubeArmorConfigMapSource(r.KubeArmorConfigMapCache))
 	}
 	// B5a: register the loops-active custom Collector. It counts Loops per
 	// non-terminal phase from the cache at scrape time, replacing the old

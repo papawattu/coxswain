@@ -142,6 +142,8 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 	@# T-154: the e2e scripts that create Loops make the D102 Secret opt-in, and stop without it (the real
 	@# blocks of each script, stubbed kubectl, no cluster).
 	$(MAKE) secret-opt-in-test
+	@# T-208: every KubeArmor install is pinned and has a memory limit (real script, stubbed karmor and kubectl, no cluster).
+	$(MAKE) kubearmor-install-test
 	@# F29: the Helm chart's manager role and CRDs must not drift from config/ (serviceaccounts rule, lessonsAvailable were missing).
 	$(MAKE) chart-drift-test
 	@# T-94: the test-impact selector runs its execution test (stubbed git, no cluster, <30s).
@@ -252,6 +254,10 @@ lint: golangci-lint ## Run golangci-lint linter
 secret-opt-in-test: ## T-154: the execution test of hack/secret-opt-in.sh and of its use in the e2e scripts (stubbed kubectl).
 	./hack/secret-opt-in-test.sh
 
+.PHONY: kubearmor-install-test
+kubearmor-install-test: ## T-208: the execution test of hack/install-kubearmor.sh, its config and our install steps (stubbed karmor and kubectl, no cluster).
+	@bash hack/kubearmor-install-test.sh
+
 .PHONY: hack-guard-test
 hack-guard-test: ## Run the I290 shell guard's execution test.
 	./hack/hack-guard.test.sh
@@ -291,13 +297,11 @@ CALICO_VERSION ?= v3.30.1
 CALICO_MANIFEST ?= https://raw.githubusercontent.com/projectcalico/calico/$(CALICO_VERSION)/manifests/calico.yaml
 CALICO_CLUSTER ?= coxswain-calico
 CALICO_IP_POOL ?= 10.244.0.0/16
-# KubeArmor install posture flags: block for file/network/capabilities (the exec
-# allowlist's block-vs-audit is gated on defaultFilePosture, NOT spec.action) +
-# process visibility (needed for the process rules to be visible/evaluated).
-# These are passed to `karmor install` so the posture is in the KubeArmorConfig
-# BEFORE the node agent starts — see the finding below why it must NOT be a
-# post-install edit + agent restart.
-KUBEARMOR_POSTURE_FLAGS ?= -b all --viz process,file,network
+# The KubeArmor posture, images and memory limit are in
+# config/kubearmor/kubearmorconfig.yaml (T-208). Set the posture before the first
+# Loop. A later change of the posture works for new containers, without a restart
+# of the agent. A changed image or limit restarts the agent, and that can block the
+# node (ADR-0007, F2).
 AGENT_SANDBOX_MANIFEST ?= https://github.com/kubernetes-sigs/agent-sandbox/releases/download/$(AGENT_SANDBOX_VERSION)/sandbox.yaml
 # The controller image the release manifest references (pre-loaded into the
 # kind node so an offline host doesn't depend on the node reaching
@@ -560,24 +564,17 @@ kind-up: ## Create the kind cluster (if needed) and install agent-sandbox $(AGEN
 		|| echo "(could not pre-load $(AGENT_SANDBOX_CONTROLLER_IMAGE); the node will pull it)"
 	@echo "Waiting for the agent-sandbox controller to be ready..."
 	kubectl rollout status deploy/agent-sandbox-controller -n agent-sandbox-system --timeout=120s
-	@echo "Installing KubeArmor $(KUBEARMOR_VERSION) via the pinned karmor CLI..."
-	@mkdir -p bin
-	@command -v bin/karmor >/dev/null 2>&1 || \
-		curl -sfL "https://github.com/kubearmor/kubearmor-client/releases/download/v1.4.9/karmor_1.4.9_linux_amd64.tar.gz" \
-		| tar xz -C bin
-	@bin/karmor install $(KUBEARMOR_POSTURE_FLAGS) --tag $(KUBEARMOR_VERSION) || \
-		{ echo "KubeArmor install failed (needs --tag $(KUBEARMOR_VERSION), the v-prefix is mandatory for Docker Hub tags)"; exit 1; }
-	@echo "KubeArmor $(KUBEARMOR_VERSION) installed (BPF-LSM enforcer)."
+	@bash hack/install-kubearmor.sh "$$(kubectl config current-context)"
 	@echo "Verifying the KubeArmor default posture is block (BPF-LSM exec/whitelist enforcement)."
-	@echo "The posture is set via karmor install flags ($(KUBEARMOR_POSTURE_FLAGS)), NOT by editing the config + restarting the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so block must be in place before the agent first starts. A post-install config edit + agent rollout-restart is also host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
+	@echo "The posture is set in config/kubearmor/kubearmorconfig.yaml, NOT by a restart of the agent: KubeArmor v1.7.5 gates the exec allowlist's block-vs-audit on defaultFilePosture (NOT spec.action), so set block before the first Loop. A change of the posture needs no restart of the agent. A restart is host-disruptive: on kernel 6.1 a BPF-LSM agent stop can hang in bpf_trampoline teardown and wedge the node's BPF subsystem (see ADR-0007, findings)." \
 		&& KA_NS=$$(kubectl get configmap -A --no-headers 2>/dev/null | awk '$$2=="kubearmor-config"{print $$1; exit}') \
 		&& [ -n "$$KA_NS" ] \
 		&& FP=$$(kubectl -n "$$KA_NS" get configmap kubearmor-config -o jsonpath='{.data.defaultFilePosture}' 2>/dev/null) \
 		&& VP=$$(kubectl -n "$$KA_NS" get configmap kubearmor-config -o jsonpath='{.data.visibility}' 2>/dev/null) \
 		&& echo "   defaultFilePosture=$$FP visibility=$$VP" \
 		&& [ "$$FP" = "block" ] \
-		&& case "$$VP" in *process*) true;; *) echo "process visibility missing"; false;; esac \
-		|| { echo "Posture is not block (defaultFilePosture=$$FP): a disallowed exec would be logged but allowed. Check KUBEARMOR_POSTURE_FLAGS."; exit 1; }
+		|| { echo "Posture is not block (defaultFilePosture=$$FP): a disallowed exec would be logged but allowed. Check config/kubearmor/kubearmorconfig.yaml."; exit 1; }
+	@echo "KubeArmor visibility is off for the cluster. Before the first Loop, run: kubectl annotate ns <namespace> kubearmor-visibility=process,file,network"
 	@echo "Building the proxy stand-in image and loading it into the kind node..."
 	$(MAKE) proxy-build
 	$(KIND) load docker-image "$(PROXY_IMG)" --name $(KIND_CLUSTER)

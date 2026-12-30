@@ -24,6 +24,7 @@ see `docs/QUICKSTART.md`.
 - [Reading the egress proxy log](#reading-the-egress-proxy-log)
 - [Pinning Loops to a node pool (C2)](#pinning-loops-to-a-node-pool-c2)
 - [k3s / flannel / SMB profile (C3)](#k3s--flannel--smb-profile-c3)
+- [The memory limit of KubeArmor](#the-memory-limit-of-kubearmor)
 - [Upgrade](#upgrade)
 
 ---
@@ -2008,6 +2009,64 @@ records what was verified from the coxswain side on 2026-11-03:
   cannot be enforced without KubeArmor + BPF-LSM. The D57 decision says
   the alpha ships KubeArmor-only — a cluster without BPF-LSM is not
   running coxswain as designed.
+
+## The memory limit of KubeArmor
+
+KubeArmor enforces the `exec`, `files` and DNS lists of an AgentPolicy. When
+it is killed for its memory use, these lists do not hold until it is back and
+has loaded the policies again. The NetworkPolicy still holds. So the memory
+limit of KubeArmor is part of the fence.
+
+`config/kubearmor/kubearmorconfig.yaml` sets a limit of **2Gi** for the
+KubeArmor agent on each node. The value comes from a test with Loops that open
+files as fast as they can, for 11 minutes, with visibility on for the whole
+cluster:
+
+| Limit | Busy Loops | Highest memory of an agent | Killed |
+|-------|------------|----------------------------|--------|
+| 600Mi | 1 | 586 MiB | no |
+| 600Mi | 2 | 599 MiB | 9 times in 11 minutes |
+| 1Gi   | 2 | 984 MiB | after 27 seconds; the test was stopped |
+| 2Gi   | 1 | 589 MiB | no |
+| 2Gi   | 2 | 1084 MiB | no |
+| 2Gi   | 4 | 965 MiB | no |
+
+With 2Gi the memory rose in the first minute and then stayed almost level. A
+higher CPU limit is not a replacement: with 2 CPUs instead of 400m, two Loops
+still needed 944 MiB.
+
+2Gi was enough in this test. It is not a proof that it is always enough. The
+test ran on kind, where all nodes share one kernel. On your nodes the value can
+differ. This command shows if a KubeArmor agent was killed for its memory
+use:
+
+```sh
+kubectl -n kubearmor get pods -l kubearmor-app=kubearmor -o custom-columns='POD:.metadata.name,LIMIT:.spec.containers[0].resources.limits.memory,RESTARTS:.status.containerStatuses[0].restartCount,LAST:.status.containerStatuses[0].lastState.terminated.reason'
+```
+
+`LAST` = `OOMKilled` means that the limit is too low.
+
+**Without a limit** (`LIMIT` = `<none>`), the memory of the node is the limit.
+KubeArmor is then not killed at a fixed value, but it can take memory from
+every other pod of the node, and the kernel chooses what it kills.
+
+**Visibility.** `config/kubearmor/kubearmorconfig.yaml` turns it off for the
+cluster. Turn it on only for the namespaces that run Loops, as
+[QUICKSTART.md](QUICKSTART.md) shows. The same test with two busy Loops, highest
+memory of an agent:
+
+| Visibility | Limit | Node of the Loops | Other node | Killed |
+|------------|-------|-------------------|------------|--------|
+| the whole cluster | 2Gi | 275 MiB | 1084 MiB | no |
+| the namespace of the Loops | 2Gi | 358 MiB | 158 MiB | no |
+| the namespace of the Loops | 600Mi | 364 MiB | 156 MiB | no |
+| none | 600Mi | 216 MiB | 155 MiB | no |
+
+The gain was on the node without a Loop. That is probably an effect of kind,
+where KubeArmor also sees the programs of the other nodes. We have not measured
+a cluster with real nodes, so 2Gi stays as a reserve. With
+no visibility at all, learn mode records little or nothing, and the count of
+blocked actions is too low.
 
 ## Upgrade
 

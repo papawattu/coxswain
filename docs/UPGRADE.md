@@ -27,6 +27,74 @@ operator sees the restart only afterwards.
   at once when KubeArmor changes, and it stops the Loop when it sees KubeArmor away.
 - With `--allow-unenforced` nothing changes.
 
+## Pin the KubeArmor operator and set its memory limit (T-208)
+
+Older install steps pinned only the KubeArmor agent. The operator came from the
+tag `:stable`, so your cluster can have a memory limit of 600Mi for the agent,
+or none. 600Mi is too low: two busy Loops got KubeArmor killed again and again,
+and then the `exec`, `files` and DNS lists do not hold. See "The memory limit
+of KubeArmor" in [OPERATOR.md](OPERATOR.md).
+
+**Check** what you have:
+
+```sh
+kubectl -n kubearmor get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image,MEMORY:.spec.containers[0].resources.limits.memory'
+```
+
+Check the visibility too. The first command shows the setting of the cluster,
+the second one the namespaces that have their own:
+
+```sh
+kubectl -n kubearmor get kubearmorconfig kubearmorconfig-default -o jsonpath='{.spec.defaultVisibility}{"\n"}'
+kubectl get ns -o custom-columns='NAMESPACE:.metadata.name,VISIBILITY:.metadata.annotations.kubearmor-visibility'
+```
+
+Check the posture as well. With `audit` KubeArmor only records, and the lists do not
+hold. An annotation on a namespace wins over the setting of the cluster:
+
+```sh
+kubectl -n kubearmor get kubearmorconfig kubearmorconfig-default -o jsonpath='{.spec.defaultFilePosture} {.spec.defaultNetworkPosture}{"\n"}'
+kubectl get ns -o custom-columns='NAMESPACE:.metadata.name,FILE:.metadata.annotations.kubearmor-file-posture,NETWORK:.metadata.annotations.kubearmor-network-posture'
+```
+
+Nothing to do if no image has the tag `:stable` or `:latest`, each
+`kubearmor-bpf-...` pod has `2Gi`, the cluster has the visibility `none` and the
+posture `block block`, and each namespace that runs Loops has the visibility
+`process,file,network` and no posture other than `block`. If a namespace has another
+posture, set both annotations to `block`; do not remove them.
+
+**Change it.** This restarts KubeArmor on every node, and the lists do not hold
+in that time. So pause the Loops first.
+
+1. Pause every running Loop: `kubectl cox pause <loop> -n <namespace>`.
+2. Install the pinned operator. It needs karmor v1.4.9:
+   `karmor install --operator-tag v1.7.8 --skip-deploy`.
+3. Compare our configuration with yours:
+   `kubectl diff -f config/kubearmor/kubearmorconfig.yaml`. It replaces your
+   values. **It also turns KubeArmor visibility off for the cluster**
+   (`defaultVisibility: none`). So first turn it on for each namespace that runs
+   Loops:
+   `kubectl annotate ns <namespace> kubearmor-visibility=process,file,network --overwrite`.
+   Without the annotation the lists still hold, but learn mode records little or
+   nothing, and the count of blocked actions (`PolicyBlocked`) is too low.
+4. Apply it: `kubectl apply -f config/kubearmor/kubearmorconfig.yaml`.
+5. Run the check again until every `kubearmor-bpf-...` pod is there with `2Gi`.
+   Then wait one more minute: KubeArmor is Ready up to 30 seconds before the
+   lists hold.
+6. The new operator labels the nodes again. If a control-plane node is tainted,
+   KubeArmor cannot run there, and the label holds every Loop
+   (`PolicyEnforced=False`, `NodeNotEnforcing`). List the labelled nodes:
+   `kubectl get nodes -l kubearmor.io/enforcer=bpf`. Remove the label from each
+   node that has no `kubearmor-bpf-...` pod:
+   `kubectl label node <node> kubearmor.io/enforcer-`.
+   **Do this again after each restart of the KubeArmor operator,** also when its
+   pod moves to another node. In our test the label was back after 7 seconds.
+   Without a restart it stayed away.
+7. Start the Loops again: `kubectl cox resume <loop> -n <namespace>`.
+
+On kernel 6.1 a stop of the KubeArmor agent can hang and block the node until a
+reboot (ADR-0007, F2). Change one cluster at a time, and not while you need it.
+
 ## The DNS forwarder answers only the names that a Loop needs (T-204)
 
 Each Loop has a DNS forwarder for its sandbox and its verify Job. It used to answer every

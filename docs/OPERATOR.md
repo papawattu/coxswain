@@ -1635,9 +1635,9 @@ logs (0005-A1 row 8). What the agent receives depends on
 ## The block count and KubeArmor's alert throttling
 
 KubeArmor has an alert-throttling setting (`alertThrottling`, on by default,
-with `maxAlertPerSec: 10` in the configuration QUICKSTART applies). When an
-agent refuses more than `maxAlertPerSec` actions in a second, it stops writing
-a record per refusal and writes one `AlertThreshold` record instead (the T-173
+with `maxAlertPerSec: 10` in the configuration QUICKSTART applies). When
+KubeArmor refuses more than `maxAlertPerSec` actions in a second, it stops
+writing a record per refusal and writes one `AlertThreshold` record instead (the T-173
 run recorded `MaxAlertsPerSec=10`, `DroppingAlertsInterval=30`). The setting
 changes how to read `status.policy.blockedCount` and `PolicyBlocked`:
 
@@ -1650,14 +1650,25 @@ changes how to read `status.policy.blockedCount` and `PolicyBlocked`:
 - **Throttling off:** every refusal writes a Block record. The measured cost:
   the same burst of 300 refused reads of a blocked file wrote 500 Block
   records with throttling off (KubeArmor writes more than one record per
-  refusal) and 242 with it on. Off means more agent log lines on stdout —
-  more log disk and memory on a busy cluster.
-- **Turning throttling off does not recover the DNS count.** In the same
-  measured runs (kind, KubeArmor v1.7.5, one burst each with throttling on and
-  off), refused DNS lookups appeared as audit-level Network records (action
-  unset) and never as Block records, in either mode. That is what the runs
-  show; why KubeArmor records them that way is not established. No setting
-  recovers the DNS symptom in the block count.
+  refusal) and 242 with it on — 258 records' worth of extra stdout lines on a
+  busy cluster. KubeArmor's own memory did not grow measurably at the
+  measured DNS rate: during a ~1-minute burst the bpf pods' cgroup
+  `memory.current` moved by at most ~16 MB per pod (metrics-server is not
+  installed on the kind cluster, so that is the only per-pod measurement
+  available — T-241).
+- **Refused DNS lookups ARE recorded as Block records, in both modes.**
+  Measured (kind, KubeArmor v1.7.5, T-241): 40 refused lookups at 4 per
+  second under a name-specific Block policy wrote 37 Block records with
+  `alertThrottling: true` and 36 with `false` (`.samples/t241/run-on.txt`,
+  `run-off.txt`); T-173's kind-katest logs carry Block records for refused
+  lookups too (`.samples/t206/qa/dns-records.txt`). At that rate throttling
+  removed no DNS records in either mode and wrote no AlertThreshold records —
+  4 per second is below `maxAlertPerSec`'s 10 per second. The remaining
+  lookups were recorded as Passed (8 + 4 `sin_port=53` records in the ON run);
+  why they passed is not established. An earlier revision of this page said
+  refused lookups "never appear as Block records"; that claim came from a
+  T-206 burst that refused nothing — every one of its 882/885 Network records
+  was `Passed` — and it is withdrawn (T-241).
 
 Evidence: `.samples/t206/throttle/` (`run-on.txt`, `run-off.txt`,
 `SUMMARY.txt`). See also TROUBLESHOOTING.md, the blocked-action count table.

@@ -1605,7 +1605,7 @@ func (r *LoopReconciler) reconcileFinal(ctx context.Context, loop *coxv1alpha1.L
 		// (and zeroes otherwise).
 		baseCommitPending, memoryRequeue = false, 0
 	}
-	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase)), nil
+	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase), postureRequeueFor(loop)), nil
 }
 
 // finalizeLoopStatus persists the reconcile's status changes (the trailing
@@ -1983,7 +1983,7 @@ func (r *LoopReconciler) postureHoldMessage(loop *coxv1alpha1.Loop, rs string) s
 // opens a new one (a new seq) and a new Event. The Event is emitted during
 // the grace minute too (Enforcing() tolerates the read then, but the operator
 // must still surface the failure).
-func (r *LoopReconciler) postureReadFailedEvent(ctx context.Context, loop *coxv1alpha1.Loop) {
+func (r *LoopReconciler) postureReadFailedEvent(loop *coxv1alpha1.Loop) {
 	if r.Enforcer == nil || r.Recorder == nil {
 		return
 	}
@@ -2167,6 +2167,15 @@ func f92HeldRequeue(kaptCRDMissing bool, phase coxv1alpha1.LoopPhase) bool {
 // BPF-LSM label (installing only the CRD still reports NodeNotEnforcing), or
 // --allow-unenforced.
 const kaptCRDMissingRequeue = time.Minute
+
+// postureHoldRequeue is the bounded re-check window for a Loop held because its
+// KubeArmor posture does not enforce its lists (T-216). A held Loop is otherwise
+// idle — its spec does not change, and an annotation fix has no watch — so
+// without this it would stay held until an unrelated event. One minute
+// re-checks quickly without a reconcile hot loop, the same shape as the F92
+// CRD-missing window. It does not by itself clear the hold: that needs the
+// posture to actually block, or a failing read to recover.
+const postureHoldRequeue = time.Minute
 
 // workRequeue is the "come back soon" window: how long the operator waits before
 // re-running work a pass could not finish. It is the trailing requeue decision's
@@ -6191,6 +6200,23 @@ func postureHoldActive(loop *coxv1alpha1.Loop) bool {
 	return false
 }
 
+// postureRequeueFor returns the posture re-check window for a Loop (T-216): the
+// bounded F92-style window while the Loop is held for its posture, so an
+// annotation fix (which has no watch) is caught. A terminal Loop is excluded (it
+// is never held by the posture gate), and a Loop that is not held has no
+// posture window. The grace-minute read retry (15s while a posture read is
+// transiently failing) is a separate window; it arrives with the read-retry
+// specs.
+func postureRequeueFor(loop *coxv1alpha1.Loop) time.Duration {
+	if isTerminalPhase(loop.Status.Phase) {
+		return 0
+	}
+	if postureHoldActive(loop) {
+		return postureHoldRequeue
+	}
+	return 0
+}
+
 // recordAuditOnlyIgnored is D108 (P6b): a Loop that references an enforcing
 // policy AND auditOnly policies enforces the union; the ignored auditOnly
 // names are recorded in status.policy, with one Warning Event each time the
@@ -6356,7 +6382,7 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 	// One Event per read-failure episode, not one per retry. Read from the
 	// enforcer's episode state (operator memory); fires even while Enforcing()
 	// tolerates the read (the condition stays True in the grace minute).
-	r.postureReadFailedEvent(ctx, loop)
+	r.postureReadFailedEvent(loop)
 	r.recordAuditOnlyIgnored(loop, effective.AuditOnlyIgnored)
 	// D38: the NetworkEnforced condition (network layer, analogous to
 	// PolicyEnforced). The escape hatch is AllowUnenforcedNetwork (separate
@@ -7380,8 +7406,9 @@ func (r *LoopReconciler) ensureVerifyJobAndNetPolicies(ctx context.Context, loop
 // reconcileRequeueAfter is the trailing requeue decision, extracted to keep
 // Reconcile within the gocyclo budget. The wall-clock RequeueAfters this
 // reconcile can set: the 5s work requeue below, the P2d budget window, the
-// R39 I144 memory-PVC re-announce window, and the F92 CRD-missing window. The
-// EARLIEST of the last three wins, so none of them waits on a longer timer
+// R39 I144 memory-PVC re-announce window, the F92 CRD-missing window, and the
+// T-216 posture-hold re-check window. The EARLIEST of the last four wins, so
+// none of them waits on a longer timer
 // (the Event's re-announce, or the F92 re-check, while a budget window is
 // ticking). The F92 window is NOT the shortest by construction — a
 // nearly-elapsed wall clock returns the time it has left, and so does the
@@ -7393,7 +7420,7 @@ func (r *LoopReconciler) ensureVerifyJobAndNetPolicies(ctx context.Context, loop
 // budget leaves it 0), so a token cap does not by itself produce a window.
 // Its argument is the caller's f92HeldRequeue decision, which excludes a
 // terminal Loop.
-func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue bool, budgetRequeue, memoryRequeue time.Duration, kaptCRDMissing bool) ctrl.Result {
+func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue bool, budgetRequeue, memoryRequeue time.Duration, kaptCRDMissing bool, postureRequeue time.Duration) ctrl.Result {
 	if !baseCommitSeeded && (baseCommitPending || claimReadPending || verifyRequeue || deliverRequeue) {
 		return ctrl.Result{RequeueAfter: workRequeue}
 	}
@@ -7402,11 +7429,14 @@ func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommit
 	// changes when KubeArmor is installed), so it would stay held until some
 	// unrelated event. Requeue on a bounded window: installing KubeArmor (or
 	// restarting the operator) is then picked up within it. next is the earlier
-	// of that window and the budget window (the memory window is compared
-	// against it below).
+	// of that window, the budget window and the posture-hold window (the memory
+	// window is compared against it below).
 	next := budgetRequeue
 	if kaptCRDMissing && (next == 0 || kaptCRDMissingRequeue < next) {
 		next = kaptCRDMissingRequeue
+	}
+	if postureRequeue > 0 && (next == 0 || postureRequeue < next) {
+		next = postureRequeue
 	}
 	if memoryRequeue > 0 && (next == 0 || memoryRequeue < next) {
 		return ctrl.Result{RequeueAfter: memoryRequeue}

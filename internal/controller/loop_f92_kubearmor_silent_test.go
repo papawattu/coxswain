@@ -229,10 +229,10 @@ var _ = Describe("F92: a missing KubeArmorPolicy CRD is surfaced on the Loop, no
 		// it would stay held until an unrelated event. The trailing requeue
 		// decision carries the flag the tolerated write error set.
 		r := &LoopReconciler{}
-		Expect(r.reconcileRequeueAfter(true, false, false, false, false, time.Duration(0), time.Duration(0), true).RequeueAfter).
+		Expect(r.reconcileRequeueAfter(true, false, false, false, false, time.Duration(0), time.Duration(0), true, 0).RequeueAfter).
 			To(Equal(kaptCRDMissingRequeue))
 		// Positive control: the same call without the flag does not requeue.
-		Expect(r.reconcileRequeueAfter(true, false, false, false, false, time.Duration(0), time.Duration(0), false).RequeueAfter).
+		Expect(r.reconcileRequeueAfter(true, false, false, false, false, time.Duration(0), time.Duration(0), false, 0).RequeueAfter).
 			To(BeZero())
 	})
 

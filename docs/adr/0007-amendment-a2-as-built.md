@@ -189,6 +189,7 @@ naming in the condition message is at `:5192-5196` and `:5202-5204`):
 | the node list, the agent-pod list, or the Kapt read fails (API outage / CRD absent) | `EngineUnavailable` (`kubearmor_enforcer.go:368-370`, `:378-381`, `:410-413`) | **False** (`:5197-5198`) |
 | no node carries the BPF-LSM label, or a labelled node has no Ready DaemonSet agent pod | `NodeNotEnforcing` (`:372-373`, `:395-396`) | **False** (default branch, `:5199-5200`) |
 | the live Kapt spec hash differs from the recorded `kaptSpecHash` | `KaptTampered` (`:434-435`; reason added by owner D55 2026-10-12, `internal/engine/enforcer.go:80-90`) | **False** (default branch) |
+| KubeArmor on the node of a running sandbox started after the agent container, or in the same second; or its start time is missing (T-212). Not read in learn mode and with `--allow-unenforced` | `KubeArmorRestarted` (`startedAfterAgent` in `internal/engine/kubearmor_enforcer.go`) | **False**; the sandbox is suspended and then starts again |
 
 So an **API outage** reads `False`/`EngineUnavailable`, not `Unknown`, and
 an absent node label reads `False`/`NodeNotEnforcing`. `EvidencePending` was

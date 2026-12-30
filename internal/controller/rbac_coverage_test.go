@@ -69,9 +69,14 @@ var knownResourceGroup = map[string]string{
 	// that a marker written as resources=pods,verbs=get;list does NOT grant
 	// it, and a rule under the wrong group passes envtest (cluster-admin)
 	// while forbidding the read on a cluster — the B1 storageclasses lesson.
-	"pods/log":               coreGroup,
-	"services":               coreGroup,
-	"configmaps":             coreGroup,
+	"pods/log":   coreGroup,
+	"services":   coreGroup,
+	"configmaps": coreGroup,
+	// namespaces is a core resource (group ""). The T-216 posture check Gets
+	// the Loop's Namespace (the posture annotations) through the uncached
+	// apiReader; the entry pins the group so a wrong-group marker fails (the
+	// B1 storageclasses lesson).
+	"namespaces":             coreGroup,
 	"persistentvolumeclaims": coreGroup,
 	// events is core/v1. The trap is events.k8s.io: it is a DIFFERENT group, an
 	// RBAC rule on one does not grant the other, and the operator reads the
@@ -554,5 +559,67 @@ func TestRBACCachedClientReads(t *testing.T) {
 					cr.group, cr.resource, v, verbsList(verbs))
 			}
 		}
+	}
+}
+
+// TestRBACPostureNamespaceRead asserts the T-216 posture check's namespace
+// read: the operator Gets the Loop's Namespace object (the
+// kubearmor-file-posture / kubearmor-network-posture annotations) through the
+// uncached apiReader, so the ClusterRole needs get on namespaces (core group
+// ""). The read is a per-reconcile Get (no cache watch, no list), so list and
+// watch are NOT required and must not be assumed. Without the marker the
+// posture check is Forbidden on a real cluster (envtest runs as
+// cluster-admin and cannot catch it); a wrong-group marker would also pass
+// envtest and wedge the read (the B1 storageclasses P1).
+func TestRBACPostureNamespaceRead(t *testing.T) {
+	rolePath := filepath.Join("..", "..", "config", "rbac", "role.yaml")
+	data, err := os.ReadFile(rolePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", rolePath, err)
+	}
+
+	var role struct {
+		Rules []struct {
+			APIGroups []string `yaml:"apiGroups"`
+			Resources []string `yaml:"resources"`
+			Verbs     []string `yaml:"verbs"`
+		} `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(data, &role); err != nil {
+		t.Fatalf("unmarshal role.yaml: %v", err)
+	}
+
+	// Pin the group: namespaces is a core resource (group ""). If the trusted
+	// table ever drifted, this fails rather than the test passing on luck.
+	if want := groupForResource("namespaces"); want != coreGroup {
+		t.Fatalf("the trusted table says namespaces is group %q, want the core group %q", want, coreGroup)
+	}
+
+	// The rule must grant get on namespaces in the core group. A marker under
+	// any other group (or without get) is not found here and fails.
+	found := false
+	for _, rule := range role.Rules {
+		inCore := false
+		for _, g := range rule.APIGroups {
+			if g == coreGroup {
+				inCore = true
+			}
+		}
+		if !inCore {
+			continue
+		}
+		for _, res := range rule.Resources {
+			if res != "namespaces" {
+				continue
+			}
+			for _, v := range rule.Verbs {
+				if v == verbGet {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no RBAC rule grants get on namespaces in the core group: the T-216 posture check Gets the Loop's Namespace (the kubearmor-file-posture / kubearmor-network-posture annotations) through the uncached apiReader and would be Forbidden on a real cluster (envtest cannot catch it)")
 	}
 }

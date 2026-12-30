@@ -1,8 +1,8 @@
 # The learn summary needs a size limit, and long hosts must not reach it
 
-**Status:** accepted, not in a release yet. P1. Slice A (decisions 1, 2 and 6): T-141,
-#731, `135fce4`. Slice B (the rest): T-136, #741, `3ee48b3`. Two things are left: one
-missing spec (T-162), and the release notes and the v0.3.10 notice of criterion 14.
+**Status:** accepted, released in v0.3.11. P1. Slice A (decisions 1, 2 and 6): T-141,
+#731, `135fce4`. Slice B (the rest): T-136, #741, `3ee48b3`. The missing spec: T-162.
+Criterion 14: the notes of v0.3.11 and the notice on the v0.3.10 page.
 **Amended:** 2026-12-28, after the T-136 rehearsal. See "Amendment".
 **Origin:** the reviewer's bug report of 2026-12-27.
 **Related:** `docs/specs/t128-index-cap.md` limits a different store in the same

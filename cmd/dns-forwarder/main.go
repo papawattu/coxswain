@@ -4,15 +4,19 @@
 // proxy and model proxy) that the sandbox and the verify Job resolve through
 // (their dnsPolicy: None + dnsConfig nameserver points at the forwarder
 // Service). It is a FORWARDER, not a resolver: it records every DNS query the
-// agent's code makes (name + answer) and forwards it to the cluster DNS,
+// agent's code makes (name + answer) and forwards the allowed ones to the cluster DNS,
 // closing the unrecorded name route the egress proxy and KubeArmor both lack
 // (the eBPF engine only records the resolved IP, and the egress proxy records
 // a resolved IP only when the agent uses the proxy at all).
 //
-// It RECORDS; it never blocks (enforcement stays with KubeArmor's
-// matchDNSQueries + the netpol fence). Every DISTINCT query emits one Q4 audit
-// JSON line on stdout (a run of identical queries coalesces into one line
-// carrying count=N — see internal/dnsforwarder.Coalescer). The relay (the
+// It answers only the names that the operator gives it (DNS_FORWARDER_ALLOW) and
+// refuses all others, with or without KubeArmor (docs/specs/dns-name-fence.md). A DNS
+// name can carry data out of the cluster, so nothing that the client chose goes to the
+// cluster DNS: the forwarder writes a new query from the name of its list and the type.
+//
+// Every DISTINCT query emits one Q4 audit JSON line on stdout (a run of identical
+// queries coalesces into one line carrying count=N — see
+// internal/dnsforwarder.Coalescer). The relay (the
 // manager's alerts package) parses the dns-forwarder source and joins the
 // records into the Q4 stream.
 package main
@@ -48,6 +52,7 @@ const flushInterval = time.Second
 // and the tests share.
 type forwarder struct {
 	upstream  string
+	allow     *dnsforwarder.AllowList // the names that it answers; nil refuses every name
 	coalescer *dnsforwarder.Coalescer
 	mu        *sync.Mutex
 	loopName  string
@@ -56,53 +61,85 @@ type forwarder struct {
 }
 
 func (f *forwarder) handle(ctx context.Context, w dns.ResponseWriter, req *dns.Msg) {
-	if len(req.Question) == 0 {
-		// No question (malformed / a probe with an empty question section):
-		// answer REFUSED. There is nothing to record (no name) and nothing to
-		// forward.
-		refuse(w)
-		return
-	}
-	q := req.Question[0]
-	// Forward the query to the upstream by IP. A forward failure is answerable
-	// as SERVFAIL (the client retries / the resolver falls back); it is also
-	// recorded (rcode=SERVFAIL) so the failure is in the audit trail.
-	//
-	// The upstream transport mirrors the client's (P2-3): a TCP client's
-	// query is sent upstream over TCP, so a large answer (or a truncated one)
-	// comes back in full. Forwarding a TCP client's query over UDP returns a
-	// truncated response, and the client's TCP retry hits THIS forwarder
-	// again — so the truncation would persist forever (kind: 60 A records
-	// gave answers=60 over direct TCP but answers=29 TC=true through the
-	// forwarder).
-	fwdNet := "udp"
-	if w.RemoteAddr().Network() == "tcp" {
-		fwdNet = "tcp"
-	}
-	resp, fwdErr := forward(ctx, fwdNet, f.upstream, req)
-	var msg *dns.Msg
-	if fwdErr != nil {
-		msg = serveFail(req)
-	} else {
-		msg = resp
-	}
-	// Record the query (name + qtype + rcode + answers) + emit the coalesced
-	// line, if any.
-	tup := dnsforwarder.QueryTuple{
-		Name:    q.Name,
-		QType:   dns.Type(q.Qtype).String(),
-		RCode:   dns.RcodeToString[msg.Rcode],
-		Answers: summarizeAnswers(msg),
-		From:    w.RemoteAddr().String(),
-	}
+	resp, tup := f.answer(ctx, w.RemoteAddr().Network(), req)
+	tup.RCode = dns.RcodeToString[resp.Rcode]
+	tup.Answers = summarizeAnswers(resp)
+	tup.From = clientHost(w.RemoteAddr())
 	f.mu.Lock()
 	recs := f.coalescer.Record(tup)
 	f.mu.Unlock()
 	f.emit(recs)
-	// Answer the client with the upstream's response (or the SERVFAIL).
-	respMsg := *msg
-	respMsg.Id = req.Id
-	_ = w.WriteMsg(&respMsg)
+	_ = w.WriteMsg(resp)
+}
+
+// answer decides about the query and gives the response for the client, with the name,
+// type and reason for the record.
+func (f *forwarder) answer(ctx context.Context, network string, req *dns.Msg) (*dns.Msg, dnsforwarder.QueryTuple) {
+	tup := dnsforwarder.QueryTuple{Name: ".", QType: "none"}
+	if len(req.Question) > 0 {
+		tup.Name, tup.QType = req.Question[0].Name, dns.Type(req.Question[0].Qtype).String()
+	}
+	if !addressLookup(req) {
+		tup.Reason = "query-not-allowed"
+		return reply(req, dns.RcodeRefused), tup
+	}
+	decision, name := f.allow.Decide(tup.Name)
+	switch decision {
+	case dnsforwarder.Forward:
+		tup.Name = name
+		return f.forward(ctx, network, name, req), tup
+	case dnsforwarder.SearchForm:
+		tup.Name = name
+		return reply(req, dns.RcodeNameError), tup
+	default:
+		tup.Reason = "name-not-allowed"
+		return reply(req, dns.RcodeRefused), tup
+	}
+}
+
+// addressLookup reports whether the message is one question for the address of a name.
+func addressLookup(req *dns.Msg) bool {
+	if req.Opcode != dns.OpcodeQuery || len(req.Question) != 1 {
+		return false
+	}
+	q := req.Question[0]
+	return q.Qclass == dns.ClassINET && (q.Qtype == dns.TypeA || q.Qtype == dns.TypeAAAA)
+}
+
+// forward asks the cluster DNS for name, which comes from the list. The query is new: the
+// ID, the flags, the extra sections and the letter case of the client stay here. A failure
+// is answered with SERVFAIL, so that the client can try again.
+//
+// The transport is the one of the client (P2-3): a TCP client asks because an answer was
+// cut, and a UDP query to the upstream would be cut again.
+func (f *forwarder) forward(ctx context.Context, network, name string, req *dns.Msg) *dns.Msg {
+	query := new(dns.Msg)
+	query.SetQuestion(name, req.Question[0].Qtype) // sets a random ID
+	if network != "tcp" {
+		network = "udp"
+	}
+	up, _, err := (&dns.Client{Net: network}).ExchangeContext(ctx, query, f.upstream)
+	if err != nil {
+		return reply(req, dns.RcodeServerFailure)
+	}
+	resp := reply(req, up.Rcode)
+	resp.Truncated, resp.RecursionAvailable = up.Truncated, up.RecursionAvailable
+	resp.Answer, resp.Ns = up.Answer, up.Ns
+	return resp
+}
+
+// reply is a response with the ID and the question of the client.
+func reply(req *dns.Msg, rcode int) *dns.Msg {
+	return new(dns.Msg).SetRcode(req, rcode)
+}
+
+// clientHost is the address of the client without the port. Each lookup has a new port, so
+// with it equal queries would never share a line.
+func clientHost(addr net.Addr) string {
+	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		return host
+	}
+	return addr.String()
 }
 
 // emitLines renders + writes the coalesced lines (stamping the Loop identity).
@@ -136,11 +173,19 @@ func main() {
 		log.Fatalf("dns-forwarder: no upstream nameserver: %v", err)
 	}
 
+	// Without a list the forwarder does not start, so no name is answered. The message
+	// becomes the termination message, which the operator shows on the Loop.
+	allow, err := dnsforwarder.ParseAllowList(os.Getenv(dnsforwarder.EnvAllow))
+	if err != nil {
+		log.Fatalf("dns-forwarder: %s: %v", dnsforwarder.EnvAllow, err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	f := &forwarder{
 		upstream:  upstream,
+		allow:     allow,
 		coalescer: dnsforwarder.NewCoalescer(),
 		mu:        &sync.Mutex{},
 		loopName:  loopName,
@@ -200,29 +245,28 @@ func main() {
 	f.emit(recs)
 }
 
-// newServers builds the forwarder's UDP+TCP dns.Servers for addr (the
-// handler is shared: one query path, two transports). The handler is
-// registered under the ROOT zone ".": miekg/dns's ServeMux treats "." as the
-// catch-all for every zone (the match() last-resort root lookup). Registering
-// under "/" instead registers the zone "/." (CanonicalName("/") == "/."), and
-// every real query falls through to the mux's REFUSED fallback — the I284B
-// kind run found the sandbox's whole DNS path answering REFUSED because of
-// exactly this (no f.handle()-direct spec can see it; only a query through
-// the real server wiring can, see TestForwarderRealUDPServer).
+// newServers builds the forwarder's UDP+TCP dns.Servers for addr. Both give every query to
+// the one handler, also those that the library refuses by default (no question, more than
+// one, another opcode): the handler refuses and records them.
 func newServers(ctx context.Context, f *forwarder, addr string) (*dns.Server, *dns.Server, error) {
-	mux := dns.NewServeMux()
-	mux.HandleFunc(".", func(w dns.ResponseWriter, req *dns.Msg) { f.handle(ctx, w, req) })
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) { f.handle(ctx, w, req) })
+	accept := func(h dns.Header) dns.MsgAcceptAction {
+		if h.Bits&(1<<15) != 0 { // a response, not a query
+			return dns.MsgIgnore
+		}
+		return dns.MsgAccept
+	}
 
 	udpConn, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen udp %s: %w", addr, err)
 	}
-	udpSrv := &dns.Server{PacketConn: udpConn, Handler: mux}
+	udpSrv := &dns.Server{PacketConn: udpConn, Handler: handler, MsgAcceptFunc: accept}
 	tcpLn, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen tcp %s: %w", addr, err)
 	}
-	tcpSrv := &dns.Server{Listener: tcpLn, Handler: mux}
+	tcpSrv := &dns.Server{Listener: tcpLn, Handler: handler, MsgAcceptFunc: accept}
 	return udpSrv, tcpSrv, nil
 }
 
@@ -253,29 +297,6 @@ func upstreamAddrFrom(path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no nameserver line in %s", path)
-}
-
-// forward sends req to the upstream by IP and returns the response.
-// network is "udp" or "tcp" (the client's own transport — see handle).
-func forward(ctx context.Context, network string, upstream string, req *dns.Msg) (*dns.Msg, error) {
-	c := &dns.Client{Net: network}
-	resp, _, err := c.ExchangeContext(ctx, req, upstream)
-	return resp, err
-}
-
-// serveFail builds a SERVFAIL response mirroring req's question (a forward
-// failure: the client gets an answer, not a dropped query).
-func serveFail(req *dns.Msg) *dns.Msg {
-	m := new(dns.Msg)
-	m.SetRcode(req, dns.RcodeServerFailure)
-	return m
-}
-
-// refuse answers REFUSED (used for a query with no question section).
-func refuse(w dns.ResponseWriter) {
-	m := new(dns.Msg)
-	m.SetRcode(new(dns.Msg), dns.RcodeRefused)
-	_ = w.WriteMsg(m)
 }
 
 // summarizeAnswers renders the answer section the audit's detail wants: the

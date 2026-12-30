@@ -306,6 +306,17 @@ operated. They amend the Q3 install story, not the ADR's decisions.
   starts** — hence `make kind-up` passes `-b all --viz process,file,network`
   to `karmor install` rather than editing the config afterwards (karmor v1.4.9
   rejects the `-viz` shorthand; only `-b`/`-a`/`-i` have shorthands).
+  **Correction (2026-12-29, T-216):** "before the node agent first starts" is not
+  right for KubeArmor v1.7.5. On a kind cluster we changed the posture from `audit`
+  to `block` without a restart of the agent (KubeArmor v1.7.5,
+  `.samples/t216/RESULT.md`). A Loop that started after the change, and one that
+  was paused and resumed, had their lists. A container that keeps running during
+  the change was not tested. The posture is still what decides, and a setup from
+  our steps still sets `block` before the first start.
+  *Since T-208 (2026-12-29)* `make kind-up` applies
+  `config/kubearmor/kubearmorconfig.yaml` before the first start instead. It sets
+  the same posture, visibility `none` for the cluster, and the namespace of the
+  Loops has an annotation. The exec list blocks without visibility too.
 - **F2 — a KubeArmor agent stop/restart can wedge the node's BPF subsystem
   (kernel 6.1).** Observed: an agent process exiting through SIGKILL hung in
   D state at `bpf_trampoline_unlink_prog → unregister_ftrace_direct_multi →
@@ -561,7 +572,8 @@ egress runs its model proxy without an egress proxy, and vice versa.
 
   > Superseded by I284 part 2 / D146 (a): the agent's DNS egress now goes to
   > the **per-Loop DNS forwarder pod** (same namespace, port 5353) — the
-  > forwarder records every query and forwards it to kube-dns, and the agent's
+  > forwarder records every query, forwards only the names of its list to
+  > kube-dns and refuses all others (T-204, `docs/specs/dns-name-fence.md`), and the agent's
   > direct kube-dns route is fenced off by the netpol. See the Q4 section
   > ("every name resolution goes through a per-Loop DNS forwarder") and the
   > Failure-modes rows for the forwarder gate.
@@ -684,7 +696,9 @@ This gives the activity audit (Q4) **two points** to record all *allowed*
 egress: every external **TCP/HTTP(S)** connection the agent makes goes
 through the egress proxy, so it is audited at the proxy that carries it; and
 every **name resolution** goes through a per-Loop DNS forwarder (I284 part 2
-/ D146 (a)), so the name and answer are audited at the forwarder. The DNS
+/ D146 (a)), so the name and answer are audited at the forwarder. The forwarder
+answers only the names that the operator puts into the pods and refuses all
+others (T-204). This does not need KubeArmor. The DNS
 forwarder covers the **verify Job as well as the sandbox pod**: the verify
 Job executes the agent's diff, so its name resolutions are agent-controlled
 and would otherwise remain an unrecorded route. The KubeArmor audit records
@@ -696,8 +710,9 @@ connects in the lab, so whether a blocked raw connect produces a KubeArmor
 record at all is unproven; the forwarder's and the egress proxy's audits do
 not depend on it.
 
-The `status.policy.blockedCount` (Q5, C8) counts **both** sources: the
-egress proxy's blocked records **and** the KubeArmor blocked-network records
+The `status.policy.blockedCount` (Q5, C8) counts these sources: the
+egress proxy's blocked records, the lookups that the DNS forwarder refused
+(T-204) **and** the KubeArmor blocked-network records
 — with the Q4 caveat that the count only sees what the BPF agent actually
 emits, and the lab evidence shows it emits no network events for
 one-shot-process connects (blocked or allowed).
@@ -712,6 +727,7 @@ not zero.
 | Egress proxy pod is a **foreign** pod (not owned by the Loop) | Same gate as above: `IsControlledBy` is false, so the sandbox stays Suspended, and `ProxyConflict=True` reason `ForeignEgressProxy` records the conflict. The foreign pod is **not** deleted (I2). (The `ProxyConflict` condition is the *record*; the *gate* is the owned+Ready check — consistent with the not-Ready row.) |
 | DNS forwarder pod not Ready, or its Service has no ClusterIP yet (crash, ImagePullBackOff, apiserver not yet assigned the IP) | **Gated, like the model proxy / egress proxy:** the sandbox and verify Job stay held (the sandbox stays **Suspended**, not Running) until the forwarder pod is owned by the Loop **and** Ready **and** the forwarder Service's ClusterIP is known — the address the sandbox's and verify's `dnsConfig` names as their sole nameserver (`DNSPolicy=None`). The hold is surfaced by `DNSForwarderNotReady=True` (reason `DNSForwarderNotReady`), the `ModelProxyNotReady` pattern (F84). A forwarder outage is an infrastructure problem, not a policy violation, so the Loop is **not** failed; `PolicyEnforced` is unaffected. The operator should alert on the `DNSForwarderNotReady` condition. The forwarder runs for **every** Loop (unlike the conditional egress proxy), because every agent needs name resolution. |
 | DNS forwarder pod is a **foreign** pod (not owned by the Loop) | Same gate as above: `IsControlledBy` is false, so the sandbox/verify stay held, and `DNSForwarderNotReady=True` reason ("a foreign forwarder pod occupies the name") records the conflict. The foreign pod is **not** deleted (I2). (The `DNSForwarderNotReady` condition is the *record*; the *gate* is the owned+Ready+ClusterIP check — consistent with the not-Ready row.) |
+| DNS forwarder has no list that it can read, or an older pod without the current list | It fails closed (T-204). Without a list the forwarder ends, and the end message is in `DNSForwarderNotReady`. The gates accept only a pod with the current list that is not being deleted. The operator replaces an older pod also when the Loop is held. If a pod that answers every name cannot be replaced, the operator suspends the sandbox and deletes the verify Job. |
 | AgentPolicy network allows are empty (no `spec.network` entries) | The egress proxy pod is **not created** — the gate for the egress proxy is "the effective policy has `spec.network` allows", **distinct from** the model proxy's gate (`endpointSecretRef` is set). The agent's NetworkPolicy has only the model-proxy + DNS egress rules. No `*_PROXY` env vars are set. The agent has no external egress (fail-closed). |
 | AgentPolicy network allows change mid-Loop | The effective policy is carried on the egress proxy pod's env (immutable after creation). The operator deletes and recreates the pod when the effective policy changes (same drift-recreate pattern as D33's model proxy). The sandbox stays Running during the recreate: in-flight agent connections to the old pod are dropped, and the agent retries against the new pod via the Service (whose stable name keeps the agent's `HTTPS_PROXY` value unchanged). The `status.policy.effectiveHash` is updated on the next reconcile. |
 | Egress proxy bug: CONNECT check skipped (e.g. a deserialisation error) | The egress proxy's NetworkPolicy egress is the `ipBlock` with cluster-internal carve-outs (above), so the NetworkPolicy layer stops a skipped check from reaching the cluster but not from reaching the public internet — the D35 part 2 KubeArmor policy for the egress proxy (above) is the backstop for the public-internet case. Until D35 part 2 lands, the observable signal is the per-connection audit record: a `verdict: allowed` for a host outside the effective allows is anomalous. Once D35 part 2 lands, a bypassed CONNECT check that connects to a disallowed host:port is blocked by KubeArmor and recorded in the audit. This is the "inner fence catches the outer fence's bug" pattern. |

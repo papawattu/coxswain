@@ -176,7 +176,16 @@ func (r *LoopReconciler) applyBudget(ctx context.Context, loop *coxv1alpha1.Loop
 		// D79(b): a Loop waiting at AwaitingApproval does not use up its wall
 		// clock. Nothing is added, but the stamp below is still refreshed, so
 		// the wait is never counted after the approval either.
-		if b != nil && b.LastActiveStamp != nil && loop.Status.Phase != coxv1alpha1.LoopPhaseAwaitingApproval {
+		// T-216 (reviewer point 2 / PO condition 7): a Loop held because its
+		// KubeArmor posture does not enforce its lists does not use up its wall
+		// clock either — the same D79(b) treatment. activeSeconds and
+		// maxWallClock are not spent while held; the stamp is still refreshed,
+		// so the hold is never counted once the posture clears. Attempts need
+		// no code here: a posture-held Loop starts no sandbox pod, so
+		// infraAttempts never moves (spec 13).
+		if b != nil && b.LastActiveStamp != nil &&
+			loop.Status.Phase != coxv1alpha1.LoopPhaseAwaitingApproval &&
+			!postureHoldActive(loop) {
 			added = max(0, int64(now.Sub(b.LastActiveStamp.Time).Seconds()))
 		}
 		// Set/refresh the stamp on every non-paused, non-terminal reconcile.
@@ -840,6 +849,7 @@ func (r *LoopReconciler) capName(spec *coxv1alpha1.BudgetConfig, tokens, activeS
 // changed.
 func (r *LoopReconciler) fireBudgetExceeded(ctx context.Context, loop *coxv1alpha1.Loop, spec *coxv1alpha1.BudgetConfig, capName string, reason coxv1alpha1.BudgetExceededReason, value string) bool {
 	_ = ctx
+	value += missingProofNote(loop)
 	b := loop.Status.Budget
 	b.Exceeded = true
 	b.ExceededReason = reason

@@ -1,15 +1,16 @@
 # Phase 9: Adoption (D130's second half)
 
-> **Status:** IN PROGRESS (updated 2026-12-28). A2 is done. The other "Done when"
+> **Status:** IN PROGRESS (updated 2026-12-29). A2 is done. The other "Done when"
 > boxes are open.
-> - **A0:** the first todo-app run (T-113, kind-ref) ended without a PR. The
->   re-run is T-120. The guardrail fixes are merged (#711, #714). T-120 still waits
->   for the review verdict on T-119.
-> - **A0.1:** the procedure and sample exist (T-110, #686). Defects D1 to D6 are
->   fixed on main (`docs/specs/dogfood-guardrail-defects.md`), not in a release yet.
+> - **A0:** the first todo-app run (T-113, kind-ref) ended without a PR. The re-run
+>   (T-120, kind-ref, the release commit of v0.3.11) Succeeded on its third attempt.
+>   Its PR in the todo-app repo is a draft, and the owner decides about it. The
+>   sample had no `spec.delivery`, so the delivery was added by hand (T-199).
+> - **A0.1:** the procedure and sample exist (T-110, #686). The fixes for defects D1
+>   to D6 (`docs/specs/dogfood-guardrail-defects.md`) are released in v0.3.11.
 >   The run on the live homelab cluster is still owed.
-> - **A0.2:** the homelab operator runs v0.3.10 since 2026-12-24. Its RBAC proof
->   (T-125) and the compile probe on that version (T-126) are still owed.
+> - **A0.2:** the homelab operator runs v0.3.11 since 2026-12-29. The RBAC proof was
+>   done on v0.3.10 (T-125). The compile probe (T-126) is still owed.
 > - **A2:** done on v0.3.10 (T-106, #725). The proof is `docs/QUICKSTART-PROOF.md`:
 >   one run, on amd64, without network enforcement.
 > - **A3:** the draft is `docs/CNCF-LANDSCAPE.md` (T-127, #729). It cannot be
@@ -137,8 +138,11 @@ GitOps/Flux); this slice adds the *isolation* procedure, not new operator code.
    needs (GitHub, the model endpoint). No run gets cluster-wide or
    cross-namespace access.
 4. **NetworkPolicy / CNI fence.** The CNI fence (the probe's policy pass)
-   enforces that the agent pod cannot reach owner workloads outside its
-   namespace. This is the I265 rule, applied to the live cluster.
+   is a deny-all backstop (T-218): every pod no operator policy selects
+   reaches nothing, owner workloads included. It cannot narrow the
+   Loop's own policies — NetworkPolicies are additive, so a fence rule
+   only widens what they allow. This is the I265 rule, applied to the
+   live cluster.
 5. **Owner gate per goal.** The owner explicitly opts each live-cluster goal
    in (a `Loop` with a note "target: homelab"). No auto-targeting of the live
    cluster; kind-ref is the default, the live cluster is per-goal.
@@ -157,8 +161,8 @@ GitOps/Flux); this slice adds the *isolation* procedure, not new operator code.
 1. On the live cluster (via the homelab GitOps path — the owner's cluster is
    at `.21`, reached through the `papawattu/homelab` repo, not direct kubectl),
    create a fresh namespace for the run.
-2. Apply the ResourceQuota + NetworkPolicy + egress-proxy + GitHub token
-   Secret, scoped to that namespace.
+2. Apply the ResourceQuota + NetworkPolicy (the deny-all fence, no rules)
+   + egress-proxy + GitHub token Secret, scoped to that namespace.
 3. Create the `Loop` with the real goal and `spec.goal` pointing at the
    owner repo.
 4. Run it; capture the same evidence as A0 step 3.

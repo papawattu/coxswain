@@ -62,6 +62,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -335,6 +336,16 @@ type LoopReconciler struct {
 	// resolved policy, and how far a finished Loop's summary is settled.
 	learnStates sync.Map
 
+	// postureReadFailedEvents (T-216) holds the last PostureReadFailed Event seq
+	// emitted per Loop (namespace/name). The enforcer's posture episode bumps
+	// its seq for each new read-failure episode; the Event fires once per
+	// episode, not once per 15 s retry (reviewer 36687d7f74 point 1). A good
+	// read closes the episode; a later failure opens a new one with a new seq
+	// and a new Event. Process-wide in-memory (lost on an operator restart,
+	// which re-emits once for the episode that is open — consistent with the
+	// episode state itself, which is also operator memory).
+	postureReadFailedEvents sync.Map
+
 	// RESTMapper is the manager's dynamic RESTMapper (SetupWithManager wires
 	// mgr.GetRESTMapper()). It is the source of truth for "is the CRD for
 	// this type installed?" (I88): the VolumeSnapshot watch is registered
@@ -427,6 +438,10 @@ type LoopReconciler struct {
 	// FenceWaitBudget bounds the sandbox's fence-wait (--cni-fence-wait-budget;
 	// zero = cni.DefaultFenceWaitBudget).
 	FenceWaitBudget time.Duration
+	// EnforcementProofTimeout is how long the runner waits for the proof that
+	// KubeArmor enforces the policy (--enforcement-proof-timeout, ADR-0017; zero =
+	// DefaultEnforcementProofTimeout).
+	EnforcementProofTimeout time.Duration
 
 	// MemoryStorageClass is the P5a memory PVC's StorageClass (nil/empty =
 	// the cluster default). On kind clusters whose default StorageClass
@@ -472,6 +487,15 @@ type LoopReconciler struct {
 	// controller only re-gates on its normal watch (the probe result is read on
 	// each reconcile anyway).
 	CNIRegateSource source.TypedSource[reconcile.Request]
+
+	// KubeArmorPodCache is the cache of NewKubeArmorPods. When it is nil (envtest),
+	// a change of a KubeArmor pod starts no pass.
+	KubeArmorPodCache cache.Cache
+
+	// KubeArmorConfigMapCache is the cache of NewKubeArmorConfigMaps (the posture
+	// ConfigMap watch, T-216). When it is nil (envtest), a change of the posture
+	// ConfigMap starts no pass; the per-minute floor still re-checks.
+	KubeArmorConfigMapCache cache.Cache
 
 	// Recorder emits the Kubernetes Event on a NetworkEnforced condition
 	// change (D38 design point 3). nil (most envtests) = no Event. Typed with
@@ -728,7 +752,7 @@ type LoopReconciler struct {
 // agent code).
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=create;get;list;watch;delete
 // B1 (D59): the operator creates the per-Loop checkpoint VolumeSnapshot after
-// each successful verify (ensureCheckpoint) and deletes them in CleaningUp
+// each verify, passed or failed (ensureCheckpoint), and deletes them in CleaningUp
 // (the finalizer's GC). I86: the manager's CACHE reads VolumeSnapshots
 // (ensureCheckpoint's AlreadyExists re-read, applyCheckpointRetention's list
 // and delete, gcLoopCheckpoints' label list) — the cache lazily watches a
@@ -746,6 +770,12 @@ type LoopReconciler struct {
 // the verbs the code uses: Get (idempotency + foreign guard), Create (ensure),
 // Update (facts changed), Delete (cleanup when delivery is no longer expected).
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;delete
+// T-216: the posture check reads the Loop's Namespace object to see the
+// kubearmor-file-posture / kubearmor-network-posture annotations (the
+// namespace-level posture override, PLAN section 2 rule 2). Only get is
+// needed: the read is a per-reconcile Get through the uncached apiReader, so
+// nothing needs a cache watch (the same shape as the A1 nodes read above).
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // P5b: the operator ensures the memory-writer Job's dedicated ServiceAccount
 // in the Loop's namespace (ensureMemoryWriterServiceAccount — the Job runs in
 // the Loop's namespace, but the install's SA is in the operator's namespace;
@@ -950,6 +980,22 @@ func (r *LoopReconciler) validateConfiguration(ctx context.Context, loop *coxv1a
 		return res, true
 	}
 	return ctrl.Result{}, false
+}
+
+// fenceAndValidate replaces an outdated DNS forwarder (fenceDNS) and then runs
+// validateStep. The order matters: a Loop that validateStep holds must not keep a
+// forwarder that answers every name. An error of fenceDNS does not hide the hold.
+// done is true when the caller must return the result and the error.
+func (r *LoopReconciler) fenceAndValidate(ctx context.Context, loop *coxv1alpha1.Loop) (res ctrl.Result, done bool, err error) {
+	fenceErr := r.fenceDNS(ctx, loop)
+	res, held := r.validateStep(ctx, loop)
+	if !held {
+		return ctrl.Result{}, fenceErr != nil, fenceErr
+	}
+	if fenceErr != nil {
+		logf.FromContext(ctx).Error(fenceErr, "Could not replace the DNS forwarder of a held Loop; retrying", "loop", loop.Name)
+	}
+	return r.terminalHoldResult(ctx, loop, res), true, nil
 }
 
 // applyBudgetStep is the P2d budget step extracted from Reconcile to keep
@@ -1268,8 +1314,8 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).
-	if res, done := r.validateStep(ctx, &loop); done {
-		return r.terminalHoldResult(ctx, &loop, res), nil
+	if res, done, err := r.fenceAndValidate(ctx, &loop); done {
+		return res, err
 	}
 
 	kaptCRDMissing, err := r.applyEffectivePolicyAndConditions(ctx, &loop)
@@ -1568,7 +1614,7 @@ func (r *LoopReconciler) reconcileFinal(ctx context.Context, loop *coxv1alpha1.L
 		// (and zeroes otherwise).
 		baseCommitPending, memoryRequeue = false, 0
 	}
-	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase)), nil
+	return r.reconcileRequeueAfter(r.baseCommitSeeded, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue, budgetRequeue, memoryRequeue, f92HeldRequeue(kaptCRDMissing, loop.Status.Phase), postureRequeueFor(loop, r.postureFailing(loop))), nil
 }
 
 // finalizeLoopStatus persists the reconcile's status changes (the trailing
@@ -1922,6 +1968,84 @@ func (r *LoopReconciler) enforcementStatus(ctx context.Context, loop *coxv1alpha
 	return r.Enforcer.Enforcing(ctx, loop)
 }
 
+// postureHoldMessage builds the PolicyEnforced condition message for a posture
+// reason (T-216). The message comes from the enforcer's posture episode (it
+// carries the repair command, the failure duration and the last confirmed
+// posture); the fallback names the reason for an enforcer that does not
+// implement PostureReporter.
+func (r *LoopReconciler) postureHoldMessage(loop *coxv1alpha1.Loop, rs string) string {
+	if r.Enforcer != nil {
+		if rep, ok := r.Enforcer.(engine.PostureReporter); ok {
+			if state := rep.PostureEpisode(loop); state.Message != "" {
+				return state.Message
+			}
+		}
+	}
+	return "the Loop's KubeArmor posture does not enforce its lists (" + rs + "); sandbox held Suspended (D30 fail-closed)"
+}
+
+// postureHoldChangeEvent emits the PolicyPostureHeld Warning Event when the
+// PolicyEnforced condition changes to or between posture hold reasons
+// (T-216, PROPOSAL.md:25): one Event per change, not one per pass. A Loop
+// that stays held re-uses its Event; a recovered Loop emits nothing (the
+// condition is True again, and the recovery path carries no reason).
+func (r *LoopReconciler) postureHoldChangeEvent(loop *coxv1alpha1.Loop, rs, msg string, prevStatus metav1.ConditionStatus, prevReason string, status metav1.ConditionStatus) {
+	if !postureHoldReason(rs) || r.Recorder == nil {
+		return
+	}
+	if prevStatus == status && prevReason == rs {
+		return
+	}
+	r.Recorder.Eventf(loop, corev1.EventTypeWarning, policyPostureHeldEventReason, "%s", msg)
+}
+
+// postureReadFailedEvent emits the PostureReadFailed Warning Event for the
+// Loop's open posture-read-failure episode (T-216, reviewer 36687d7f74 point
+// 1). One Event per episode (the enforcer's episode seq), NOT one per 15 s
+// retry: the Event fires when a new episode opens and is suppressed while the
+// same episode stays open. A good read closes the episode; a later failure
+// opens a new one (a new seq) and a new Event. The Event is emitted during
+// the grace minute too (Enforcing() tolerates the read then, but the operator
+// must still surface the failure).
+func (r *LoopReconciler) postureReadFailedEvent(loop *coxv1alpha1.Loop) {
+	if r.Enforcer == nil || r.Recorder == nil {
+		return
+	}
+	rep, ok := r.Enforcer.(engine.PostureReporter)
+	if !ok {
+		return
+	}
+	state := rep.PostureEpisode(loop)
+	if !state.Failing {
+		return
+	}
+	key := loop.Namespace + "/" + loop.Name
+	if last, loaded := r.postureReadFailedEvents.Load(key); loaded {
+		if seq, isSeq := last.(int64); isSeq && seq == state.Seq {
+			return // this episode already got its Event
+		}
+	}
+	r.postureReadFailedEvents.Store(key, state.Seq)
+	r.Recorder.Eventf(loop, corev1.EventTypeWarning, postureReadFailedEventReason, "%s", postureReadFailedMessage(state))
+}
+
+// postureReadFailedMessage builds the PostureReadFailed Event message: the
+// read that failed, the error, the last confirmed posture and its time, and
+// the retry plan (PLAN section 2, visibility during the grace minute).
+func postureReadFailedMessage(state engine.PostureEpisodeState) string {
+	lastGoodText := "the posture has never been confirmed"
+	if !state.LastGood.IsZero() {
+		lastGoodText = fmt.Sprintf("the last confirmed posture was %s at %s", state.LastPosture, state.LastGood.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("the posture read (%s) failed (%s); %s; the operator retries every %s and will report PostureUnknown after a full minute of failure",
+		state.FailedRead, state.Err, lastGoodText, postureRetryPaceText)
+}
+
+// postureRetryPaceText names the retry cadence in the PostureReadFailed Event
+// (the enforcer's postureRetryPace is a time.Duration; the Event text reads it
+// as "15s").
+const postureRetryPaceText = "15s"
+
 // enforcementDisabledMessage is the NetworkEnforced message for the
 // --allow-unenforced-network escape hatch (D38): the Loop runs, but the fence
 // was NOT measured (shared by the probe-result and the no-prober paths).
@@ -2030,6 +2154,38 @@ const PolicyEnforcedCondition = "PolicyEnforced"
 // does not re-announce on every reconcile.
 const PolicyEnforcementUnavailableEventReason = "PolicyEnforcementUnavailable"
 
+// kubeArmorRestartedEventReason is the Warning Event reason when the operator stops
+// an agent because KubeArmor restarted on its node (T-212). There is one Event for
+// each change of the condition, not one for each pass.
+const kubeArmorRestartedEventReason = "KubeArmorRestarted"
+
+// policyPostureHeldEventReason is the Warning Event reason for a Loop held
+// because its KubeArmor posture does not enforce its lists (T-216, PROPOSAL
+// "Decision": one Warning Event for each change). Like the two above, there is
+// one Event for each change of the condition, not one for each pass.
+const policyPostureHeldEventReason = "PolicyPostureHeld"
+
+// postureReadFailedEventReason is the Warning Event reason for a failed
+// posture read during the grace minute (one per episode).
+const postureReadFailedEventReason = "PostureReadFailed"
+
+// postureHoldReason reports whether rs is one of the three posture hold
+// reasons: the namespace is untracked, the posture annotations or the cluster
+// posture do not block, or the posture could not be confirmed (T-216).
+func postureHoldReason(rs string) bool {
+	switch rs {
+	case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
+		return true
+	}
+	return false
+}
+
+// kubeArmorRestartedMessage says what happened and what the operator does. It names
+// no time, because a message that changes would change the condition on each pass.
+const kubeArmorRestartedMessage = "KubeArmor on the node of the sandbox restarted while the agent ran, so the exec, files and DNS lists " +
+	"did not hold for a time. The operator stops the agent and starts it again in a new pod. This uses no attempt. " +
+	"If it happens often, look for the reason of the last restart in the kubearmor namespace, for example OOMKilled"
+
 // f92HeldRequeue reports whether the F92 re-check window applies: the write
 // path hit a MISSING KubeArmorPolicy CRD (kaptCRDMissing) and the Loop is not
 // terminal. A terminal Loop (Succeeded/Failed) is never held by the engine gate
@@ -2056,6 +2212,24 @@ func f92HeldRequeue(kaptCRDMissing bool, phase coxv1alpha1.LoopPhase) bool {
 // BPF-LSM label (installing only the CRD still reports NodeNotEnforcing), or
 // --allow-unenforced.
 const kaptCRDMissingRequeue = time.Minute
+
+// postureHoldRequeue is the bounded re-check window for a Loop held because its
+// KubeArmor posture does not enforce its lists (T-216). A held Loop is otherwise
+// idle — its spec does not change, and an annotation fix has no watch — so
+// without this it would stay held until an unrelated event. One minute
+// re-checks quickly without a reconcile hot loop, the same shape as the F92
+// CRD-missing window. It does not by itself clear the hold: that needs the
+// posture to actually block, or a failing read to recover.
+const postureHoldRequeue = time.Minute
+
+// postureRetryRequeue is the retry pace for a transiently failing posture read
+// (T-216, PLAN §2 rule 5): while the grace minute runs, the operator re-reads
+// the posture every 15 s, so the episode starts or closes on a timer rather
+// than waiting for an unrelated event. The grace minute itself is the engine's
+// (postureGracePeriod); this window is what makes "the operator retries every
+// 15 s" true in the condition and Event messages. It never fires while the
+// Loop is held (the hold window is checked first in postureRequeueFor).
+const postureRetryRequeue = 15 * time.Second
 
 // workRequeue is the "come back soon" window: how long the operator waits before
 // re-running work a pass could not finish. It is the trailing requeue decision's
@@ -2823,8 +2997,8 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		// I284 part 2 / D146 (a) routing: the sandbox's DNS resolves through
 		// the per-Loop forwarder (dnsPolicy None — the forwarder is the only
 		// DNS route; the netpol fence blocks the direct kube-dns path). The
-		// forwarder records every query (the Q4 audit) and forwards to the
-		// cluster DNS. The searches are the ClusterFirst defaults — with
+		// forwarder records every query (the Q4 audit), forwards the names of
+		// its list to the cluster DNS and refuses all others. The searches are the ClusterFirst defaults — with
 		// dnsPolicy None the kubelet does not inject them, and without them
 		// a short in-cluster name (gitea.samples.svc) never gets the
 		// resolvable cluster.local expansion (the I284B kind finding: the
@@ -2842,7 +3016,7 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 			desired.Spec.PodTemplate.Spec.DNSPolicy = corev1.DNSNone
 			desired.Spec.PodTemplate.Spec.DNSConfig = &corev1.PodDNSConfig{
 				Nameservers: []string{dnsClusterIP},
-				Searches:    dnsSearchesClusterFirst(loop.Namespace),
+				Searches:    dnsSearchesClusterFirst(loop.Namespace, r.clusterDomain()),
 				Options:     dnsNdotsOneOption(),
 			}
 		}
@@ -3055,6 +3229,9 @@ func clearModelProxyNotReady(loop *coxv1alpha1.Loop) {
 // location: ensureSandbox's D30/D35a/I42b/I42c/I42f/D38 gate comments above
 // the CreateOrUpdate, and the D41c/foreignKapt comments below).
 func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	// ADR-0017: a list allows the path that the enforcement proof tries. This is
+	// looked at first, so that another closed gate does not hide the reason.
+	proofPathHeld := r.proofPathHold(ctx, loop)
 	if r.b2RestoreHoldSuspended(loop) {
 		return true
 	}
@@ -3086,7 +3263,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// SURFACED (condition + one Warning Event on the transition) — the budget
 	// read treats this shape as "no reading yet" (proxy.ErrNotReady), so
 	// BudgetReadingStale cannot fire on a proxy that never comes up.
-	if r.modelProxyHold(ctx, loop) {
+	if r.modelProxyHold(ctx, loop) || proofPathHeld {
 		return true
 	}
 	// I42b: the egress proxy pod must be Ready and owned by the Loop when the
@@ -5079,7 +5256,7 @@ func (r *LoopReconciler) ensureNetworkPolicy(ctx context.Context, loop *coxv1alp
 	// I284 part 2 / D146 (a) routing: the agent's DNS egress goes to the
 	// per-Loop forwarder (not the direct kube-dns path — the forwarder's
 	// netpol fence blocks the direct route; the forwarder records every query
-	// and forwards to the cluster DNS). The forwarder pod is in the same
+	// and answers only the names of its list). The forwarder pod is in the same
 	// namespace as the agent; the podSelector selects it by component + the
 	// per-Loop for-label.
 	dnsForwarderPeer := networkingv1.NetworkPolicyPeer{
@@ -5687,8 +5864,8 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 // (gitea.samples.svc) has no resolvable expansion and is NXDOMAIN — the
 // shipped sample's repo URL is exactly such a short name (the I284B kind
 // finding).
-func dnsSearchesClusterFirst(ns string) []string {
-	return []string{ns + ".svc.cluster.local", "svc.cluster.local", "cluster.local"}
+func dnsSearchesClusterFirst(ns, clusterDomain string) []string {
+	return []string{ns + ".svc." + clusterDomain, "svc." + clusterDomain, clusterDomain}
 }
 
 // dnsNdotsOneOption returns the ndots:1 dnsConfig option. ndots:1 keeps the
@@ -5877,7 +6054,7 @@ func workspaceRepoPort(repoURL string) int {
 // ensureNetworkPolicy creates the per-Loop NetworkPolicies (D34):
 //  1. Agent pod: ingress deny-all; egress only to THIS Loop's proxy on 8080
 //     and the per-Loop DNS forwarder pod on 5353 (I284 part 2 / D146 (a) —
-//     the forwarder records and forwards every query to cluster DNS; the
+//     the forwarder records every query and answers only the names of its list; the
 //     agent's direct kube-dns path is fenced off).
 //  2. Proxy pod: ingress only from THIS Loop's agent on 8080; egress only to
 //     the model endpoint peer (pod selector or ipBlock) and cluster DNS.
@@ -6061,6 +6238,61 @@ func priorPolicyEnforced(loop *coxv1alpha1.Loop) (metav1.ConditionStatus, string
 	return "", ""
 }
 
+// postureHoldActive reports whether the Loop is held because its KubeArmor
+// posture does not enforce its lists (T-216): the PolicyEnforced condition is
+// False with a posture reason. While held the Loop spends no active time and no
+// maxWallClock (reviewer point 2 / PO condition 7); the budget step reads this
+// to stop the wall clock the D79(b) way (adds nothing, keeps the stamp fresh,
+// so the hold is never counted once the posture clears). Attempts need no code:
+// a posture-held Loop starts no sandbox pod, so infraAttempts never moves.
+func postureHoldActive(loop *coxv1alpha1.Loop) bool {
+	status, reason := priorPolicyEnforced(loop)
+	return status == metav1.ConditionFalse && postureHoldReason(reason)
+}
+
+// postureRequeueFor returns the posture re-check window for a Loop (T-216):
+// the bounded F92-style window while the Loop is held for its posture (so an
+// annotation fix, which has no watch, is caught), the retry pace while a
+// posture read is transiently failing (PLAN §2 rule 5: "the operator tries
+// again every 15 seconds"), and — with no hold and no failing read — at least
+// one pass a minute for a running enforcing Loop (PLAN §1 part e, spec 14: the
+// ConfigMap watch covers the ConfigMap, this floor covers the annotations,
+// whose right is only get). A terminal Loop is excluded (it is never held by
+// the posture gate and its posture is not re-read).
+func postureRequeueFor(loop *coxv1alpha1.Loop, failing bool) time.Duration {
+	if isTerminalPhase(loop.Status.Phase) {
+		return 0
+	}
+	if postureHoldActive(loop) {
+		return postureHoldRequeue
+	}
+	if failing {
+		return postureRetryRequeue
+	}
+	// The per-minute floor: PolicyEnforced=True means the posture check runs on
+	// every pass and an annotation change can hold the Loop; without it a
+	// running enforcing Loop has no regular pass at all.
+	if status, _ := priorPolicyEnforced(loop); status == metav1.ConditionTrue {
+		return postureHoldRequeue
+	}
+	return 0
+}
+
+// postureFailing reports whether the Loop's posture read is transiently failing
+// right now (an episode is open in the enforcer): the retry pace window. With
+// no enforcer, or an enforcer without the optional PostureReporter, no read can
+// be failing.
+func (r *LoopReconciler) postureFailing(loop *coxv1alpha1.Loop) bool {
+	if r.Enforcer == nil {
+		return false
+	}
+	rep, ok := r.Enforcer.(engine.PostureReporter)
+	if !ok {
+		return false
+	}
+	return rep.PostureEpisode(loop).Failing
+}
+
 // recordAuditOnlyIgnored is D108 (P6b): a Loop that references an enforcing
 // policy AND auditOnly policies enforces the union; the ignored auditOnly
 // names are recorded in status.policy, with one Warning Event each time the
@@ -6178,6 +6410,15 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 			// engine read) is not there — what a plain `make deploy` on a
 			// cluster without KubeArmor produces.
 			msg = "the KubeArmorPolicy CRD is not installed (or the engine read failed); the sandbox is held Suspended (D30 fail-closed); install KubeArmor or set --allow-unenforced"
+		case engine.ReasonKubeArmorRestarted:
+			msg = kubeArmorRestartedMessage
+		case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
+			// T-216: the KubeArmor posture gates PolicyEnforced. The message comes
+			// from the enforcer's posture episode (it carries the repair command,
+			// the failure duration and the last confirmed posture); the fallback
+			// names the reason for an enforcer that does not implement
+			// PostureReporter.
+			msg = r.postureHoldMessage(loop, rs)
 		default:
 			msg = "engine not enforcing the Loop policy (" + rs + "); sandbox held Suspended (D30 fail-closed)"
 		}
@@ -6209,7 +6450,18 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 				r.Recorder.Eventf(loop, corev1.EventTypeWarning, PolicyEnforcementUnavailableEventReason, "%s", msg)
 			}
 		}
+		if rs == engine.ReasonKubeArmorRestarted && prevReason != rs && r.Recorder != nil {
+			r.Recorder.Eventf(loop, corev1.EventTypeWarning, kubeArmorRestartedEventReason, "%s", msg)
+		}
+		// T-216: one Warning Event per CHANGE of the posture hold (see
+		// postureHoldChangeEvent).
+		r.postureHoldChangeEvent(loop, rs, msg, prevStatus, prevReason, status)
 	}
+	// T-216: the PostureReadFailed Event (visibility during the grace minute).
+	// One Event per read-failure episode, not one per retry. Read from the
+	// enforcer's episode state (operator memory); fires even while Enforcing()
+	// tolerates the read (the condition stays True in the grace minute).
+	r.postureReadFailedEvent(loop)
 	r.recordAuditOnlyIgnored(loop, effective.AuditOnlyIgnored)
 	// D38: the NetworkEnforced condition (network layer, analogous to
 	// PolicyEnforced). The escape hatch is AllowUnenforcedNetwork (separate
@@ -6790,6 +7042,16 @@ func (r *LoopReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.CNIRegateSource != nil {
 		b = b.WatchesRawSource(r.CNIRegateSource)
 	}
+	if r.KubeArmorPodCache != nil {
+		b = b.WatchesRawSource(r.kubeArmorPodSource(r.KubeArmorPodCache))
+	}
+	// T-216 (PLAN §1 part e, spec 14): the posture ConfigMap watch. A change of
+	// kubearmor-config gives the enforcing Loops a pass at once, so a posture flip
+	// to a non-blocking value stops a running agent without waiting for the
+	// per-minute floor. Nil (envtest): not registered, the floor covers it.
+	if r.KubeArmorConfigMapCache != nil {
+		b = b.WatchesRawSource(r.kubeArmorConfigMapSource(r.KubeArmorConfigMapCache))
+	}
 	// B5a: register the loops-active custom Collector. It counts Loops per
 	// non-terminal phase from the cache at scrape time, replacing the old
 	// GaugeVec (which left stale labels for phases a Loop had already left).
@@ -6945,7 +7207,7 @@ func (r *LoopReconciler) suspendSandboxIfRunning(ctx context.Context, loop *coxv
 	if err := r.Update(ctx, sb); err != nil {
 		return fmt.Errorf("suspend sandbox %s: %w", key, err)
 	}
-	logf.FromContext(ctx).Info("Suspended Sandbox for a hold of the configuration", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
+	logf.FromContext(ctx).Info("Suspended Sandbox", "sandbox", sandboxName(loop.Name), "loop", loop.Name)
 	return nil
 }
 
@@ -7230,8 +7492,9 @@ func (r *LoopReconciler) ensureVerifyJobAndNetPolicies(ctx context.Context, loop
 // reconcileRequeueAfter is the trailing requeue decision, extracted to keep
 // Reconcile within the gocyclo budget. The wall-clock RequeueAfters this
 // reconcile can set: the 5s work requeue below, the P2d budget window, the
-// R39 I144 memory-PVC re-announce window, and the F92 CRD-missing window. The
-// EARLIEST of the last three wins, so none of them waits on a longer timer
+// R39 I144 memory-PVC re-announce window, the F92 CRD-missing window, and the
+// T-216 posture-hold re-check window. The EARLIEST of the last four wins, so
+// none of them waits on a longer timer
 // (the Event's re-announce, or the F92 re-check, while a budget window is
 // ticking). The F92 window is NOT the shortest by construction — a
 // nearly-elapsed wall clock returns the time it has left, and so does the
@@ -7243,7 +7506,7 @@ func (r *LoopReconciler) ensureVerifyJobAndNetPolicies(ctx context.Context, loop
 // budget leaves it 0), so a token cap does not by itself produce a window.
 // Its argument is the caller's f92HeldRequeue decision, which excludes a
 // terminal Loop.
-func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue bool, budgetRequeue, memoryRequeue time.Duration, kaptCRDMissing bool) ctrl.Result {
+func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommitPending, claimReadPending, verifyRequeue, deliverRequeue bool, budgetRequeue, memoryRequeue time.Duration, kaptCRDMissing bool, postureRequeue time.Duration) ctrl.Result {
 	if !baseCommitSeeded && (baseCommitPending || claimReadPending || verifyRequeue || deliverRequeue) {
 		return ctrl.Result{RequeueAfter: workRequeue}
 	}
@@ -7252,11 +7515,14 @@ func (r *LoopReconciler) reconcileRequeueAfter(baseCommitSeeded bool, baseCommit
 	// changes when KubeArmor is installed), so it would stay held until some
 	// unrelated event. Requeue on a bounded window: installing KubeArmor (or
 	// restarting the operator) is then picked up within it. next is the earlier
-	// of that window and the budget window (the memory window is compared
-	// against it below).
+	// of that window, the budget window and the posture-hold window (the memory
+	// window is compared against it below).
 	next := budgetRequeue
 	if kaptCRDMissing && (next == 0 || kaptCRDMissingRequeue < next) {
 		next = kaptCRDMissingRequeue
+	}
+	if postureRequeue > 0 && (next == 0 || postureRequeue < next) {
+		next = postureRequeue
 	}
 	if memoryRequeue > 0 && (next == 0 || memoryRequeue < next) {
 		return ctrl.Result{RequeueAfter: memoryRequeue}

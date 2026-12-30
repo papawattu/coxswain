@@ -7,7 +7,12 @@
 #     pinned python:3.13-alpine probe image);
 #   - the init containers' tools (cat, cp, mkdir, base64, rm) and git;
 #   - the shell (/bin/sh is required: ExecListMissingShell), git and the Go toolchain;
-#   - the binaries the pi agent ran in learn mode on kind-ref (11-25).
+#   - the binaries the pi agent ran in learn mode on kind-ref (11-25);
+#   - the pi CLI's own file, under an npm scope: /usr/local/bin/pi links to cli.js
+#     (#!/usr/bin/env node), and KubeArmor matches the resolved path. Before the
+#     enforcement proof (ADR-0017), pi started without these two entries, because it
+#     started before KubeArmor enforced the list. With the proof, KubeArmor refused
+#     cli.js and then /usr/bin/env (kind-ref 12-29, T-176).
 #
 # What this list cannot allow (D46, R15): anything under /workspace, /scratch or /tmp,
 # so the agent's own `go test` cannot run its test binary in the sandbox (the verify Job
@@ -49,6 +54,8 @@ spec:
     - /usr/local/go/pkg/tool/linux_amd64/test2json
     - /usr/local/bin/node
     - /usr/local/bin/pi
+    - /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
+    - /usr/bin/env
     - /usr/bin/cat
     - /usr/bin/find
     - /usr/bin/grep

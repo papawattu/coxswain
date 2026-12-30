@@ -6,6 +6,11 @@ investigation found (evidence: `.samples/t63-kind-ref-kubearmor/` in the builder
 worktree, not committed) and the operational recommendations that follow from
 ADR-0007's F1/F2 findings.
 
+**Correction (2026-12-29, T-216).** Recommendation 1 below says that `block` counts
+only when the agent first starts with it. With KubeArmor v1.7.5 that is not right for
+new containers: a change from `audit` to `block` worked without a restart of the
+agent (see ADR-0007, F1).
+
 ## What was found
 
 1. **Enforcement was already active.** No config change was needed or made. The
@@ -42,12 +47,12 @@ ADR-0007's F1/F2 findings.
 
 ## Recommendations
 
-1. **kind-up / fresh clusters:** a default-deny Block posture only takes effect
-   when the node agent *first starts* under it (F1). `make kind-up` already passes
-   `-b all --viz process,file,network` to `karmor install`; a bare `karmor install`
-   defaults `defaultFilePosture: audit`, so a cluster built that way silently
-   downgrades to audit. Post-start `KubeArmorConfig` edits are not the canonical
-   way to establish Block.
+1. **kind-up / fresh clusters:** set the posture to `block` before the first Loop.
+   `make kind-up` does it with `config/kubearmor/kubearmorconfig.yaml`. A bare
+   `karmor install` sets `audit`, and then the exec and files lists do not block.
+   A later change of the posture in the `KubeArmorConfig` works for new containers,
+   without a restart of the agent (KubeArmor v1.7.5, `.samples/t216/RESULT.md`). A
+   container that keeps running during the change was not tested.
 2. **kind-ref:** keep the mounted `karmor.yaml` in sync with the CR before any
    future agent restart (regenerate it from the CR, or make the CR-derived channel
    the only source), and treat any KubeArmor agent restart as a drain-first,

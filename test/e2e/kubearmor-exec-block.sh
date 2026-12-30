@@ -9,9 +9,9 @@
 #
 # Prerequisites (set up by `make kind-up` + the operator deploy):
 #   - a kind cluster (KIND_CLUSTER) with the agent-sandbox controller
-#   - KubeArmor installed (karmor install --tag v1.7.5)
-#   - KubeArmor's default posture set to block (defaultFilePosture: block +
-#     process in visibility). KubeArmor v1.7.5 gates the exec allowlist's
+#   - KubeArmor installed (hack/install-kubearmor.sh)
+#   - KubeArmor's default posture set to block (defaultFilePosture: block).
+#     KubeArmor v1.7.5 gates the exec allowlist's
 #     block-vs-audit on defaultFilePosture (NOT spec.action); karmor install
 #     defaults it to audit, so a disallowed exec is logged but ALLOWED unless
 #     the posture is block. `make kind-up` sets this; if it is missing here the
@@ -42,7 +42,6 @@ cd "$(dirname "$0")/../../.."
 export PATH="$PATH:$(go env GOPATH)/bin"
 
 KIND_CLUSTER="${KIND_CLUSTER:-coxswain-dev}"
-KUBEARMOR_VERSION="${KUBEARMOR_VERSION:-v1.7.5}"   # the v-prefix is mandatory (Docker Hub tags)
 NAMESPACE=default
 LOOP=execblock
 AGENT_POLICY=allow-go
@@ -102,7 +101,7 @@ kind get clusters | grep -qx "$KIND_CLUSTER" || { echo "kind cluster $KIND_CLUST
 
 echo "==> KubeArmor installed?"
 $KUBECTL get pods -n kubearmor >/dev/null 2>&1 || { echo "KubeArmor not installed in $KIND_CLUSTER"; exit 1; }
-echo "   (karmor install --tag ${KUBEARMOR_VERSION} — pinned in make kind-up)"
+echo "   (hack/install-kubearmor.sh — run by make kind-up)"
 
 echo "==> KubeArmor default posture is block? (required for exec blocking)"
 # KubeArmor v1.7.5's BPF-LSM exec block/audit toggle is driven by defaultFilePosture
@@ -112,9 +111,10 @@ echo "==> KubeArmor default posture is block? (required for exec blocking)"
 FILE_POSTURE=$($KUBECTL -n kubearmor get configmap kubearmor-config -o jsonpath='{.data.defaultFilePosture}' 2>/dev/null || true)
 if [ "$FILE_POSTURE" != "block" ]; then
   echo "   FAIL: defaultFilePosture is '${FILE_POSTURE:-unset}', not 'block' — a disallowed exec would be logged but ALLOWED."
-  echo "   Re-run kind-up so the posture is set via `karmor install` flags (-b all) BEFORE the agent starts."
-  echo "   Do NOT patch the config + rollout-restart the agent: on kernel 6.1 an agent restart can wedge the node's BPF subsystem (ADR-0007 finding F2)."
-  echo "   (make kind-up does this automatically)"
+  echo "   Set only the posture. New containers take it, and KubeArmor does not restart:"
+  echo "   kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{\"spec\":{\"defaultFilePosture\":\"block\",\"defaultNetworkPosture\":\"block\"}}'"
+  echo "   Do not restart the KubeArmor agent for it: on kernel 6.1 an agent restart can wedge the node's BPF subsystem (ADR-0007 finding F2)."
+  echo "   (make kind-up sets the posture to block on a new cluster)"
   exit 1
 fi
 echo "   defaultFilePosture=block (exec allowlist will actually block)"

@@ -433,6 +433,9 @@ func agentPodSpec(ctx context.Context, r *LoopReconciler, loop *coxv1alpha1.Loop
 	// The clone now runs in the <loop>-clone Job (buildCloneJob), which mounts
 	// the credential into the Job pod only — the agent-controlled
 	// /workspace/.git is never next to a mounted credential.
+	if isRunner {
+		volumes = r.addEnforcementProof(ctx, loop, &agentContainer, volumes)
+	}
 	return []corev1.Container{agentContainer}, initContainers, volumes
 }
 

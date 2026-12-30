@@ -21,8 +21,10 @@ type stubWriter struct {
 	msg *dns.Msg
 }
 
-func (s *stubWriter) LocalAddr() net.Addr       { return &net.UDPAddr{} }
-func (s *stubWriter) RemoteAddr() net.Addr      { return &net.UDPAddr{} }
+func (s *stubWriter) LocalAddr() net.Addr { return &net.UDPAddr{} }
+func (s *stubWriter) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(10, 244, 0, 5), Port: 4242}
+}
 func (s *stubWriter) WriteMsg(m *dns.Msg) error { s.msg = m; return nil }
 func (s *stubWriter) Write(b []byte) (int, error) {
 	return len(b), nil
@@ -67,7 +69,9 @@ func newTestForwarder(t *testing.T, upstream string) (*forwarder, *bytes.Buffer)
 	t.Helper()
 	var buf bytes.Buffer
 	f := &forwarder{
-		upstream:  upstream,
+		upstream: upstream,
+		allow: testAllowList(t, "model-proxy.samples.svc.cluster.local", "a.example.com",
+			"does-not-exist.example.com", "big-answers.samples.svc.cluster.local"),
 		coalescer: dnsforwarder.NewCoalescer(),
 		mu:        &sync.Mutex{},
 		loopName:  "i284-loop",

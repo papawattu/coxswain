@@ -299,6 +299,14 @@ For a PASS, the Loop's KubeArmorPolicy must be `Block` with a process allow equa
 - Anything under `/workspace`, `/scratch` or `/tmp`. The agent's own `go test` runs its test binary from `/workspace/.coxswain/gotmp`, so under a policy that binary is denied; the verify Job runs the checks.
 - A path with `@` was rejected by the CRD's exec rule until the owner's 11-29 decision. The rule is now `^(/[A-Za-z0-9._+@-]+)+$`, so npm scoped packages' binaries can be listed: Codex's `codex.js` and native binary, Claude Code's `claude.exe`. Codex needs its `@` paths listed under O3 (#532, kind-ref 11-29).
 
+**O3 with the enforcement proof (12-29, kind-ref, T-176).** The runner now starts the harness only after KubeArmor has refused a test program (ADR-0017). Two samples passed the runs above only because the harness started before KubeArmor enforced the list. They failed with the proof, and are corrected:
+- **pi:** `/usr/local/bin/pi` is a link to `cli.js` under `/usr/local/lib/node_modules/@earendil-works/`, and that file starts `/usr/bin/env`. KubeArmor refused both.
+- **Claude Code:** `/usr/local/bin/claude` is a link to `claude.exe` under `/usr/local/lib/node_modules/@anthropic-ai/`. KubeArmor refused it.
+
+KubeArmor compares the path of the file itself, not of the link. If you write your own list, add the target of each link too (`readlink -f`).
+
+**Claude Code and the reasoning effort.** Claude Code 2.1.331 asks for the effort `high`. An endpoint that does not know this value answers with an error: the lab's vLLM with Qwen3.8 gives a 500, `Unexpected reasoning effort high`. The phase then ends with `EngineFailed`. Set another value in the Loop: `spec.agent.env` with `CLAUDE_CODE_EFFORT_LEVEL` = `medium`.
+
 **Found while running it** (reported in the PR, not fixed here):
 - **After the lab VM rebooted,** KubeArmor's `snitch` labelled the tainted control-plane node `kubearmor.io/enforcer=bpf`, where KubeArmor's DaemonSet cannot run. The operator's D30 check needs an agent on every labelled node, so it held every Loop with `NodeNotEnforcing`.
   - The label was removed by hand.

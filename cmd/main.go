@@ -148,6 +148,7 @@ func main() {
 	// hold every Secret-using Loop); production must run it ON. The cmd-level
 	// test (cmd/loop_secrets_flag_test.go) asserts this default is true.
 	registerSecretOptInFlag(flag.CommandLine)
+	registerEnforcementProofFlag(flag.CommandLine)
 	var cniCheckInterval time.Duration
 	flag.DurationVar(&cniCheckInterval, "cni-check-interval", 10*time.Minute,
 		"How often the leader-elected probe Runnable re-probes the CNI self-test (D38).")
@@ -601,6 +602,29 @@ func main() {
 		// supported) API until the recorder is ported.
 		mgr.GetEventRecorderFor("loop-controller"), //nolint:staticcheck
 		loopOptions, kaEnforcer, cniProber, cniRegateSrc, auditHolder, verifyLogTail)
+	if !allowUnenforced {
+		namespace, label := kaEnforcer.AgentPods()
+		kaPods, err := controller.NewKubeArmorPods(mgr.GetConfig(), mgr.GetScheme(), namespace, label)
+		if err == nil {
+			err = mgr.Add(kaPods)
+		}
+		if err != nil {
+			setupLog.Error(err, "Failed to set up the watch on the KubeArmor pods")
+			os.Exit(1)
+		}
+		loopReconciler.KubeArmorPodCache = kaPods.GetCache()
+		// T-216 (PLAN §1 part e): the posture ConfigMap watch — a change of
+		// kubearmor-config gives the enforcing Loops a pass at once.
+		kaCMs, cmErr := controller.NewKubeArmorConfigMaps(mgr.GetConfig(), mgr.GetScheme(), namespace)
+		if cmErr == nil {
+			cmErr = mgr.Add(kaCMs)
+		}
+		if cmErr != nil {
+			setupLog.Error(cmErr, "Failed to set up the watch on the posture ConfigMap")
+			os.Exit(1)
+		}
+		loopReconciler.KubeArmorConfigMapCache = kaCMs.GetCache()
+	}
 	if err := loopReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "loop")
 		os.Exit(1)

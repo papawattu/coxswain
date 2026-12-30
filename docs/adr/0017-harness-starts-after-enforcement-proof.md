@@ -1,7 +1,8 @@
 # ADR-0017: the harness starts only after a refusal proves that KubeArmor enforces the policy
 
-**Status:** accepted by the product-owner on 2026-12-28 (T-172, PR 761). Not built
-yet: the build tasks are T-175 to T-179.
+**Status:** accepted by the product-owner on 2026-12-28 (T-172, PR 761). The
+build is not complete: T-175, T-177 and T-178 are on `main`; T-176, which turns the
+proof on, and T-179 (the kind runs) are open.
 **Spec:** `docs/specs/exec-list-start-gap.md` (PR 758). **Evidence:**
 `.samples/t170/REPORT.md` and `.samples/t172/REPORT.md`.
 
@@ -116,6 +117,7 @@ The condition becomes False in these cases:
   container wrote a valid phase claim, or it has run for longer than the limit plus
   30 s;
 - the pod is gone or replaced (`PodGone`);
+- the policy no longer has the lists that the pod must prove (`PolicyChanged`);
 - the Loop is paused or has ended (`SandboxStopped`).
 
 The operator takes the limit from the flag of the pod, not from its own flag. The two
@@ -124,6 +126,21 @@ starts its clock a little later than the kubelet records the start.
 
 A container that has run for a shorter time, without a claim, is no decision. The
 condition stays as it is.
+
+**An evicted pod.** The kubelet never starts a container of a Failed pod again, for example
+after an eviction. So the operator deletes the Sandbox when all three are true: the pod phase
+is Failed, the last end of the agent container has the exit code of "no proof", and there is no
+valid claim. The next pod does its own proof. No harness ran, so this counts no attempt.
+
+An eviction can also come while the kubelet waits before the next start. After some restarts
+that wait (up to 5 minutes) is longer than the proof (2 minutes). The kubelet then writes a new end for the container: exit code 137, reason `ContainerStatusUnknown`. The
+code of "no proof" stands only in the state before it. The operator looks past that new end.
+We saw this status in three of three real evictions on kind with kubelet v1.34.0
+(`.samples/t177/kubelet-status-2.txt`).
+
+One Warning Event `HeldSandboxReplaced` for each replaced pod gives the reason and the message of
+the kubelet, so that a fault of the node is not hidden behind "no proof". The operator replaces
+only a pod that is at least one minute old. So there is at most one replacement per minute.
 
 **Budget and stall.** The wait counts as active time for `spec.budget.maxWallClock`
 (`internal/controller/loop_p2d_budget.go:174-190`). `SandboxFenceNotReady` does the
@@ -304,6 +321,13 @@ alerts per second. So the check does not make KubeArmor drop alerts of the agent
 
 ## Limits of this design
 
+- **An eviction while a proof runs.** The kubelet stops the runner, so its last end is not the
+  exit code of "no proof". This is so for the first proof and for each later one. The operator
+  cannot tell this from an eviction during the work: in both cases the container ends with 137.
+  It counts as a failed attempt, like any eviction. After three attempts the Loop fails.
+- **A container that the kubelet lost.** `ContainerStatusUnknown` can also stand for a container
+  that was running and that the kubelet could not find. If the end before it was "no proof", the
+  operator replaces the pod and counts no attempt, although the harness may have run.
 - **Only the start.** The proof does not see KubeArmor stop later, or lose its rules
   while the harness runs. T-173 measures what happens then.
 - **A policy with both lists.** KubeArmor can refuse the start of the proof file

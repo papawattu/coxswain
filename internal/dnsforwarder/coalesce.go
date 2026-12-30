@@ -39,7 +39,23 @@ type QueryTuple struct {
 	// distinguishable in the audit trail — and coalesce separately).
 	// Empty in tests that do not model a client.
 	From string
+	// Reason says why the forwarder refused the query. Empty for a query that it did
+	// not refuse.
+	Reason string
 }
+
+// maxRefusedPending limits the refused queries that are pending at one time. The client
+// chooses those names, so their number has no other limit. The queries over the limit are
+// counted in one line (overLimit). Queries that are not refused have a limited number of
+// names: the list and its search forms.
+const maxRefusedPending = 50
+
+// maxTargetLen limits the name in a line. A complete DNS name has at most 253 characters;
+// only a name with escaped bytes is longer.
+const maxTargetLen = 253
+
+// overLimit is the tuple of the refused queries over maxRefusedPending.
+var overLimit = QueryTuple{Name: "(other names)", QType: "any", RCode: "REFUSED", Reason: "too-many-names"}
 
 // pendingQuery is a run of coalesced identical queries awaiting emission.
 type pendingQuery struct {
@@ -55,6 +71,8 @@ type Coalescer struct {
 	now    func() time.Time
 	window time.Duration
 	pend   map[QueryTuple]*pendingQuery
+	// refused is the number of refused queries in pend, without overLimit.
+	refused int
 }
 
 // NewCoalescer returns a Coalescer with the production window (5 s) and the
@@ -76,7 +94,14 @@ func NewCoalescer() *Coalescer {
 // emission indefinitely under a sustained flood.
 func (c *Coalescer) Record(t QueryTuple) []AuditRecord {
 	now := c.now()
+	if len(t.Name) > maxTargetLen {
+		t.Name = t.Name[:maxTargetLen] + "..."
+	}
 	p, ok := c.pend[t]
+	if !ok && t.Reason != "" && c.refused >= maxRefusedPending {
+		t = overLimit
+		p, ok = c.pend[t]
+	}
 	if ok && now.Sub(p.since) < c.window {
 		p.count++ // coalesce: identical tuple inside the window
 		return nil
@@ -85,9 +110,22 @@ func (c *Coalescer) Record(t QueryTuple) []AuditRecord {
 	if ok {
 		// The window has closed: emit the previous run's line (with its count).
 		out = append(out, c.line(p))
+		c.remove(t)
 	}
 	c.pend[t] = &pendingQuery{tuple: t, count: 1, since: now}
+	if countsAsRefused(t) {
+		c.refused++
+	}
 	return out
+}
+
+func countsAsRefused(t QueryTuple) bool { return t.Reason != "" && t != overLimit }
+
+func (c *Coalescer) remove(t QueryTuple) {
+	delete(c.pend, t)
+	if countsAsRefused(t) {
+		c.refused--
+	}
 }
 
 // Flush emits any pending lines (the forwarder calls it on shutdown). It is
@@ -99,7 +137,7 @@ func (c *Coalescer) Flush() []AuditRecord {
 	var out []AuditRecord
 	for _, p := range c.pend {
 		out = append(out, c.line(p))
-		delete(c.pend, p.tuple)
+		c.remove(p.tuple)
 	}
 	return out
 }
@@ -115,7 +153,7 @@ func (c *Coalescer) Sweep() []AuditRecord {
 	for t, p := range c.pend {
 		if now.Sub(p.since) >= c.window {
 			out = append(out, c.line(p))
-			delete(c.pend, t)
+			c.remove(t)
 		}
 	}
 	return out
@@ -131,6 +169,11 @@ func (c *Coalescer) line(p *pendingQuery) AuditRecord {
 	if p.tuple.Answers != "" {
 		detail += " answers=" + p.tuple.Answers
 	}
+	verdict := ""
+	if p.tuple.Reason != "" {
+		verdict = VerdictBlocked
+		detail += " reason=" + p.tuple.Reason
+	}
 	if p.tuple.From != "" {
 		detail += " from=" + p.tuple.From
 	}
@@ -138,10 +181,11 @@ func (c *Coalescer) line(p *pendingQuery) AuditRecord {
 		detail += fmt.Sprintf(" count=%d", p.count)
 	}
 	return AuditRecord{
-		Time:   p.since.UTC().Format(time.RFC3339),
-		Action: ActionQuery,
-		Target: p.tuple.Name,
-		Source: Source,
-		Detail: detail,
+		Time:    p.since.UTC().Format(time.RFC3339),
+		Action:  ActionQuery,
+		Target:  p.tuple.Name,
+		Verdict: verdict,
+		Source:  Source,
+		Detail:  detail,
 	}
 }

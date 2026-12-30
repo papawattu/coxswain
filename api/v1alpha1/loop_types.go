@@ -1149,7 +1149,7 @@ type LoopSpec struct {
 
 	// checkpoints selects the checkpoint policy (D59, PLAN-BETA B1). An
 	// empty value reads as BestEffort (the CRD default): after each
-	// successful verify the operator takes a VolumeSnapshot of the workspace
+	// verify, passed or failed, the operator takes a VolumeSnapshot of the workspace
 	// PVC named checkpoint-<loop>-iter-<N> when the cluster can, and
 	// otherwise sets CheckpointsAvailable=False and carries on with the A2
 	// PVC-resume. Required makes checkpoints mandatory: without a
@@ -2075,6 +2075,14 @@ const (
 	// (I279): the operator stops the sandbox then, so the condition no longer
 	// applies. Surfacing only: the sandbox already fails closed.
 	SandboxFenceNotReadyCondition = "SandboxFenceNotReady"
+	// SandboxEnforcementNotProvenCondition (ADR-0017) is True while the agent is
+	// held because nothing showed that KubeArmor enforces the exec and files lists
+	// of the policy on its container. Reason NoRefusal: the runner tried until its
+	// limit, and the kubelet starts it again. Reason ProofPathAllowed: a list allows
+	// the path that the runner tries, so there can be no proof. It returns to False
+	// with reason Proven, PodGone (the pod is gone or replaced), PolicyChanged, or
+	// SandboxStopped (the Loop is Paused or terminal). It does not fail the Loop.
+	SandboxEnforcementNotProvenCondition = "SandboxEnforcementNotProven"
 
 	// WorkspaceCloneFailedCondition (I284 / D146 (a)) signals that the clone
 	// Job (<loop>-clone) — which runs the FIRST git clone of the workspace
@@ -2182,8 +2190,8 @@ const (
 	// CheckpointsAvailableCondition (B1, D59) records whether volume-snapshot
 	// checkpoints are possible for this Loop. True + reason Available = the
 	// VolumeSnapshot CRD exists and the workspace PVC's CSI driver has a
-	// VolumeSnapshotClass (checkpoints are taken after each successful
-	// verify). False + a named reason (VolumeSnapshotCRDMissing / NoSnapshotClassForDriver,
+	// VolumeSnapshotClass (checkpoints are taken after each verify,
+	// passed or failed). False + a named reason (VolumeSnapshotCRDMissing / NoSnapshotClassForDriver,
 	// or SnapshotCreateFailed) = checkpoints are NOT being taken; the Loop
 	// carries on with the A2 PVC-resume under BestEffort (a VISIBLE fallback,
 	// I90), while under Required the Loop is already terminal

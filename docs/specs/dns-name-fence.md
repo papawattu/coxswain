@@ -1,6 +1,7 @@
 # Spec: the DNS forwarder refuses names that are not allowed
 
-**Status:** proposed, 2026-12-29 (product-owner). Priority P1.
+**Status:** accepted: T-204, #784, `3155ef9`, on `main` and not in a release yet.
+Priority P1. Left: two missing specs (T-217), and criterion 15 with the release.
 **Origin:** T-173 (evidence in `.samples/t173/0-dns.txt` and `.samples/t173/0-dns/`).
 **Changes:** `docs/I284B-DNS-FORWARDER.md` ("The forwarder RECORDS; it never blocks") and ADR-0007.
 

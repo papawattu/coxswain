@@ -76,6 +76,11 @@ $ kubectl --context kind-ref -n <run-ns> get all,pvc,secret
 $ kubectl --context kind-ref delete ns <run-ns>
 ```
 
+If the Loop opened no PR (no `Delivered` condition, or `DeliveryFailed`),
+the verified commit lives only on the workspace volume: save it BEFORE
+deleting the namespace (copy it out of the sandbox pod, or snapshot it).
+`kubectl delete ns` destroys the workspace (T-199).
+
 The operator on kind-ref is left at a build of `main`, said in the
 report.
 
@@ -166,8 +171,15 @@ fill every `<...>` placeholder, the goal, the repo and the ref.
   not add allow rules to the fence: policies are additive, so a fence
   rule only widens what the operator's policies allow (§2, guardrail 4).
 - On kind-ref, remove the `target: homelab` label.
+- The sample sets `spec.delivery: mode: PullRequest, draft: true` (T-199):
+  the Loop delivers the verified commit as a draft PR. The CRD default is
+  `None` — with `None` the Loop Succeeds, opens no PR, and the verified
+  commit survives only on the workspace volume the cleanup deletes. Keep
+  it.
 - The checks are the goal's own test command and a smoke check, not coxswain's
-  lint.
+  lint. Each check is ONE command: a `||` chain can hide a failed test,
+  and a tool the verify image lacks turns a test failure into a confusing
+  exit 127 (T-199).
 - The sample's RoleBinding lets the operator read this namespace's Secrets. It
   names the ClusterRole that `install.yaml` creates. This command must find it:
 

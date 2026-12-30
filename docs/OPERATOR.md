@@ -1202,12 +1202,15 @@ default. The install steps in [QUICKSTART.md](QUICKSTART.md) set `block`.
 
 **The operator checks this on every pass of an enforcing Loop** (T-216). It reads
 the two annotations of the Loop's namespace and the `kubearmor-config` ConfigMap
-in the KubeArmor agent namespace. If either does not say `block`, the Loop is held
-with `PolicyEnforced=False` and a reason that names the policy and the list:
-`NamespaceNotTracked` (the namespace is in `spec.untrackedNs`),
-`PostureNotBlocking` (an annotation or the ConfigMap is not `block`, or only one
-of the two annotations is set), or `PostureUnknown` (a read fails, or the
-operator has no right to read). A Loop held for its posture spends no sandbox
+in the KubeArmor agent namespace. Each posture is read the way KubeArmor reads it
+(T-230): the namespace annotation when one is set, else the cluster setting for
+that posture. Only the postures a policy's lists need count: a posture none of
+the lists needs cannot hold a Loop. If a needed posture does not say `block`,
+the Loop is held with `PolicyEnforced=False` and a reason that names the policy
+and the list: `NamespaceNotTracked` (the namespace is in `spec.untrackedNs`),
+`PostureNotBlocking` (a needed posture is not `block`), or `PostureUnknown` (a
+read fails, or the operator has no right to read). A Loop held for its posture
+spends no sandbox
 attempt and no active time. A temporary read failure does not stop a running agent
 at once: the Loop is held only after a full minute of failed
 reads. A read the cluster refuses, such as `Forbidden`, holds
@@ -1225,7 +1228,9 @@ kubectl -n kubearmor get cm kubearmor-config -o jsonpath='{.data.defaultFilePost
 
 Look also at the namespaces of your Loops. The annotations
 `kubearmor-file-posture` and `kubearmor-network-posture` on a namespace replace
-the setting of the cluster there.
+the setting of the cluster there, one posture at a time (T-230): the network
+annotation replaces the network setting, the file annotation the file setting, and
+a posture with no annotation falls back to the cluster setting.
 
 To correct the setting:
 

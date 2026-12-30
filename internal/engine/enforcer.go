@@ -104,8 +104,9 @@ const (
 	// posture says.
 	ReasonNamespaceNotTracked = "NamespaceNotTracked"
 	// ReasonPostureNotBlocking: a posture value an enforcing list needs is not
-	// "block" (an annotation or the ConfigMap), or only one of the two
-	// namespace annotations is set.
+	// "block" — the namespace annotation when it is set, else the cluster
+	// ConfigMap value (T-230: KubeArmor reads each posture on its own,
+	// kubeUpdate.go validateDefaultPosture).
 	ReasonPostureNotBlocking = "PostureNotBlocking"
 	// ReasonPostureUnknown: the operator could not read the posture (the
 	// ConfigMap is absent, the read is forbidden, a read fails before the

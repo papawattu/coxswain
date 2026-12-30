@@ -183,20 +183,51 @@ var _ = Describe("T-216: the posture hold", func() {
 		// The values are case-insensitive.
 		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "BLOCK", "kubearmor-network-posture": "Block"})
 		l.expectRuns(l.pass())
-		// An audit file posture holds even with the cluster ConfigMap at block.
+		// T-230: the file posture counts only when a policy carries a file list.
+		// The default policy does not, so an audit file annotation does not hold
+		// (the network annotation block satisfies the network posture).
 		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "audit", "kubearmor-network-posture": "block"})
-		expectHeldPosture(l, l.pass(), engine.ReasonPostureNotBlocking)
-		// So does an audit network posture.
+		l.expectRuns(l.pass())
+		// An audit network posture holds.
 		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "block", "kubearmor-network-posture": "audit"})
 		expectHeldPosture(l, l.pass(), engine.ReasonPostureNotBlocking)
-		// Only one of the two set holds: KubeArmor needs both.
+		// T-230: one annotation set — the unset posture falls back to its own
+		// cluster value (KubeArmor v1.7.5 validateDefaultPosture reads each
+		// posture on its own). The network annotation is unset and the cluster
+		// network posture is audit, so the Loop holds and the message names the
+		// cluster value.
 		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "block"})
 		loop := l.pass()
 		expectHeldPosture(l, loop, engine.ReasonPostureNotBlocking)
-		Expect(findCondition(loop, PolicyEnforcedCondition).Message).To(ContainSubstring("only one of the two posture annotations"))
+		Expect(findCondition(loop, PolicyEnforcedCondition).Message).To(ContainSubstring("defaultNetworkPosture"))
 		// An unknown word holds.
 		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "block", "kubearmor-network-posture": "permissive"})
 		expectHeldPosture(l, l.pass(), engine.ReasonPostureNotBlocking)
+	})
+
+	It("(3b) T-230: one annotation plus a block cluster runs the Loop; an unneeded posture never holds", func() {
+		l := newT212Loop() // the harness seeds block/block
+		// QA case D (.samples/t216/qa/run-D.txt, build 65c0285): only the file
+		// annotation is set, the cluster is block/block. The network annotation
+		// is unset, so the network posture falls back to the cluster's block and
+		// the lists are enforced (KubeArmor v1.7.5 validateDefaultPosture).
+		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "block"})
+		l.expectRuns(l.pass())
+		// Criterion 5: the file posture counts only when a policy carries a file
+		// list. The default policy does not, so an audit file annotation cannot
+		// hold the Loop whatever the network posture is.
+		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "audit"})
+		l.expectRuns(l.pass())
+		// With a file list the file posture counts: an audit file annotation
+		// holds, and the message names it.
+		withFiles(l)
+		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "audit", "kubearmor-network-posture": "block"})
+		loop := l.pass()
+		expectHeldPosture(l, loop, engine.ReasonPostureNotBlocking)
+		Expect(findCondition(loop, PolicyEnforcedCondition).Message).To(ContainSubstring("kubearmor-file-posture"))
+		// Both annotations block: the lists are enforced.
+		setLoopAnnotations(l, map[string]string{"kubearmor-file-posture": "block", "kubearmor-network-posture": "block"})
+		l.expectRuns(l.pass())
 	})
 
 	It("(4) a ConfigMap named kubearmor-config in another namespace does not count", func() {

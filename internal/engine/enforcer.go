@@ -144,6 +144,8 @@ type PostureEpisodeState struct {
 	FailedRead string
 	Err        string
 	// Message is the condition/Event message for the posture reason Enforcing()
-	// reported. It is empty when the posture holds.
+	// reported (PostureNotBlocking, PostureUnknown, NamespaceNotTracked). It is
+	// SET when the sandbox is held and EMPTY when the posture is tolerated
+	// (within the grace minute) or no posture is needed.
 	Message string
 }

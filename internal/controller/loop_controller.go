@@ -336,6 +336,16 @@ type LoopReconciler struct {
 	// resolved policy, and how far a finished Loop's summary is settled.
 	learnStates sync.Map
 
+	// postureReadFailedEvents (T-216) holds the last PostureReadFailed Event seq
+	// emitted per Loop (namespace/name). The enforcer's posture episode bumps
+	// its seq for each new read-failure episode; the Event fires once per
+	// episode, not once per 15 s retry (reviewer 36687d7f74 point 1). A good
+	// read closes the episode; a later failure opens a new one with a new seq
+	// and a new Event. Process-wide in-memory (lost on an operator restart,
+	// which re-emits once for the episode that is open — consistent with the
+	// episode state itself, which is also operator memory).
+	postureReadFailedEvents sync.Map
+
 	// RESTMapper is the manager's dynamic RESTMapper (SetupWithManager wires
 	// mgr.GetRESTMapper()). It is the source of truth for "is the CRD for
 	// this type installed?" (I88): the VolumeSnapshot watch is registered
@@ -751,6 +761,12 @@ type LoopReconciler struct {
 // the verbs the code uses: Get (idempotency + foreign guard), Create (ensure),
 // Update (facts changed), Delete (cleanup when delivery is no longer expected).
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;delete
+// T-216: the posture check reads the Loop's Namespace object to see the
+// kubearmor-file-posture / kubearmor-network-posture annotations (the
+// namespace-level posture override, PLAN section 2 rule 2). Only get is
+// needed: the read is a per-reconcile Get through the uncached apiReader, so
+// nothing needs a cache watch (the same shape as the A1 nodes read above).
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // P5b: the operator ensures the memory-writer Job's dedicated ServiceAccount
 // in the Loop's namespace (ensureMemoryWriterServiceAccount — the Job runs in
 // the Loop's namespace, but the install's SA is in the operator's namespace;
@@ -1942,6 +1958,69 @@ func (r *LoopReconciler) enforcementStatus(ctx context.Context, loop *coxv1alpha
 	}
 	return r.Enforcer.Enforcing(ctx, loop)
 }
+
+// postureHoldMessage builds the PolicyEnforced condition message for a posture
+// reason (T-216). The message comes from the enforcer's posture episode (it
+// carries the repair command, the failure duration and the last confirmed
+// posture); the fallback names the reason for an enforcer that does not
+// implement PostureReporter.
+func (r *LoopReconciler) postureHoldMessage(loop *coxv1alpha1.Loop, rs string) string {
+	if r.Enforcer != nil {
+		if rep, ok := r.Enforcer.(engine.PostureReporter); ok {
+			if state := rep.PostureEpisode(loop); state.Message != "" {
+				return state.Message
+			}
+		}
+	}
+	return "the Loop's KubeArmor posture does not enforce its lists (" + rs + "); sandbox held Suspended (D30 fail-closed)"
+}
+
+// postureReadFailedEvent emits the PostureReadFailed Warning Event for the
+// Loop's open posture-read-failure episode (T-216, reviewer 36687d7f74 point
+// 1). One Event per episode (the enforcer's episode seq), NOT one per 15 s
+// retry: the Event fires when a new episode opens and is suppressed while the
+// same episode stays open. A good read closes the episode; a later failure
+// opens a new one (a new seq) and a new Event. The Event is emitted during
+// the grace minute too (Enforcing() tolerates the read then, but the operator
+// must still surface the failure).
+func (r *LoopReconciler) postureReadFailedEvent(ctx context.Context, loop *coxv1alpha1.Loop) {
+	if r.Enforcer == nil || r.Recorder == nil {
+		return
+	}
+	rep, ok := r.Enforcer.(engine.PostureReporter)
+	if !ok {
+		return
+	}
+	state := rep.PostureEpisode(loop)
+	if !state.Failing {
+		return
+	}
+	key := loop.Namespace + "/" + loop.Name
+	if last, loaded := r.postureReadFailedEvents.Load(key); loaded {
+		if seq, isSeq := last.(int64); isSeq && seq == state.Seq {
+			return // this episode already got its Event
+		}
+	}
+	r.postureReadFailedEvents.Store(key, state.Seq)
+	r.Recorder.Eventf(loop, corev1.EventTypeWarning, "PostureReadFailed", "%s", postureReadFailedMessage(state))
+}
+
+// postureReadFailedMessage builds the PostureReadFailed Event message: the
+// read that failed, the error, the last confirmed posture and its time, and
+// the retry plan (PLAN section 2, visibility during the grace minute).
+func postureReadFailedMessage(state engine.PostureEpisodeState) string {
+	lastGoodText := "the posture has never been confirmed"
+	if !state.LastGood.IsZero() {
+		lastGoodText = fmt.Sprintf("the last confirmed posture was %s at %s", state.LastPosture, state.LastGood.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("the posture read (%s) failed (%s); %s; the operator retries every %s and will report PostureUnknown after a full minute of failure",
+		state.FailedRead, state.Err, lastGoodText, postureRetryPaceText)
+}
+
+// postureRetryPaceText names the retry cadence in the PostureReadFailed Event
+// (the enforcer's postureRetryPace is a time.Duration; the Event text reads it
+// as "15s").
+const postureRetryPaceText = "15s"
 
 // enforcementDisabledMessage is the NetworkEnforced message for the
 // --allow-unenforced-network escape hatch (D38): the Loop runs, but the fence
@@ -6212,6 +6291,13 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 			msg = "the KubeArmorPolicy CRD is not installed (or the engine read failed); the sandbox is held Suspended (D30 fail-closed); install KubeArmor or set --allow-unenforced"
 		case engine.ReasonKubeArmorRestarted:
 			msg = kubeArmorRestartedMessage
+		case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
+			// T-216: the KubeArmor posture gates PolicyEnforced. The message comes
+			// from the enforcer's posture episode (it carries the repair command,
+			// the failure duration and the last confirmed posture); the fallback
+			// names the reason for an enforcer that does not implement
+			// PostureReporter.
+			msg = r.postureHoldMessage(loop, rs)
 		default:
 			msg = "engine not enforcing the Loop policy (" + rs + "); sandbox held Suspended (D30 fail-closed)"
 		}
@@ -6247,6 +6333,11 @@ func (r *LoopReconciler) applyEffectivePolicyAndConditions(ctx context.Context, 
 			r.Recorder.Eventf(loop, corev1.EventTypeWarning, kubeArmorRestartedEventReason, "%s", msg)
 		}
 	}
+	// T-216: the PostureReadFailed Event (visibility during the grace minute).
+	// One Event per read-failure episode, not one per retry. Read from the
+	// enforcer's episode state (operator memory); fires even while Enforcing()
+	// tolerates the read (the condition stays True in the grace minute).
+	r.postureReadFailedEvent(ctx, loop)
 	r.recordAuditOnlyIgnored(loop, effective.AuditOnlyIgnored)
 	// D38: the NetworkEnforced condition (network layer, analogous to
 	// PolicyEnforced). The escape hatch is AllowUnenforcedNetwork (separate

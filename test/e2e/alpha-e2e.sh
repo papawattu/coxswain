@@ -145,9 +145,6 @@ TS="$(date +%s)"
 EVIDENCE="$ROOT/.samples/alpha-e2e-$TS"
 mkdir -p "$EVIDENCE"
 export EVIDENCE
-# The kubectl context to restore on exit (set by the karmor step); empty until
-# the script switches the context for KubeArmor. The ERR trap restores it.
-PREV_CTX=""
 log() { printf '\033[1;34m[a6 %s]\033[0m %s\n' "${1:-run}" "${@:2}"; }
 die() { printf '\033[1;31m[a6 FATAL]\033[0m %s\n' "$*" >&2; exit 1; }
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -166,7 +163,7 @@ command -v curl >/dev/null || die "curl not on PATH"
 
 # The script's own stdout is evidence (I76): every claim cites a run.log line.
 exec >"$EVIDENCE/run.log" 2>&1
-trap 'echo "[a6] FATAL at $(utc): see $EVIDENCE/run.log"; [ -n "$PREV_CTX" ] && kubectl config use-context "$PREV_CTX" >/dev/null 2>&1 || true; exit 1' ERR
+trap 'echo "[a6] FATAL at $(utc): see $EVIDENCE/run.log"; exit 1' ERR
 
 k() { kubectl --context "$CTX" -n "$NS" "$@"; }
 kc() { kubectl --context "$CTX" "$@"; }

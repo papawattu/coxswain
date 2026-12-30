@@ -174,6 +174,22 @@ var _ = Describe("C1: sandbox pod hardening + spec.agent (ADR-0006)", func() {
 		Expect(envByName["GOMODCACHE"]).To(Equal("/tmp/go-mod"),
 			"GOMODCACHE must live on the tmpSizeLimit-sized /tmp, not the 350Mi scratch (HOME)")
 
+		// T-222: GOPATH must live on /tmp too. Go keeps the checksum database
+		// under $GOPATH/pkg/sumdb; the image's GOPATH is /go, which does not
+		// exist and the root filesystem is read-only (readOnlyRootFilesystem),
+		// so `go mod download` of a module whose hash is not in go.sum fails
+		// ("open /go/pkg/sumdb/sum.golang.org/latest: no such file or
+		// directory" — homelab v0.3.11, Loop dt,
+		// .samples/dogfood-dt-20261229-224548/probe-agent.txt). The verify
+		// Job already sets GOPATH=/tmp/gopath (loop_verify_job.go); the agent
+		// must match or the agent and the check differ. Not operator-reserved
+		// like COX_*: a Loop-provided GOPATH (spec.agent.env) is appended
+		// after this and wins, the same last-wins semantics GOCACHE/GOMODCACHE
+		// have. Mutation: drop the operator env var — this assertion FAILS.
+		By("pointing GOPATH at the sized /tmp emptyDir (T-222)")
+		Expect(envByName["GOPATH"]).To(Equal("/tmp/gopath"),
+			"GOPATH must live on the tmpSizeLimit-sized /tmp: the image's /go does not exist and the root FS is read-only, so the sumdb write fails (T-222)")
+
 		// T-223: git must trust the /workspace repo from the agent's own
 		// shell. The workspace volume's mount point is root-owned (the clone
 		// init container runs as root) while the agent runs as 65532, so

@@ -71,10 +71,17 @@ func TestDecidePostureAnnotations(t *testing.T) {
 	}{
 		{"both block", map[string]string{annKeyFilePosture: "block", annKeyNetworkPosture: "block"}, false},
 		{"both BLOCK case-insensitive", map[string]string{annKeyFilePosture: "BLOCK", annKeyNetworkPosture: "Block"}, false},
-		{"only file annotation", map[string]string{annKeyFilePosture: "block"}, true},
+		// T-230: the file annotation alone satisfies the file posture (the
+		// annotation wins over the cluster audit), and the network posture does
+		// not count for a policy with no DNS list, so the Loop runs.
+		{"only file annotation", map[string]string{annKeyFilePosture: "block"}, false},
+		// The file posture is needed and its annotation is unset: it falls back
+		// to the cluster's audit, so the Loop holds (T-230 per-posture fallback).
 		{"only network annotation", map[string]string{annKeyNetworkPosture: "block"}, true},
 		{"file audit", map[string]string{annKeyFilePosture: "audit", annKeyNetworkPosture: "block"}, true},
-		{"network audit", map[string]string{annKeyFilePosture: "block", annKeyNetworkPosture: "audit"}, true},
+		// T-230: the network posture does not count for a policy with no DNS
+		// list, whatever its annotation says.
+		{"network audit", map[string]string{annKeyFilePosture: "block", annKeyNetworkPosture: "audit"}, false},
 		{"unknown word", map[string]string{annKeyFilePosture: "audit", annKeyNetworkPosture: "permissive"}, true},
 	}
 	for _, tc := range cases {
@@ -87,6 +94,79 @@ func TestDecidePostureAnnotations(t *testing.T) {
 				t.Fatalf("expected no hold, got %q (msg=%q)", got.Reason, got.Message)
 			}
 		})
+	}
+}
+
+// TestDecidePostureAnnotationFallbackT230 pins the T-230 fix: the annotation
+// branch reads each posture on its own, as KubeArmor v1.7.5 does
+// (KubeArmor/core/kubeUpdate.go validateDefaultPosture: the namespace
+// annotation when it is set, case-insensitive, else that posture's cluster
+// default, case-sensitive). A posture only holds the Loop when a policy list
+// needs it (PLAN §2 rule 4).
+func TestDecidePostureAnnotationFallbackT230(t *testing.T) {
+	auditCM := map[string]string{cmKeyFilePosture: "audit", cmKeyNetworkPosture: "audit"}
+	bothLists := []posturePolicyList{execFilesPolicy, dnsPolicy}
+	cases := []struct {
+		name        string
+		cm          map[string]string
+		annotations map[string]string
+		policies    []posturePolicyList
+		wantHold    bool
+	}{
+		// QA case D (.samples/t216/qa/run-D.txt, build 65c0285): the file
+		// annotation is set, the network one is not, the cluster is block/block.
+		// The network posture falls back to the cluster's block: the Loop runs.
+		{"qa case D", blockCM, map[string]string{annKeyFilePosture: "block"}, []posturePolicyList{dnsPolicy}, false},
+		{"qa case D with a file list too", blockCM, map[string]string{annKeyFilePosture: "block"}, bothLists, false},
+		// The fallback is the cluster value: not block there, the Loop holds.
+		{"unset annotation falls back to an audit cluster value", auditCM, map[string]string{annKeyFilePosture: "block"}, bothLists, true},
+		// A set annotation that is not block holds on its own posture.
+		{"set annotation not block", blockCM, map[string]string{annKeyFilePosture: "audit", annKeyNetworkPosture: "block"}, []posturePolicyList{execFilesPolicy}, true},
+		// Criterion 5: a posture none of the lists needs does not hold the Loop,
+		// whatever the annotation says.
+		{"unneeded file annotation does not hold", blockCM, map[string]string{annKeyFilePosture: "audit"}, []posturePolicyList{dnsPolicy}, false},
+		{"unneeded network annotation does not hold", blockCM, map[string]string{annKeyNetworkPosture: "audit"}, []posturePolicyList{execFilesPolicy}, false},
+		// Both annotations block override an audit cluster.
+		{"both annotations block override an audit cluster", auditCM, map[string]string{annKeyFilePosture: "block", annKeyNetworkPosture: "block"}, bothLists, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decidePosture(tc.cm, tc.annotations, []string{"kube-system"}, "tenant-a", "kubearmor", tc.policies)
+			if tc.wantHold && got.Reason != ReasonPostureNotBlocking {
+				t.Fatalf("expected a hold (%s), got %q", ReasonPostureNotBlocking, got.Reason)
+			}
+			if !tc.wantHold && got.Reason != "" {
+				t.Fatalf("expected no hold, got %q (msg=%q)", got.Reason, got.Message)
+			}
+		})
+	}
+}
+
+// TestDecidePostureAnnotationMessagesT230 pins the two T-230 hold messages:
+// they name the posture and its source (the annotation or the cluster value),
+// carry "would not be enforced" and the repair command (PO condition 9).
+func TestDecidePostureAnnotationMessagesT230(t *testing.T) {
+	auditCM := map[string]string{cmKeyFilePosture: "audit", cmKeyNetworkPosture: "audit"}
+	// Unset annotation, cluster not block: name the annotation key, the cluster
+	// key and its value, the policy and list that need it.
+	got := decidePosture(auditCM, map[string]string{annKeyFilePosture: "block"}, []string{"kube-system"}, "tenant-a", "kubearmor", []posturePolicyList{dnsPolicy})
+	if got.Reason != ReasonPostureNotBlocking {
+		t.Fatalf("expected %s, got %q", ReasonPostureNotBlocking, got.Reason)
+	}
+	for _, want := range []string{annKeyNetworkPosture, cmKeyNetworkPosture, "audit", "would not be enforced", "kubectl", "egress-proxy", "DNS"} {
+		if !strings.Contains(got.Message, want) {
+			t.Fatalf("message %q must name %q", got.Message, want)
+		}
+	}
+	// Set annotation not block: name the annotation key and its value.
+	got = decidePosture(blockCM, map[string]string{annKeyFilePosture: "audit", annKeyNetworkPosture: "block"}, []string{"kube-system"}, "tenant-a", "kubearmor", []posturePolicyList{execFilesPolicy})
+	if got.Reason != ReasonPostureNotBlocking {
+		t.Fatalf("expected %s, got %q", ReasonPostureNotBlocking, got.Reason)
+	}
+	for _, want := range []string{annKeyFilePosture, "audit", "would not be enforced", "kubectl", "agent", "exec"} {
+		if !strings.Contains(got.Message, want) {
+			t.Fatalf("message %q must name %q", got.Message, want)
+		}
 	}
 }
 

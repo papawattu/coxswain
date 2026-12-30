@@ -6172,6 +6172,25 @@ func priorPolicyEnforced(loop *coxv1alpha1.Loop) (metav1.ConditionStatus, string
 	return "", ""
 }
 
+// postureHoldActive reports whether the Loop is held because its KubeArmor
+// posture does not enforce its lists (T-216): the PolicyEnforced condition is
+// False with a posture reason. While held the Loop spends no active time and no
+// maxWallClock (reviewer point 2 / PO condition 7); the budget step reads this
+// to stop the wall clock the D79(b) way (adds nothing, keeps the stamp fresh,
+// so the hold is never counted once the posture clears). Attempts need no code:
+// a posture-held Loop starts no sandbox pod, so infraAttempts never moves.
+func postureHoldActive(loop *coxv1alpha1.Loop) bool {
+	status, reason := priorPolicyEnforced(loop)
+	if status != metav1.ConditionFalse {
+		return false
+	}
+	switch reason {
+	case engine.ReasonNamespaceNotTracked, engine.ReasonPostureNotBlocking, engine.ReasonPostureUnknown:
+		return true
+	}
+	return false
+}
+
 // recordAuditOnlyIgnored is D108 (P6b): a Loop that references an enforcing
 // policy AND auditOnly policies enforces the union; the ignored auditOnly
 // names are recorded in status.policy, with one Warning Event each time the

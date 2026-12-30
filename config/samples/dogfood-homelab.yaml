@@ -231,7 +231,7 @@ spec:
     # not only the load balancer's address.
     modelEndpoint: <MODEL-HOST:PORT> # e.g. 192.168.1.20:8000 or a Service name
     endpointSecretRef: model-endpoint-key # Secret in <RUN-NAMESPACE>
-    model: <MODEL> # e.g. qwen3.8-27b
+    model: <MODEL> # e.g. qwen4-35b-a3b-pool
     # A0.2 step 4 (T-26): 4Gi scratch, proven by the probe.
     tmpSizeLimit: 4Gi
   loop:

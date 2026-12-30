@@ -538,7 +538,7 @@ create_loop_wait_pvc() { # create_loop_wait_pvc <loop-name>; stdin: Loop YAML
 
 # The common Loop spec body (the workspace + the agent + the runner image).
 # $1 = the gitea repo, $2 = the acceptance check, $3 = the model endpoint,
-# $4 = the model name (the real vLLM serves 'qwen3.8-27b'; the stub ignores
+# $4 = the model name (the real vLLM serves 'qwen4-35b-a3b-pool'; the stub ignores
 # it but the runner sends spec.agent.model verbatim).
 loop_yaml() {
   cat <<EOF
@@ -856,7 +856,7 @@ spec:
     - "$PASS_CHECK"
   agent:
     image: $RUNNER_IMG
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
     endpointSecretRef: p2h-model-creds
     modelEndpoint: $REAL_VLLM
   loop:

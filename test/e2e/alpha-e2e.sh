@@ -10,7 +10,7 @@
 # recreated (ADR-0007 F2), and the KubeArmor agent already running is NOT
 # re-started. The operator is UPGRADED in place by kubectl apply of the
 # RELEASED v0.1.0-alpha.3 install.yaml (no manual RBAC). The model is the
-# REAL vLLM (192.168.1.20:8000, qwen3.8-27b): a pod curl in THIS cluster
+# REAL vLLM (192.168.1.20:8000, qwen4-35b-a3b-pool): a pod curl in THIS cluster
 # proves reachability before any Loop is applied; an unreachable endpoint is
 # a hard STOP with the failing curl pasted (no silent stub fallback). The
 # escape hatch --allow-unenforced-network is applied ONLY and labelled as
@@ -123,7 +123,7 @@ REPO_HOST="github.com"
 # before any Loop is applied; an unreachable endpoint is a hard STOP (the
 # failing curl is kept), NOT a silent switch to the stub.
 VLLM_ENDPOINT="${VLLM_ENDPOINT:-192.168.1.20:8000}"
-VLLM_MODEL="${VLLM_MODEL:-qwen3.8-27b}"
+VLLM_MODEL="${VLLM_MODEL:-qwen4-35b-a3b-pool}"
 # The in-cluster stub model. The owner's A6 re-run has NO stub fallback:
 # the model is the real vLLM, and if it is unreachable the run stops with
 # the failing curl (the CHANGES review: don't switch to the stub silently).

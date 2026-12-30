@@ -13,7 +13,7 @@ import { modelBaseUrl, requestModelId } from '../src/model.ts';
 
 const out = new URL('../test/testdata/', import.meta.url);
 const url = `${modelBaseUrl(process.env)}/chat/completions`;
-const model = requestModelId({ model: 'qwen3.8-27b' }, process.env);
+const model = requestModelId({ model: 'qwen4-35b-a3b-pool' }, process.env);
 const tools = [{
   type: 'function' as const,
   function: {

@@ -57,7 +57,7 @@
 #   AGENT_MATRIX_EVID       evidence dir (default ~/agent-matrix-evidence/<tag>)
 #   AGENT_MATRIX_LOG / AGENT_MATRIX_PIDFILE   (default ~/agent-matrix-<tag>.log / .pid)
 #   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default samples)
-#   AGENT_MATRIX_ENDPOINT / AGENT_MATRIX_MODEL   (default 192.168.1.20:8000 / qwen3.8-27b)
+#   AGENT_MATRIX_ENDPOINT / AGENT_MATRIX_MODEL   (default 192.168.1.20:8000 / qwen4-35b-a3b-pool)
 #   AGENT_MATRIX_HARNESSES  (default "pi opencode codex claude-code hermes")
 #   AGENT_MATRIX_AGENTS     agents for L, X and T4 (default "runner" + the harnesses)
 #   AGENT_MATRIX_MEMORY     per-harness memory (default "opencode=1Gi hermes=1Gi")
@@ -708,7 +708,7 @@ mkdir -p "$EVID"
 cd "$CHECKOUT" || { echo "FATAL no checkout $CHECKOUT"; exit 2; }
 K="kubectl --context $CTX"
 NS=${AGENT_MATRIX_NS:-samples}; D=coxswain-system; DEP=deploy/coxswain-controller-manager
-ENDPOINT=${AGENT_MATRIX_ENDPOINT:-192.168.1.20:8000}; MODEL=${AGENT_MATRIX_MODEL:-qwen3.8-27b}
+ENDPOINT=${AGENT_MATRIX_ENDPOINT:-192.168.1.20:8000}; MODEL=${AGENT_MATRIX_MODEL:-qwen4-35b-a3b-pool}
 HARNESSES=${AGENT_MATRIX_HARNESSES:-"pi opencode codex claude-code hermes"}
 AGENTS=${AGENT_MATRIX_AGENTS:-"runner $HARNESSES"}
 MEMORY=${AGENT_MATRIX_MEMORY:-"opencode=1Gi hermes=1Gi"}

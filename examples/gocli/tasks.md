@@ -66,7 +66,7 @@ spec:
     # is deliberately the same — see its header note).
     endpointSecretRef: vllm-no-auth
     modelEndpoint: 192.168.1.20:8000
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
   # No policyRefs (D46, owner decision (c), 2026-10-03): exec fencing
   # applies to the operator-owned proxies, not the agent — the runner's
   # shell tool calls spawn an open-ended set of binaries. The demo runs
@@ -139,7 +139,7 @@ spec:
     # convention as the task-1 checked-in manifest).
     endpointSecretRef: vllm-no-auth
     modelEndpoint: 192.168.1.20:8000
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
   # No policyRefs (D46, owner decision (c)): exec fencing applies to the
   # proxies, not the agent — see the task-1 AgentPolicy note.
 ```

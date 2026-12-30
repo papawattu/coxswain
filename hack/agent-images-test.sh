@@ -48,7 +48,7 @@
 # Usage: hack/agent-images-test.sh [agent ...]   (default: all six)
 # Env: AGENT_IMAGE_PREFIX (local/coxswain/agent-), AGENT_TAG (dev),
 #      PROXY_IMAGE (local/coxswain/main-model-proxy:t2), MODEL_ENDPOINT
-#      (http://192.168.1.20:8000), MODEL (qwen3.8-27b), EVIDENCE (a new dir under
+#      (http://192.168.1.20:8000), MODEL (qwen4-35b-a3b-pool), EVIDENCE (a new dir under
 #      .samples/agent-images/).
 set -u -o pipefail
 
@@ -58,7 +58,7 @@ PREFIX=${AGENT_IMAGE_PREFIX:-local/coxswain/agent-}
 TAG=${AGENT_TAG:-dev}
 PROXY_IMAGE=${PROXY_IMAGE:-local/coxswain/main-model-proxy:t2}
 MODEL_ENDPOINT=${MODEL_ENDPOINT:-http://192.168.1.20:8000}
-MODEL=${MODEL:-qwen3.8-27b}
+MODEL=${MODEL:-qwen4-35b-a3b-pool}
 EVIDENCE=${EVIDENCE:-.samples/agent-images/$(date -u +%Y%m%dT%H%M%SZ)}
 REPO=$(git rev-parse --show-toplevel)
 RUN=t2-$$

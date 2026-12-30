@@ -117,7 +117,7 @@ limitations"). Run the check again afterwards, and record the patch in the
 capture.
 
 **Step 2. Create the namespace, and check the model.** The lab model is
-`qwen3.8-27b` at `192.168.1.20:8000` (the LAN vLLM load balancer over
+`qwen4-35b-a3b-pool` at `192.168.1.20:8000` (the LAN vLLM load balancer over
 pi6/pi8/pve7). Run the probe now. After step 5 the quota rejects a pod that
 declares no CPU or memory.
 

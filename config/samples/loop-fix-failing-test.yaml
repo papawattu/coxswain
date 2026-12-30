@@ -69,6 +69,6 @@ spec:
     # For the dev cluster's vLLM:
     #   endpointSecretRef: vllm-no-auth
     #   modelEndpoint: 192.168.1.20:8000
-    #   model: qwen3.8-27b
+    #   model: qwen4-35b-a3b-pool
   loop:
     maxIterations: 3

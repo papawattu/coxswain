@@ -47,7 +47,7 @@ spec:
     # supplies it (see the header note).
     endpointSecretRef: vllm-no-auth
     modelEndpoint: 192.168.1.20:8000
-    model: qwen3.8-27b
+    model: qwen4-35b-a3b-pool
   # No policyRefs (D46, owner decision (c), 2026-10-03): exec fencing applies
   # to the operator-owned proxies, not the agent — see the task-1
   # AgentPolicy note. The demo runs the default-deny minimum.

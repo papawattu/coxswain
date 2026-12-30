@@ -220,6 +220,9 @@ func applyHealthyPolicySnapshot(loop *coxv1alpha1.Loop, snap alerts.Snapshot) {
 }
 
 const (
+	// noActionTakenSuffix closes every PolicyBlocked message: a blocked action
+	// is a report, never a phase change (Q5), and the message has to say so.
+	noActionTakenSuffix = ". No action is taken: a blocked action never fails or pauses the Loop"
 	// shownTargetMaxBytes is the most a condition message shows of a target,
 	// shownTargetCutMarker included. The agent chooses the target, and the API
 	// server rejects the whole status update when a condition message is longer
@@ -285,7 +288,7 @@ func blockedLowerBoundMessage(snap alerts.Snapshot, reason string) string {
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
 	}
-	msg += ". No action is taken: a blocked action never fails or pauses the Loop"
+	msg += noActionTakenSuffix
 	return msg
 }
 
@@ -315,7 +318,7 @@ func blockedThresholdLowerBoundMessage(snap alerts.Snapshot) string {
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
 	}
-	msg += ". No action is taken: a blocked action never fails or pauses the Loop"
+	msg += noActionTakenSuffix
 	return msg
 }
 
@@ -329,7 +332,7 @@ func blockedThresholdUnknownMessage(snap alerts.Snapshot) string {
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
 	}
-	msg += ". No action is taken: a blocked action never fails or pauses the Loop"
+	msg += noActionTakenSuffix
 	return msg
 }
 
@@ -354,7 +357,7 @@ func blockedUnknownMessage(snap alerts.Snapshot, reason string) string {
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
 	}
-	msg += ". No action is taken: a blocked action never fails or pauses the Loop"
+	msg += noActionTakenSuffix
 	return msg
 }
 

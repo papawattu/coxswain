@@ -237,14 +237,14 @@ func TestReconcileRequeueAfterMemoryWindow(t *testing.T) {
 		{"neither", 0, 0, 0},
 	}
 	for _, tc := range cases {
-		got := r.reconcileRequeueAfter(true, false, false, false, false, tc.budgetRequeue, tc.memoryRequeue, false)
+		got := r.reconcileRequeueAfter(true, false, false, false, false, tc.budgetRequeue, tc.memoryRequeue, false, 0)
 		if got.RequeueAfter != tc.want {
 			t.Errorf("%s: RequeueAfter = %v, want %v", tc.name, got.RequeueAfter, tc.want)
 		}
 	}
 	// The 5s work requeue still wins: pending work is more urgent than a
 	// reminder.
-	got := r.reconcileRequeueAfter(false, true, false, false, false, 0, 4*time.Minute, false)
+	got := r.reconcileRequeueAfter(false, true, false, false, false, 0, 4*time.Minute, false, 0)
 	if got.RequeueAfter != workRequeue {
 		t.Errorf("pending work must keep the 5s requeue, got %v", got.RequeueAfter)
 	}

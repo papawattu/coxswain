@@ -57,6 +57,17 @@ func newT212Loop() *t212Loop {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: l.node, Labels: labels}}
 	Expect(k8sClient.Create(ctx, node)).To(Succeed())
 	DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
+	// The posture check (T-216) reads the cluster posture ConfigMap by name in
+	// the agent namespace; a real KubeArmor install always ships it, so the
+	// harness seeds the production default (file and network posture block)
+	// and the restart specs below test the restart logic, not the posture.
+	Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: engine.KubearmorConfigName, Namespace: l.loop.Namespace},
+		Data: map[string]string{
+			"defaultFilePosture":    "block",
+			"defaultNetworkPosture": "block",
+		},
+	})).To(Succeed())
 	l.enforcer = &engine.KubeArmorEnforcer{Client: k8sClient, ProxyFQDN: ProxyServiceFQDN, EgressProxyFQDN: EgressProxyServiceFQDN,
 		ToolProxyFQDN: ToolProxyServiceFQDN, AgentNamespace: l.loop.Namespace, PoolNodeSelector: pool}
 	l.r.Enforcer = l.enforcer

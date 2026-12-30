@@ -1200,10 +1200,23 @@ KubeArmor has a default posture for files and one for the network. Both must be
 The NetworkPolicy does not depend on this setting. `audit` is KubeArmor's own
 default. The install steps in [QUICKSTART.md](QUICKSTART.md) set `block`.
 
-**The operator does not check this yet.** The Loop shows `PolicyEnforced=True`
-also with `audit`, and it can say that no action was blocked. We measured this on
-one kind cluster with the code of v0.3.11 and KubeArmor v1.7.5 (T-209, T-216).
-Check the setting yourself:
+**The operator checks this on every pass of an enforcing Loop** (T-216). It reads
+the two annotations of the Loop's namespace and the `kubearmor-config` ConfigMap
+in the KubeArmor agent namespace. If either does not say `block`, the Loop is held
+with `PolicyEnforced=False` and a reason that names the policy and the list:
+`NamespaceNotTracked` (the namespace is in `spec.untrackedNs`),
+`PostureNotBlocking` (an annotation or the ConfigMap is not `block`, or only one
+of the two annotations is set), or `PostureUnknown` (a read fails, or the
+operator has no right to read). A Loop held for its posture spends no sandbox
+attempt and no active time. A temporary read failure does not stop a running agent
+at once: the Loop is held only after a full minute of failed
+reads. A read the cluster refuses, such as `Forbidden`, holds
+the Loop at once. A failed read before the sandbox's first start also holds the
+Loop at once: the minute of grace protects a running agent, and before the
+first start nothing is running. While reads keep failing, a Warning event
+`PostureReadFailed` marks each failure episode: one event per episode, not
+one per retry. The operator needs `get` on
+`namespaces` for this check. Check the setting yourself:
 
 ```sh
 kubectl -n kubearmor get cm kubearmor-config -o jsonpath='{.data.defaultFilePosture} {.data.defaultNetworkPosture}{"\n"}'
@@ -1224,9 +1237,13 @@ To correct the setting:
    kubectl -n kubearmor patch kubearmorconfig kubearmorconfig-default --type merge -p '{"spec":{"defaultFilePosture":"block","defaultNetworkPosture":"block"}}'
    ```
 
-   If a namespace has one of the annotations, set both annotations to `block`. Do
-   not only remove them: by its source, KubeArmor can keep the old value until its
-   agent restarts.
+   If a namespace has one of these annotations, set both to `block` there too. Do
+   not only remove an annotation: in our test, KubeArmor kept using the old value
+   for new Loops. This is a known limit: the operator reads "no annotation" and
+   still answers that the cluster setting applies, so it cannot see the namespace,
+   and the check above cannot find it either. For the `exec` and `files` lists the
+   harness proof of enforcement (ADR-0017) is a backstop: the harness does not
+   start until a refusal proves the lists are enforced.
 
    Without a `KubeArmorConfig` the patch command fails. Then change the two values
    where you installed KubeArmor, for example in its Helm values.

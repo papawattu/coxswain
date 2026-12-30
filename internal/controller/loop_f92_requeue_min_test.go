@@ -36,14 +36,14 @@ func TestReconcileRequeueAfterF92TakesTheEarlierWindow(t *testing.T) {
 		{"nothing to wait for", 0, 0, false, 0},
 	}
 	for _, tc := range cases {
-		got := r.reconcileRequeueAfter(true, false, false, false, false, tc.budget, tc.memory, tc.kaptCRDMissing)
+		got := r.reconcileRequeueAfter(true, false, false, false, false, tc.budget, tc.memory, tc.kaptCRDMissing, 0)
 		if got.RequeueAfter != tc.want {
 			t.Errorf("%s: RequeueAfter = %v, want %v", tc.name, got.RequeueAfter, tc.want)
 		}
 	}
 	// The 5s work requeue still wins over every window: pending work is more
 	// urgent than a reminder.
-	if got := r.reconcileRequeueAfter(false, true, false, false, false, 30*time.Second, 0, true); got.RequeueAfter != 5*time.Second {
+	if got := r.reconcileRequeueAfter(false, true, false, false, false, 30*time.Second, 0, true, 0); got.RequeueAfter != 5*time.Second {
 		t.Errorf("pending work must keep the 5s requeue, got %v", got.RequeueAfter)
 	}
 }

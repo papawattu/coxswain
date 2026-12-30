@@ -2932,6 +2932,21 @@ func (r *LoopReconciler) ensureSandbox(ctx context.Context, loop *coxv1alpha1.Lo
 		return 0, dnsErr
 	}
 	if dnsNotReady && !isTerminalPhase(loop.Status.Phase) && !loopPaused(loop) {
+		// T-210: the DNS hold must not blind the other gates. The hold exists so
+		// the forwarder is Ready before the sandbox is (re)built; it is not a
+		// licence to leave a RUNNING agent up while a gate says it should be
+		// suspended. A Loop whose enforcement went away (T-216's class) kept
+		// running for as long as the forwarder stayed not Ready, because the hold
+		// returned before the gate block below. Evaluate the gates every pass and
+		// stop a running sandbox when one is closed; the short requeue still
+		// follows, so a transient not-Ready with every gate open costs nothing
+		// (criterion 3). suspendSandboxIfRunning's error is returned, not swallowed:
+		// a failed suspend must be visible, not silently retried (R26 I90).
+		if r.sandboxSuspendedByGate(ctx, loop) {
+			if err := r.suspendSandboxIfRunning(ctx, loop); err != nil {
+				return 0, err
+			}
+		}
 		return time.Second, nil
 	}
 
@@ -3232,9 +3247,15 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// ADR-0017: a list allows the path that the enforcement proof tries. This is
 	// looked at first, so that another closed gate does not hide the reason.
 	proofPathHeld := r.proofPathHold(ctx, loop)
-	if r.b2RestoreHoldSuspended(loop) {
-		return true
-	}
+	// T-210: evaluate EVERY gate, do not short-circuit. The first closed gate
+	// used to return immediately, so the reasons of the gates behind it were
+	// never surfaced: a Loop held by enforcement also had a model proxy that
+	// never came up, and the user saw only the enforcement reason. The suspend
+	// decision is the OR of the gates; each gate still runs, so each surfaces its
+	// own reason (criterion 4, extending F93a: the clone gate was already moved
+	// last for exactly this reason; this makes it general). Each gate runs in
+	// turn (no || — that would skip the gates behind it); the OR accumulates.
+	suspended := r.b2RestoreHoldSuspended(loop)
 	// B3 (PLAN-BETA / PLAN.md Phase 4): hold the sandbox Suspended while the
 	// Loop is at AwaitingApproval in Manual mode (the plan approval gate's
 	// hold: the runner's one-shot container would otherwise re-run Planning
@@ -3245,7 +3266,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// there. The sandbox is the only pod the runner runs in; the verify Job
 	// is independent and is not relevant at AwaitingApproval.
 	if r.approvalHoldPhase(loop) {
-		return true
+		suspended = true
 	}
 	// D30 (C6b): if the engine is not enforcing and AllowUnenforced is not
 	// set, hold the sandbox Suspended (fail-closed). The D30 gate applies in
@@ -3257,14 +3278,14 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// unenforced (or unverifiable) engine still lets the sandbox run while
 	// the condition records what was observed.
 	if observed, _ := r.enforcementStatus(ctx, loop); !observed && !r.AllowUnenforced {
-		return true
+		suspended = true
 	}
 	// D35a: the proxy pod must be Ready and owned by the Loop. F84: the hold is
 	// SURFACED (condition + one Warning Event on the transition) — the budget
 	// read treats this shape as "no reading yet" (proxy.ErrNotReady), so
 	// BudgetReadingStale cannot fire on a proxy that never comes up.
 	if r.modelProxyHold(ctx, loop) || proofPathHeld {
-		return true
+		suspended = true
 	}
 	// I42b: the egress proxy pod must be Ready and owned by the Loop when the
 	// effective policy has network allows. Same gate pattern as D35a. Fails
@@ -3281,7 +3302,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 		egPod := &corev1.Pod{}
 		errE := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: egressProxyPodName(loop.Name)}, egPod)
 		if errE != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
-			return true
+			suspended = true
 		}
 	}
 	// D41c: the tool proxies must all be Ready and owned by the Loop when the
@@ -3290,7 +3311,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// objects). Fails closed on a transient read error
 	// (toolProxyGatesSuspended returns true), never skips.
 	if r.toolProxyGatesSuspended(ctx, loop) {
-		return true
+		suspended = true
 	}
 	// I42c review P2 (round 3): the NetworkPolicy gate must be
 	// ORDER-INDEPENDENT (ensureSandbox runs before ensureNetworkPolicy, so
@@ -3301,7 +3322,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// them); a real read error FAILS CLOSED (Suspended), consistent with
 	// needsEgressProxy.
 	if foreignNetPols(ctx, r, loop) {
-		return true
+		suspended = true
 	}
 	// F42: the agent NetworkPolicy is the agent's only fence (ingress
 	// deny-all, DNS-only egress). An ABSENT agent netpol holds the sandbox
@@ -3309,7 +3330,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// this the agent would run unfenced until they exist or if the create
 	// fails). Order-independent: it reads the live object.
 	if agentNetPolMissing(ctx, r, loop) {
-		return true
+		suspended = true
 	}
 	// I42f review P2 (round 1): the KubeArmorPolicy gate mirrors the
 	// NetworkPolicy gate above (reviewer: "like NetworkPolicyConflict").
@@ -3322,7 +3343,7 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// objects). Same fail-closed semantics: a real read error holds
 	// Suspended.
 	if foreignKaptPolicies(ctx, r, loop) {
-		return true
+		suspended = true
 	}
 	// D38: the CNI self-test gate (network layer, analogous to the D30 eBPF
 	// gate above). Unknown (no probe result yet; except D142(a), below),
@@ -3355,6 +3376,9 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	// run and surface their conditions (e.g. ModelProxyNotReady — F93a: an
 	// early return here hid the proxy hold behind the clone hold).
 	if r.cloneGateSuspended(ctx, loop) {
+		suspended = true
+	}
+	if suspended {
 		return true
 	}
 	if r.cniPreProbeRunning(ctx, loop) {

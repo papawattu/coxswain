@@ -1,7 +1,7 @@
 {
  "version": 1,
- "base": "qa worktree aw/qa/base @ 9405bc6 on origin/main 457c642 (2026-12-14)",
- "generated": "2026-12-15T00:40Z",
+ "base": "origin/main ce78055 (2026-12-30)",
+ "generated": "2026-12-30T15:50Z",
  "generator": "qa (agent-watch): go list -deps -test (unit paths), go test -json via aw run (seconds), guard/e2e script + Makefile triggers (hand-derived), flake ledger from qa/T-77,T-79,T-83,T-85 plans; shape per aw guide test-strategy",
  "big_change": {
   "paths": [
@@ -50,7 +50,11 @@
   "evil-agent-e2e-selftest",
   "secret-opt-in-test",
   "chart-drift-test",
-  "standard-agent-runtime-test"
+  "standard-agent-runtime-test",
+  "hack-guard-test",
+  "kubearmor-install-test",
+  "test-impact-test",
+  "crd-fixture-test"
  ],
  "units": [
   {
@@ -72,7 +76,9 @@
     "internal/stall/**",
     "internal/tamper/**",
     "internal/toolproxy/**",
-    "pkg/memkey/**"
+    "pkg/handoff/**",
+    "pkg/memkey/**",
+    "pkg/memorywrite/**"
    ],
    "tags": [],
    "seconds": 0.7,
@@ -84,7 +90,8 @@
    "module": "root",
    "paths": [
     "cmd/coxswain-init/**",
-    "internal/initcmds/**"
+    "internal/initcmds/**",
+    "pkg/memkey/**"
    ],
    "tags": [],
    "seconds": 1.5,
@@ -107,9 +114,13 @@
    "kind": "package",
    "module": "root",
    "paths": [
+    "api/v1alpha1/**",
     "cmd/egress-proxy/**",
+    "internal/alerts/**",
+    "internal/dnsforwarder/**",
     "internal/egress/**",
-    "internal/egress/egresstest/**"
+    "internal/egress/egresstest/**",
+    "internal/toolproxy/**"
    ],
    "tags": [],
    "seconds": 17.4,
@@ -134,6 +145,7 @@
    "paths": [
     "cmd/memory-writer/**",
     "pkg/curator/**",
+    "pkg/memkey/**",
     "pkg/memorywrite/**"
    ],
    "tags": [],
@@ -238,6 +250,7 @@
     "internal/stall/**",
     "internal/tamper/**",
     "internal/toolproxy/**",
+    "pkg/handoff/**",
     "pkg/memkey/**",
     "pkg/memorywrite/**"
    ],
@@ -246,8 +259,10 @@
     "flaky",
     "needs-env:KUBEBUILDER_ASSETS"
    ],
-   "seconds": 1461.7,
-   "flaky_rate": 0.0
+   "seconds": 302,
+   "flaky_rate": 0.0,
+   "make": "make controller-specs",
+   "note": "TestControllers runs only through make controller-specs (4 ginkgo processes, T-195). A plain go test of the package runs it in one process and is about 3 times slower. seconds = specs 258/289 + the other tests of the package 45/13 (CI, two runs)."
   },
   {
    "name": "internal/cni",
@@ -321,7 +336,8 @@
    "kind": "package",
    "module": "root",
    "paths": [
-    "internal/initcmds/**"
+    "internal/initcmds/**",
+    "pkg/memkey/**"
    ],
    "tags": [],
    "seconds": 0.1,
@@ -468,6 +484,31 @@
    ],
    "tags": [],
    "seconds": 8.6,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "cmd/handoff-reader",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "cmd/handoff-reader/**",
+    "pkg/handoff/**",
+    "pkg/memorywrite/**"
+   ],
+   "tags": [],
+   "seconds": 0.05,
+   "flaky_rate": 0.0
+  },
+  {
+   "name": "pkg/handoff",
+   "kind": "package",
+   "module": "root",
+   "paths": [
+    "pkg/handoff/**",
+    "pkg/memorywrite/**"
+   ],
+   "tags": [],
+   "seconds": 0.02,
    "flaky_rate": 0.0
   },
   {
@@ -675,6 +716,87 @@
    "flaky_rate": 0.0,
    "protects": "F51b: D38 e2e python probe + assert_blocked blocks, verbatim with stubbed sockets (d38-cni-e2e preflight)",
    "make": "make d38-probe-selftest"
+  },
+  {
+   "name": "hack-guard-test",
+   "kind": "guard",
+   "paths": [
+    "hack/**"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 0.2,
+   "flaky_rate": 0.0,
+   "protects": "I290: the shell guard rejects pkill -f, timeout around go test and long sleeps, and the real hack/ is clean",
+   "make": "make hack-guard-test"
+  },
+  {
+   "name": "kubearmor-install-test",
+   "kind": "guard",
+   "paths": [
+    "hack/install-kubearmor.sh",
+    "hack/kubearmor-install-test.sh",
+    "hack/kind-up-context-check.sh",
+    "config/kubearmor/**",
+    "test/e2e/*.sh",
+    "Makefile"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 6.7,
+   "flaky_rate": 0.0,
+   "protects": "T-208: every KubeArmor install is pinned and has a memory limit (stubbed karmor and kubectl). It also reads docs/QUICKSTART.md, which the scoped diff leaves out",
+   "make": "make kubearmor-install-test"
+  },
+  {
+   "name": "test-impact-test",
+   "kind": "guard",
+   "paths": [
+    "hack/test-impact*.sh",
+    "qa/test-map.json"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 5.8,
+   "flaky_rate": 0.0,
+   "protects": "T-94: the real selector against stubbed git, with expectations pinned from this map",
+   "make": "make test-impact-test"
+  },
+  {
+   "name": "crd-fixture-test",
+   "kind": "guard",
+   "paths": [
+    "hack/crd-fixture-test.sh",
+    "config/crd/bases/**",
+    "internal/controller/testdata/**"
+   ],
+   "tags": [
+    "smoke"
+   ],
+   "seconds": 0.5,
+   "flaky_rate": 0.0,
+   "protects": "T-97: the testdata CRD fixtures match the generated CRDs",
+   "make": "make crd-fixture-test"
+  },
+  {
+   "name": "agent-image-package-test",
+   "kind": "guard",
+   "paths": [
+    "hack/agent-image-package-test.sh",
+    "agents/Dockerfile",
+    "agents/standard-agent/**",
+    "runner/**"
+   ],
+   "tags": [
+    "needs-docker"
+   ],
+   "seconds": 45,
+   "flaky_rate": 0.0,
+   "protects": "T-95: the built standard-agent image ships the coding package, not the hello fixture",
+   "make": "make agent-image-package-test"
   },
   {
    "name": "standard-agent-runtime-test",
@@ -1046,9 +1168,22 @@
     "when": "2026-12-14T~21:30Z",
     "exit": 0,
     "note": "controller suite 1159.5s locally vs 1432.7s in the 4-CPU pod; guards 0.7-8.0s each; js runtime 19s (209 pass + 1 skip)"
+   },
+   {
+    "what": "CI Tests, job test, self-hosted runner, before T-195 (cc5c39b, 48f7eb0, d8aaee0): package internal/controller in one process",
+    "when": "2026-12-30",
+    "exit": 0,
+    "note": "863.1 s, 791.8 s, 841.9 s"
+   },
+   {
+    "what": "CI Tests, job test, self-hosted runner, after T-195 (8a09e73, ce78055): ginkgo run in 4 processes",
+    "when": "2026-12-30",
+    "exit": 0,
+    "note": "288.9 s and 257.6 s, 1363 and 1364 specs passed; the other tests of the package 13.4 s and 44.9 s"
    }
   ],
   "headlines": [
+   "2026-12-30: since T-195 the specs of internal/controller take 258-289 s in 4 processes on CI (792-863 s for the package before). The older headlines below are from 2026-12-14",
    "internal/controller TestControllers (one Ginkgo binary, 446 specs, envtest) = 1432.7s of the 1464s root wall: 97.9% of root test time",
    "everything else in the root module sums to ~31s of test time (slowest: cmd/egress-proxy 17.4s \u2014 real socket timeout tests)",
    "runner = 58.4s, of which ~48s is three real-sleep model-timeout tests",
@@ -1056,8 +1191,8 @@
    "selection math: a change to a leaf package (pkg/*, cmd/*, internal/{tamper,subvert,stall,initcmds,deliverytitle}, images/verify-go, hack/dockerguard) -> its own tests, seconds. A change to anything the controller imports (api/**, internal/proxy, pkg/memkey, ...) -> the controller suite -> ~25 min in the pod. The map cannot beat the suite until TestControllers is split or run with ginkgo parallelism"
   ],
   "tuning": [
-   "ginkgo parallelism: TestControllers is one Ginkgo process; `-ginkgo.parallel` would split specs across N envtest apiservers. Not adopted: 4 apiservers+etcd pairs on the 8GiB pod is memory-risky (T-77 load runs showed envtest memory pressure), and the Makefile must own that knob",
-   "per-spec focus: for a controller change, `-ginkgo.focus=<area>` could cut 25 min to minutes, but file->spec mapping is fragile; needs a builder-side spec-tagging convention (future task)",
+   "ginkgo parallelism: adopted in T-195 (TEST_CONTROLLER_PROCS, default 4). Measured peak 2571 MiB for make test, below the 4 GiB that a CI runner reserves",
+   "per-spec focus: for a controller change, `-ginkgo.focus=<area>` could cut it further, but file->spec mapping is fragile; needs a builder-side spec-tagging convention (future task)",
    "caching: go test caches by inputs; on a warm devbox 26 packages were cached on the T-78 run. The aw run pod starts cold every time, so caching only helps local re-runs",
    "the three runner model-timeout tests (48s of real sleeps) could take env/timeout knobs to shrink, but they assert real timeouts \u2014 leave them"
   ]
@@ -1101,7 +1236,7 @@
   {
    "bug": "T-9",
    "summary": "standard-agent image shipped the hello test fixture as the production agent package",
-   "verdict": "miss (missing test)",
+   "verdict": "miss (missing test) -> fixed by T-95 (agent-image-package-test)",
    "detail": "the change was agents/Dockerfile (selects image-provenance-test + evil-agent-e2e), but no test asserts the shipped image contains the calculator package, not the fixture. Improvement candidate: a guard that runs the built image and asserts its package/entrypoint (file as a task)."
   },
   {
@@ -1113,7 +1248,7 @@
   {
    "bug": "T-34",
    "summary": "internal/controller/testdata CRD fixtures stale vs config/crd/bases (missing planMaxBytes)",
-   "verdict": "miss (missing test)",
+   "verdict": "miss (missing test) -> fixed by T-97 (crd-fixture-test)",
    "detail": "a change under internal/controller/testdata/** selects the controller unit, but no spec byte-diffs the fixtures against config/crd/bases, so the suite cannot fail on staleness. Improvement candidate: a crd-fixture-drift guard in make test (file as a task)."
   },
   {

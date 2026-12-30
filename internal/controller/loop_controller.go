@@ -2022,7 +2022,7 @@ func (r *LoopReconciler) postureReadFailedEvent(loop *coxv1alpha1.Loop) {
 		}
 	}
 	r.postureReadFailedEvents.Store(key, state.Seq)
-	r.Recorder.Eventf(loop, corev1.EventTypeWarning, "PostureReadFailed", "%s", postureReadFailedMessage(state))
+	r.Recorder.Eventf(loop, corev1.EventTypeWarning, postureReadFailedEventReason, "%s", postureReadFailedMessage(state))
 }
 
 // postureReadFailedMessage builds the PostureReadFailed Event message: the
@@ -2160,6 +2160,10 @@ const kubeArmorRestartedEventReason = "KubeArmorRestarted"
 // "Decision": one Warning Event for each change). Like the two above, there is
 // one Event for each change of the condition, not one for each pass.
 const policyPostureHeldEventReason = "PolicyPostureHeld"
+
+// postureReadFailedEventReason is the Warning Event reason for a failed
+// posture read during the grace minute (one per episode).
+const postureReadFailedEventReason = "PostureReadFailed"
 
 // postureHoldReason reports whether rs is one of the three posture hold
 // reasons: the namespace is untracked, the posture annotations or the cluster

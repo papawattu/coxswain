@@ -889,7 +889,7 @@ reads as a lower bound ("at least N"), and a 0 after a threshold record reads
 as Unknown — not "nothing blocked". Turning it off records every refusal at the
 cost of agent log volume, and it does not recover the DNS count: refused DNS
 lookups are audit-level Network records, never Block records, in either mode.
-The full trade-off: [OPERATOR.md](OPERATOR.md#the-block-count-and-kubeamors-alert-throttling).
+The full trade-off: [OPERATOR.md](OPERATOR.md#the-block-count-and-kubearmors-alert-throttling).
 
 ### Step 4: Install agent-sandbox
 

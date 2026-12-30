@@ -23,6 +23,7 @@ package engine
 
 import (
 	"context"
+	"time"
 
 	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/internal/policy"
@@ -92,4 +93,57 @@ const (
 	// started after the agent container that runs there, so the agent ran for a
 	// time without its exec, files and DNS lists.
 	ReasonKubeArmorRestarted = "KubeArmorRestarted"
+	// T-216 posture reasons. KubeArmor only ENFORCES a whitelist when the
+	// namespace's posture says "block"; with "audit" the lists are logged only.
+	// The operator reads the posture (namespace annotations + the kubearmor-config
+	// ConfigMap) on every pass of an enforcing Loop and holds the Loop when a
+	// list the policy carries would not be enforced.
+	//
+	// ReasonNamespaceNotTracked: the Loop's namespace is in the agent's
+	// untrackedNs list, so KubeArmor skips enforcement there whatever the
+	// posture says.
+	ReasonNamespaceNotTracked = "NamespaceNotTracked"
+	// ReasonPostureNotBlocking: a posture value an enforcing list needs is not
+	// "block" (an annotation or the ConfigMap), or only one of the two
+	// namespace annotations is set.
+	ReasonPostureNotBlocking = "PostureNotBlocking"
+	// ReasonPostureUnknown: the operator could not read the posture (the
+	// ConfigMap is absent, the read is forbidden, or a read keeps failing past
+	// the grace minute). The message names the failure.
+	ReasonPostureUnknown = "PostureUnknown"
 )
+
+// PostureReporter is an OPTIONAL interface a KubeArmorEnforcer may implement so
+// the controller can report posture-read failures (one Warning Event per
+// episode, T-216) and build the condition message for the posture reasons. The
+// Enforcer interface itself is unchanged; the controller type-asserts for this
+// interface after Enforcing().
+type PostureReporter interface {
+	// PostureEpisode returns the state of the Loop's posture handling. Failing
+	// is true while the posture read is failing (an episode is open): Seq counts
+	// episodes (one PostureReadFailed Event per Seq, not one per retry), Started
+	// is when the episode began, and LastGood is the time of the last successful
+	// posture read. Message is the condition/Event message for the reason
+	// Enforcing() reported (it is set even when Failing is false, for a
+	// definitive PostureUnknown).
+	PostureEpisode(loop *coxv1alpha1.Loop) PostureEpisodeState
+}
+
+// PostureEpisodeState is the state of a Loop's posture handling (see
+// PostureReporter).
+type PostureEpisodeState struct {
+	Failing  bool
+	Seq      int64
+	Started  time.Time
+	LastGood time.Time
+	// LastPosture is the last confirmed posture ("file=block network=block"),
+	// named in the PostureReadFailed Event.
+	LastPosture string
+	// FailedRead names the read that failed ("the ConfigMap get", "the namespace
+	// get", or both) and Err its error, for the PostureReadFailed Event.
+	FailedRead string
+	Err        string
+	// Message is the condition/Event message for the posture reason Enforcing()
+	// reported. It is empty when the posture holds.
+	Message string
+}

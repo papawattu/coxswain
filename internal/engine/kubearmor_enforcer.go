@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/papawattu/coxswain/api/v1alpha1"
 	"github.com/papawattu/coxswain/internal/policy"
@@ -94,6 +95,14 @@ type KubeArmorEnforcer struct {
 	// would otherwise hold every Loop with NodeNotEnforcing. Empty means every
 	// BPF-LSM node, as before.
 	PoolNodeSelector map[string]string
+	// episodes is the per-Loop posture-read failure episode store (T-216). The
+	// start of the grace minute lives in the operator's memory: after an
+	// operator restart it begins again (PLAN §2, noted in the PR).
+	episodes postureEpisodes
+	// PostureNow is the enforcer's clock for the posture episode. It is
+	// injectable so the envtest specs can drive the grace minute without real
+	// time. When nil the enforcer uses time.Now.
+	PostureNow func() time.Time
 }
 
 // Apply emits (creates or updates) the KubeArmorPolicy for the Loop's effective
@@ -523,6 +532,20 @@ func (e *KubeArmorEnforcer) Enforcing(ctx context.Context, loop *v1alpha1.Loop) 
 		want, ok := templateLabels[k]
 		if !ok || v != want {
 			return false, ReasonEnforcementUnverified
+		}
+	}
+
+	// T-216: KubeArmor only ENFORCES a whitelist when the namespace's posture
+	// says "block"; with the default posture "audit" the lists are logged only,
+	// and a Loop would report PolicyEnforced=True while no list holds. The
+	// posture check reads the namespace annotations and the kubearmor-config
+	// ConfigMap and holds the Loop when a list the policy carries would not be
+	// enforced. It is skipped in learn mode (the Kapt's top-level action is
+	// Audit: nothing is enforced, so the posture does not hold the Loop) and
+	// with --allow-unenforced (checkPosture guards both).
+	if liveSpec[kaptActionKey] != kaptAuditActionValue {
+		if enf, rs := e.checkPosture(ctx, loop, agentNS, liveSpec); !enf {
+			return false, rs
 		}
 	}
 

@@ -7,7 +7,7 @@
 #
 # It is NOT runnable as-is: every `<...>` value is a placeholder the run
 # fills from docs/DOGFOOD.md §1.1 step 4 (the namespace naming, the goal's repo,
-# the model endpoint for the run, the registries in scope). Every object
+# the model endpoint for the run). Every object
 # names the guardrail it implements:
 #
 #   Namespace        — guardrail 1: dedicated namespace; the Loop, its
@@ -207,10 +207,24 @@ spec:
   # the plan with `kubectl cox approve`. The CRD default, Auto, skips that.
   approval:
     mode: Manual
+  # T-199: the sample must set spec.delivery. The CRD default is None: a
+  # Succeeded Loop then opens no PR and the verified commit lives only on
+  # the workspace volume that the run's cleanup deletes (the 12-29 todo
+  # run, .samples/dogfood-todo-20261229-130108/). PullRequest delivers the
+  # verified commit as a PR; draft defaults to true, stated here
+  # explicitly. docs/DOGFOOD.md §1.1 step 4.
+  delivery:
+    mode: PullRequest
+    draft: true
   verify:
     # Placeholder: the goal's OWN test command (from the goal's README),
     # plus a smoke check — NOT coxswain's lint (that is coxswain's own
     # dogfood convention).
+    # T-199: each check is ONE command, never a chain with `||`. A later
+    # command's success can hide an earlier failed test, and a tool the
+    # verify image lacks turns a test failure into a confusing exit 127:
+    # the 12-29 run's `go test ./... || npm test || node --test` had npm
+    # and node absent from the verify image.
     acceptanceChecks:
       - <THE-GOAL-TEST-COMMAND> # e.g. go test ./...
       - <THE-SMOKE-CHECK> # e.g. the app's own smoke script
@@ -237,6 +251,12 @@ spec:
   loop:
     # The token/step budget guardrail: a real-repo goal that needs more
     # than these bounds is a defect signal — record it, don't silently
-    # extend the budget (A0 goal 1 spec).
-    maxSteps: 25
+    # extend the budget (A0 goal 1 spec). T-199 raised maxSteps 25 -> 75:
+    # the 12-29 todo run's attempts 1 and 2 ended at the 25-step bound
+    # ("maxSteps reached without a final answer"); the run spent 69
+    # implement requests in total (25 + 25 + 19), and the
+    # product-owner's read is that one uninterrupted attempt needs fewer
+    # than 69, so 75 covers it with headroom. A goal that needs more per
+    # attempt is still the defect signal this budget exists to show.
+    maxSteps: 75
     maxIterations: 5

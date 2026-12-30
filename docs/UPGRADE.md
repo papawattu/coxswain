@@ -1,5 +1,18 @@
 # Upgrade notes
 
+## The dogfood sample's fence was permissive before the deny-all fence (T-218, T-199)
+
+A namespace created from the v0.3.10 or v0.3.11 `dogfood-homelab.yaml`
+carries a `dogfood-fence` with four egress allow rules (DNS, the model
+endpoint, the git host, the image registries). NetworkPolicies are additive
+and an operator upgrade does not change an existing NetworkPolicy: those
+namespaces keep the permissive fence after you upgrade, and their agent and
+verify pods can reach those addresses directly, past the operator's proxies
+and DNS forwarder. If you keep such a namespace, replace its
+`dogfood-fence` with the deny-all fence of the current sample
+(`podSelector: {}`, no ingress or egress rules), or delete the namespace.
+The current sample ships the deny-all fence (T-218).
+
 ## Loops are held when the KubeArmor posture does not enforce their lists (T-216)
 
 KubeArmor has a posture for files and one for the network. With `audit` it only

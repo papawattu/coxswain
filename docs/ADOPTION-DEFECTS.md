@@ -654,3 +654,37 @@ T-217). It Succeeded in the first iteration and opened draft PR #790.
 - **Slice:** T-223.
 - **Workaround:** the agent used `-buildvcs=false`.
 - **Status:** open.
+
+## Run 2026-12-29: A0.1 todo-app dogfood (T-120, kind-ref, papawattu/todo-app)
+
+One Loop, namespace `dogfood-todo-20261229-130108`, operator build `629aa9a`
+(v0.3.11), model qwen3.8-27b, preset `none`, the sample's quota, budget 25
+steps / 5 iterations. It reached Succeeded on the first verify. Delivery was
+added to the manifest AFTER the success, with the product-owner's consent
+(mail f3bcdda198), so the run does NOT prove that a Loop waits in Verifying
+until its PR is open; draft PR papawattu/todo-app#1 was opened afterwards and
+the human decides on it. Evidence:
+`.samples/dogfood-todo-20261229-130108/README.txt` (not committed).
+
+### T-199 — the dogfood sample sets no `spec.delivery`: the Loop Succeeds and opens no PR
+
+- **Symptom:** the Loop reached Succeeded, but no deliver Job ran, no
+  `Delivered` condition appeared, and no PR was opened. The verified commit
+  (`88723aa`) lived only on the workspace volume, and the run's cleanup
+  deletes the namespace.
+- **Root cause:** `config/samples/dogfood-homelab.yaml` set no
+  `spec.delivery`; the CRD default is `mode: None`, where a Succeeded Loop
+  keeps the verified commit on the agent's workspace PVC (S6).
+- **Slice:** T-199.
+- **Proposed fix:** the sample sets `spec.delivery: mode: PullRequest,
+  draft: true`; DOGFOOD.md step 4 names it and the cleanup block says to
+  save the workspace before deleting the namespace when there is no PR;
+  `maxSteps` raised 25 -> 75 (the run's attempts 1 and 2 hit the 25-step
+  bound: 25 + 25 + 19 = 69 implement requests in total, one
+  StepBudgetExhausted Event). The run's check chain
+  `go test ./... || npm test || node --test` also showed why each check must
+  be ONE command: npm and node are not in the verify image, so a failing
+  `go test` ended the chain at exit 127 instead of showing the test failure.
+- **Status:** fixed by T-199 — the sample sets `spec.delivery` and the docs
+  name it. PR pending at writing; cite the squash hash once merged. The run
+  itself stays the record of the defect.

@@ -125,6 +125,19 @@ var _ = Describe("T-130: the guardrailed dogfood sample", func() {
 		Expect(loop.Spec.Verify.Preset).To(Equal("go"))
 	})
 
+	It("delivers the verified commit as a draft PR and keeps a step budget that fits a real run (T-199)", func() {
+		loop := &coxv1alpha1.Loop{}
+		only("Loop", loop)
+		Expect(loop.Spec.Delivery).NotTo(BeNil(),
+			"without spec.delivery the CRD default is mode None: the Loop Succeeds and opens no PR, and the verified commit lives only on the workspace volume the cleanup deletes (T-199)")
+		Expect(loop.Spec.Delivery.Mode).To(Equal(coxv1alpha1.DeliveryModePullRequest))
+		Expect(loop.Spec.Delivery.Draft).NotTo(BeNil(), "the run's PR must be a draft, stated explicitly")
+		Expect(*loop.Spec.Delivery.Draft).To(BeTrue())
+		Expect(loop.Spec.Loop.MaxSteps).NotTo(BeNil())
+		Expect(*loop.Spec.Loop.MaxSteps).To(Equal(int32(75)),
+			"the 12-29 todo run's attempts 1 and 2 hit the old 25-step bound (T-199); 75 covers the 69 implement requests the run spent in total")
+	})
+
 	It("is admitted whole by the apiserver with the current CRDs", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())

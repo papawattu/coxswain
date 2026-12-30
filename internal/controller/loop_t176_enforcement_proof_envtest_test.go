@@ -275,9 +275,11 @@ var _ = Describe("T-176: the runner must prove that KubeArmor enforces the polic
 		l := newT176Loop(coxv1alpha1.AgentPolicySpec{Files: []string{"/coxswain-proof/"}})
 		Expect(conditionTruePresent(l.pass(), coxv1alpha1.SandboxEnforcementNotProvenCondition)).To(BeTrue())
 		l.setPolicy(func(p *coxv1alpha1.AgentPolicySpec) { p.AuditOnly = true })
-		expectReason(l.pass(), "PolicyChanged")
-		l.startProxies()
+		// Learn mode brings an egress proxy and another DNS forwarder. No gate is looked
+		// at before that forwarder is Ready.
 		l.pass()
+		l.startProxies()
+		expectReason(l.pass(), "PolicyChanged")
 		Expect(l.sandbox().Spec.OperatingMode).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning))
 	})
 

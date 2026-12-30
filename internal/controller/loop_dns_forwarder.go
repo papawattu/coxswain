@@ -430,6 +430,26 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 	pod := &corev1.Pod{}
 	key := client.ObjectKey{Namespace: loop.Namespace, Name: dnsForwarderPodName(loop.Name)}
 	if err := r.Get(ctx, key, pod); err != nil {
+		// T-235: the pod is GONE and its recreation is REFUSED (a LimitRange
+		// admission floor, a refused verb, a quota): the fence is dead and no
+		// pass can restore it, so the agent is stopped fail-closed exactly as
+		// the branches below stop it for a pod that cannot be replaced.
+		//
+		// The branch returns nil (not ensureErr) so the pass CONTINUES: the
+		// PolicyEnforced condition is then rewritten from the live engine
+		// observation instead of the pass ending on the stale True (the T-235
+		// PART 2: a stopped agent must not keep claiming PolicyEnforced=True).
+		// The retry signal still reaches the caller — phaseBootstrap's
+		// ensureDNSForwarder refuses the create again and ends the pass with
+		// the same error.
+		//
+		// A GONE pod with ensureErr == nil keeps the old path: the create just
+		// succeeded (or the pod was deleted between the two calls), so the
+		// pass continues and the next step re-ensures it.
+		if apierrors.IsNotFound(err) && ensureErr != nil {
+			return r.stopAgentAndSurfaceDNSHold(ctx, loop,
+				"the forwarder pod is gone and its recreation is refused: "+ensureErr.Error())
+		}
 		return cmp.Or(ensureErr, client.IgnoreNotFound(err)) // no forwarder answers no name
 	}
 	why := ""
@@ -441,15 +461,30 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 	default:
 		return ensureErr
 	}
+	if err := r.stopAgentAndSurfaceDNSHold(ctx, loop, why); err != nil {
+		return cmp.Or(ensureErr, err)
+	}
+	return ensureErr
+}
+
+// stopAgentAndSurfaceDNSHold stops the pods that run the agent's code (the
+// sandbox and the verify Job) and surfaces the DNS hold on the Loop, naming
+// why the forwarder cannot be used. Shared by fenceDNS's cannot-replace
+// branches and T-235's gone-and-unreplaceable branch, so all of them stop
+// the agent the same way and the DNSForwarderNotReady condition keeps its
+// writers: ensureDNSForwarder (the readiness write site) and these hold
+// branches (the I284B round-1 P1-2 rule — the gates read the same
+// readiness fact and never write the condition).
+func (r *LoopReconciler) stopAgentAndSurfaceDNSHold(ctx context.Context, loop *v1alpha1.Loop, why string) error {
 	if running, err := r.sandboxRunning(ctx, loop); err == nil && running {
 		r.markStoppedSandboxPod(ctx, loop) // no Event says that something else deleted it
 	}
 	if err := cmp.Or(r.suspendSandboxIfRunning(ctx, loop), r.deleteOwnVerifyJob(ctx, loop)); err != nil {
 		r.surfaceDNSForwarderNotReady(loop, why+"; the sandbox and the verify Job could not be stopped: "+err.Error())
-		return cmp.Or(ensureErr, err)
+		return err
 	}
 	r.surfaceDNSForwarderNotReady(loop, why+"; the sandbox and the verify Job are stopped")
-	return ensureErr
+	return nil
 }
 
 // hasDNSAllowList reports whether the pod got a list. A forwarder of an operator without

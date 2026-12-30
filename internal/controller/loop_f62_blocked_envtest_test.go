@@ -397,7 +397,10 @@ var _ = Describe("F62: the blocked-action count is relayed into status", func() 
 			"PolicyBlocked=True with 0 blocks reads as a block that did not happen")
 		Expect(cond.Reason).To(Equal(policyNoBlocksObservedReason))
 		Expect(cond.Message).NotTo(ContainSubstring("0 action(s) blocked"))
-		Expect(cond.Message).To(ContainSubstring("no action has been blocked"))
+		// T-206 criterion 1: the message says no block was REPORTED and that
+		// KubeArmor does not report every refusal — never that nothing was
+		// blocked (T-173: 40 refused DNS lookups read as the old wording).
+		Expect(cond.Message).To(ContainSubstring("KubeArmor does not report every action"))
 
 		By("the first block flips it to True/BlocksObserved")
 		audit.Set(uid, alerts.Snapshot{

@@ -135,6 +135,15 @@ type Snapshot struct {
 	// attribute to any Loop (a pod without a Loop label, a pod already gone).
 	// It is a diagnostic, never a Loop's count.
 	Unattributed int64
+	// AlertThreshold is set once KubeArmor has written an AlertThreshold
+	// SystemEvent for this Loop's sandbox (T-206): the engine dropped
+	// alerts after reaching its threshold, so Count is a lower bound and a
+	// 0 cannot be published as a trustworthy zero. MaxAlertsPerSec and
+	// DroppingAlertsInterval are the threshold values the record carried,
+	// for the condition message.
+	AlertThreshold         bool
+	MaxAlertsPerSec        int
+	DroppingAlertsInterval int
 }
 
 // Holder is the thread-safe in-memory state the relay writes and the Loop

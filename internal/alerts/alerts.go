@@ -61,6 +61,12 @@ const (
 	// ReasonNoAlerts is an engine stream that is attached but has produced no
 	// decoded alert line yet (owner D111): the count is still UNKNOWN.
 	ReasonNoAlerts = "AuditStreamNoAlerts"
+	// ReasonAlertThreshold is KubeArmor's own announcement that it DROPPED
+	// alerts (T-206): the engine reached its alert threshold and wrote an
+	// AlertThreshold SystemEvent, so every action refused after that moment
+	// may be missing from the stream. A count from such a stream is a lower
+	// bound, and a 0 is not a trustworthy 0.
+	ReasonAlertThreshold = "AlertThreshold"
 )
 
 // Action values a parsed alert can carry. The engine's block verdict is the
@@ -138,6 +144,15 @@ type Alert struct {
 	// is the runner's own check only if the pod is also the Loop's sandbox pod,
 	// which the relay decides.
 	ProofRefusal bool
+	// AlertThreshold marks KubeArmor's AlertThreshold SystemEvent (T-206):
+	// the engine reached its alert threshold and is DROPPING further alerts
+	// for a while. The record itself is not a block; it says the stream
+	// below it is incomplete, so any count for that workload is a lower
+	// bound. MaxAlertsPerSec and DroppingAlertsInterval are the threshold
+	// the record carries (KubeArmor v1.7.5: 10 and 30 by default).
+	AlertThreshold         bool
+	MaxAlertsPerSec        int
+	DroppingAlertsInterval int
 }
 
 // The files that the operator mounts so that the runner can prove that KubeArmor

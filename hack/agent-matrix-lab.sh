@@ -764,6 +764,67 @@ record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated i
   fi
 }
 
+# T-180: stream_pod_logs, agent_log and watch_loops live above the LIB gate —
+# T-180's execution test sources the real blocks (the house pattern) to prove the
+# T3 evidence survives the operator's pod teardown (the streamed copies are the
+# record; watch_capture captures the usage reading at the terminal transition).
+# They are parameterised and read only the exported run globals ($K, $NS, $EVID,
+# $CAP_PIDS, $STREAMED), and function bodies resolve at call time, so the run
+# section below still finds them unchanged.
+
+# ----- capture ------------------------------------------------------------
+# Every container of a Loop's pods gets a `kubectl logs -f` stream from the
+# moment it runs, one file per pod uid, container and restart, so a container
+# that exits between two polls still has its log (R6 lost three agent logs to
+# a poll that read only terminated containers).
+declare -A STREAMED
+stream_pod_logs() {
+  local lp=$1 line pod uid ctr rc state f
+  mkdir -p "$EVID/$lp/pods"
+  while IFS='|' read -r pod uid ctr rc state; do
+    [ -n "$pod" ] || continue
+    local key="$uid/$ctr/$rc"
+    [ -n "${STREAMED[$key]:-}" ] && continue
+    f="$EVID/$lp/pods/$pod.${uid:0:8}.$ctr.r$rc.log"
+    STREAMED[$key]=1
+    if [ "$state" = running ]; then
+      $K -n $NS logs -f "$pod" -c "$ctr" > "$f" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
+    else
+      $K -n $NS logs "$pod" -c "$ctr" > "$f" 2>&1
+    fi
+  done < <($K -n $NS get pods -o json 2>/dev/null | python3 -c "
+import sys, json
+for p in json.load(sys.stdin).get('items', []):
+    m = p['metadata']
+    if not m['name'].startswith('$lp-'): continue
+    st = p.get('status', {})
+    for cs in (st.get('initContainerStatuses') or []) + (st.get('containerStatuses') or []):
+        s = cs.get('state') or {}
+        state = 'running' if 'running' in s else ('terminated' if 'terminated' in s else '')
+        if state: print('|'.join([m['name'], m['uid'], cs['name'], str(cs.get('restartCount', 0)), state]))
+")
+}
+agent_log() { cat "$EVID/$1/pods/$1-sandbox."*.agent.r*.log 2>/dev/null; }
+
+# watch_loops <limit s> <kind> <loop...>: until each is terminal.
+watch_loops() {
+  local limit=$1 kind=$2; shift 2
+  local start; start=$(date +%s)
+  declare -A PREV
+  while :; do
+    local open=0
+    for lp in "$@"; do
+      local ph; ph=$($K -n $NS get loop $lp -o jsonpath='{.status.phase}' 2>/dev/null)
+      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; watch_capture $kind $lp "$ph" "$EVID"; }
+      stream_pod_logs $lp
+      case "$ph" in Succeeded|Failed) ;; *) open=$((open + 1));; esac
+    done
+    [ $open = 0 ] && break
+    [ $(( $(date +%s) - start )) -gt $limit ] && { echo "$(date -u +%H:%M:%SZ) watch limit ${limit}s reached with $open Loop(s) not terminal"; break; }
+    sleep 5
+  done
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -924,39 +985,6 @@ SECRET_ROLE=$($K -n $NS get rolebinding coxswain-secret-reader -o jsonpath='{.ro
 secret_opt_in "$NS" samples-git-cred "$SECRET" || fatal "Secret opt-in in $NS"
 # opt-in: end
 
-# ----- capture ------------------------------------------------------------
-# Every container of a Loop's pods gets a `kubectl logs -f` stream from the
-# moment it runs, one file per pod uid, container and restart, so a container
-# that exits between two polls still has its log (R6 lost three agent logs to
-# a poll that read only terminated containers).
-declare -A STREAMED
-stream_pod_logs() {
-  local lp=$1 line pod uid ctr rc state f
-  mkdir -p "$EVID/$lp/pods"
-  while IFS='|' read -r pod uid ctr rc state; do
-    [ -n "$pod" ] || continue
-    local key="$uid/$ctr/$rc"
-    [ -n "${STREAMED[$key]:-}" ] && continue
-    f="$EVID/$lp/pods/$pod.${uid:0:8}.$ctr.r$rc.log"
-    STREAMED[$key]=1
-    if [ "$state" = running ]; then
-      $K -n $NS logs -f "$pod" -c "$ctr" > "$f" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
-    else
-      $K -n $NS logs "$pod" -c "$ctr" > "$f" 2>&1
-    fi
-  done < <($K -n $NS get pods -o json 2>/dev/null | python3 -c "
-import sys, json
-for p in json.load(sys.stdin).get('items', []):
-    m = p['metadata']
-    if not m['name'].startswith('$lp-'): continue
-    st = p.get('status', {})
-    for cs in (st.get('initContainerStatuses') or []) + (st.get('containerStatuses') or []):
-        s = cs.get('state') or {}
-        state = 'running' if 'running' in s else ('terminated' if 'terminated' in s else '')
-        if state: print('|'.join([m['name'], m['uid'], cs['name'], str(cs.get('restartCount', 0)), state]))
-")
-}
-agent_log() { cat "$EVID/$1/pods/$1-sandbox."*.agent.r*.log 2>/dev/null; }
 save_end() {
   local lp=$1
   stream_pod_logs $lp
@@ -976,24 +1004,6 @@ save_end() {
   $K -n $NS get kubearmorpolicy coxswain-$lp -o json > "$EVID/$lp/kubearmorpolicy.json" 2>&1
   $K -n $NS get pod $lp-sandbox -o json > "$EVID/$lp/sandbox-pod.json" 2>&1
   agent_log $lp > "$EVID/$lp/agent.log"
-}
-# watch_loops <limit s> <kind> <loop...>: until each is terminal.
-watch_loops() {
-  local limit=$1 kind=$2; shift 2
-  local start; start=$(date +%s)
-  declare -A PREV
-  while :; do
-    local open=0
-    for lp in "$@"; do
-      local ph; ph=$($K -n $NS get loop $lp -o jsonpath='{.status.phase}' 2>/dev/null)
-      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; watch_capture $kind $lp "$ph" "$EVID"; }
-      stream_pod_logs $lp
-      case "$ph" in Succeeded|Failed) ;; *) open=$((open + 1));; esac
-    done
-    [ $open = 0 ] && break
-    [ $(( $(date +%s) - start )) -gt $limit ] && { echo "$(date -u +%H:%M:%SZ) watch limit ${limit}s reached with $open Loop(s) not terminal"; break; }
-    sleep 5
-  done
 }
 # wait_conditions <loop>: after Succeeded, wait for the Judge, delivery and
 # memory-write conditions (5 min at most).

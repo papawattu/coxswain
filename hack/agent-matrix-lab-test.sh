@@ -377,13 +377,22 @@ case "$*" in
   *"get pod "*"-o jsonpath={.status.podIP}"*) [ -f "$KSTUB_IP_FILE" ] && cat "$KSTUB_IP_FILE"; exit 0 ;;
   *"apply -f -"*) [ -n "${KSTUB_APPLY_FILE:-}" ] && cat > "$KSTUB_APPLY_FILE"; [ -f "$KSTUB_APPLY_OK" ] || exit 1; exit 0 ;;
   *"get pod "*"-o jsonpath={.status.phase}"*) [ -f "$KSTUB_PHASE_FILE" ] && cat "$KSTUB_PHASE_FILE"; exit 0 ;;
+  *"get loop "*"-o jsonpath={.status.phase}"*)
+    n=$(cat "$T5_LOOPS_N" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T5_LOOPS_N"
+    [ "$n" -ge 2 ] && echo Succeeded
+    exit 0 ;;
+  *"get pods "*"-o json"*) echo '{"items": []}'; exit 0 ;;
   *"delete pod "*) exit 0 ;;
 esac
 exit 0
 EOS
 chmod +x "$T5/kubectl"
+# watch_loops polls every 5s; a stubbed sleep keeps test 5b fast without
+# touching the real sleep semantics of any other case (USAGE_READER_POLL=0).
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T5/sleep"
+chmod +x "$T5/sleep"
 PATH="$T5:$PATH"
-export T5_ALIVE="$T5/pod-alive" T5_LIVELOG="$T5/livelog"
+export T5_ALIVE="$T5/pod-alive" T5_LIVELOG="$T5/livelog" T5_LOOPS_N="$T5/loops-n"
 
 # 1. The streamed copies are the record: assembled in order, no live read.
 rm -rf "$T/t180a"; mkdir -p "$T/t180a/m-pi/pods"
@@ -444,6 +453,17 @@ watch_capture l m-hermes Implementing "$T/t180w2" > "$T/o"
 [ ! -s "$T/o" ] || { cat "$T/o"; fail "a non-terminal phase is silent (the poll log owns the phase line)"; }
 watch_capture x mx-hermes Succeeded "$T/t180w3" > "$T/o"
 [ ! -e "$T/t180w3/mx-hermes/usage.json" ] || fail "the X step has no usage verdict"
+
+# 5b. The wiring: watch_loops calls watch_capture on the phase transition, so
+#     a terminal kind-l Loop's reading is captured before the operator's next
+#     reconcile deletes the pod (AC1). The stub's Loop phase flips to Succeeded
+#     on the second poll; sleep is stubbed to keep the poll fast.
+rm -rf "$T/t180wl"; mkdir -p "$T/t180wl"; rm -f "$T5_LOOPS_N"
+CAP_PIDS=""  # the run section declares it below the gate; stream_pod_logs appends to it
+: > "$KSTUB_LOG"; echo 10.10.10.10 > "$KSTUB_IP_FILE"; touch "$KSTUB_APPLY_OK"; echo Succeeded > "$KSTUB_PHASE_FILE"; cp "$T/t180.reading" "$KSTUB_BODY_FILE"
+( export EVID="$T/t180wl"; watch_loops 30 l m-wl ) > "$T/o"
+[ -s "$T/t180wl/m-wl/usage.json" ] || fail "watch_loops captures the reading at the Succeeded transition (AC1 wiring)"
+want "$T/t180wl/poll.log" "m-wl Succeeded" "the transition is in the poll log"
 
 # 6. AC2: AGENT_MATRIX_NS moves the Loop out of the sample's namespace; unset,
 #    nothing changes.

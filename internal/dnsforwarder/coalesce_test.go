@@ -1,6 +1,7 @@
 package dnsforwarder
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -242,4 +243,58 @@ func TestLongNameIsCut(t *testing.T) {
 	if len(got) != 2 || !got[fits] || !got[fits+"..."] {
 		t.Errorf("targets %v, want the name that fits and the name that is cut", got)
 	}
+}
+
+// TestRefusedNamesAreCountedAgain pins that the maxRefusedPending limit on
+// refused names starts again after the pending lines are written: the Coalescer
+// writes at most maxRefusedPending refused names one by one and folds the rest
+// into "(other names)"; once those lines are emitted, the next refused name is
+// tracked on its own again.
+func TestRefusedNamesAreCountedAgain(t *testing.T) {
+	t.Run("Flush", func(t *testing.T) {
+		c, set := testCoalescer(t)
+		set(time.Unix(0, 0))
+		for i := 0; i <= maxRefusedPending; i++ {
+			c.Record(QueryTuple{Name: fmt.Sprintf("r%d.example.com", i), QType: "A", RCode: "REFUSED", Reason: "forbidden"})
+		}
+		// Empty the Coalescer: maxRefusedPending named lines + the "(other names)" line.
+		out := c.Flush()
+		if len(out) != maxRefusedPending+1 {
+			t.Fatalf("first flush emits %d lines (the limit of names plus the over-limit line), got %d", maxRefusedPending+1, len(out))
+		}
+		// The limit restarted: one new refused name yields exactly one line.
+		c.Record(QueryTuple{Name: "fresh.example.com", QType: "A", RCode: "REFUSED", Reason: "forbidden"})
+		fl := c.Flush()
+		if len(fl) != 1 {
+			t.Fatalf("the new refused name is tracked on its own after the flush, got %d lines", len(fl))
+		}
+		if fl[0].Target != "fresh.example.com" {
+			t.Fatalf("target = %q, want fresh.example.com", fl[0].Target)
+		}
+	})
+
+	t.Run("Sweep", func(t *testing.T) {
+		c, set := testCoalescer(t)
+		set(time.Unix(0, 0))
+		for i := 0; i <= maxRefusedPending; i++ {
+			c.Record(QueryTuple{Name: fmt.Sprintf("r%d.example.com", i), QType: "A", RCode: "REFUSED", Reason: "forbidden"})
+		}
+		// Empty the Coalescer with Sweep: the window closed, so all pending lines go out.
+		set(time.Unix(2, 0))
+		sw := c.Sweep()
+		if len(sw) != maxRefusedPending+1 {
+			t.Fatalf("sweep after the window emits %d lines (the limit of names plus the over-limit line), got %d", maxRefusedPending+1, len(sw))
+		}
+		// The limit restarted: one new refused name, once its window closes, yields exactly one line.
+		set(time.Unix(3, 0))
+		c.Record(QueryTuple{Name: "fresh.example.com", QType: "A", RCode: "REFUSED", Reason: "forbidden"})
+		set(time.Unix(4, 0))
+		sw2 := c.Sweep()
+		if len(sw2) != 1 {
+			t.Fatalf("the new refused name is tracked on its own after the sweep, got %d lines", len(sw2))
+		}
+		if sw2[0].Target != "fresh.example.com" {
+			t.Fatalf("target = %q, want fresh.example.com", sw2[0].Target)
+		}
+	})
 }

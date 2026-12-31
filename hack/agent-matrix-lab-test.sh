@@ -21,6 +21,11 @@
 #     unchanged after it (still main, same HEAD); the old mechanism (git
 #     checkout <sha> in the shared tree, T-16) is red by construction — no
 #     real git state is ever touched (T-96);
+#   - T-180: the T3 evidence path (save_proxy_log, capture_usage_once,
+#     watch_capture, and manifest's namespace) with a stubbed kubectl: the
+#     streamed proxy-log copies are the record once the operator has deleted
+#     the finished Loop's proxy pod, an unread log is left empty and the
+#     verdict never PASSes on it, and AGENT_MATRIX_NS moves the Loop;
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="$ROOT/hack/testdata/agent-matrix"
@@ -345,6 +350,128 @@ usage_reading m-hermes m-hermes-proxy "$T/usage.json" > "$T/o" || true
 want "$T/o" "NOT PROVEN: kubectl --context kind-test -n coxswain-system logs agent-matrix-usage-reader-m-hermes failed" "a failed logs is NOT PROVEN"
 want "$T/o" "has no log directory" "prints the failing output"
 [ ! -e "$T/usage.json" ] || fail "a failed logs leaves no usage.json"
+
+# ---- T-180: the T3 evidence must not depend on the pod after the Loop ----
+# The operator deletes the finished Loop's proxy pod on its first terminal
+# reconcile (teardownTerminalPods, T-71), and wait_conditions can hold
+# save_end five minutes past that. The old save_end read proxy.log live from
+# the pod and got 'pods "..." not found' for a Loop that had actually
+# Succeeded, and the usage reading was likewise read after the 9090 endpoint
+# was gone. The real blocks below run with a stubbed kubectl (the house
+# pattern). Against the pre-T-180 script these fail by construction:
+# save_proxy_log, capture_usage_once and watch_capture do not exist, and
+# manifest ignores AGENT_MATRIX_NS.
+for fn in save_proxy_log capture_usage_once watch_capture; do
+  type "$fn" >/dev/null 2>&1 || fail "T-180: $fn is missing — save_end must not read the proxy pod after the finished Loop's pod was deleted (AC1)"
+done
+T5="$T/stubbin5"; mkdir -p "$T5"
+cat > "$T5/kubectl" <<'EOS'
+#!/usr/bin/env bash
+echo "kubectl $*" >> "$KSTUB_LOG"
+case "$*" in
+  *"get pod "*"-o name"*)
+    [ -f "$T5_ALIVE" ] && { echo "pod/matrix-proxy-stub"; exit 0; }
+    echo 'Error from server (NotFound): pods "x" not found' >&2; exit 1 ;;
+  *"logs "*"--all-containers"*) cat "$T5_LIVELOG"; exit 0 ;;
+  *"logs agent-matrix-usage-reader-"*) cat "$KSTUB_BODY_FILE"; exit 0 ;;
+  *"get pod "*"-o jsonpath={.status.podIP}"*) [ -f "$KSTUB_IP_FILE" ] && cat "$KSTUB_IP_FILE"; exit 0 ;;
+  *"apply -f -"*) [ -n "${KSTUB_APPLY_FILE:-}" ] && cat > "$KSTUB_APPLY_FILE"; [ -f "$KSTUB_APPLY_OK" ] || exit 1; exit 0 ;;
+  *"get pod "*"-o jsonpath={.status.phase}"*) [ -f "$KSTUB_PHASE_FILE" ] && cat "$KSTUB_PHASE_FILE"; exit 0 ;;
+  *"get loop "*"-o jsonpath={.status.phase}"*)
+    n=$(cat "$T5_LOOPS_N" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T5_LOOPS_N"
+    [ "$n" -ge 2 ] && echo Succeeded
+    exit 0 ;;
+  *"get pods "*"-o json"*) echo '{"items": []}'; exit 0 ;;
+  *"delete pod "*) exit 0 ;;
+esac
+exit 0
+EOS
+chmod +x "$T5/kubectl"
+# watch_loops polls every 5s; a stubbed sleep keeps test 5b fast without
+# touching the real sleep semantics of any other case (USAGE_READER_POLL=0).
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T5/sleep"
+chmod +x "$T5/sleep"
+PATH="$T5:$PATH"
+export T5_ALIVE="$T5/pod-alive" T5_LIVELOG="$T5/livelog" T5_LOOPS_N="$T5/loops-n"
+
+# 1. The streamed copies are the record: assembled in order, no live read.
+rm -rf "$T/t180a"; mkdir -p "$T/t180a/m-pi/pods"
+printf '2026-12-30 18:30:01 usage endpoint listening on 0.0.0.0:9090\n{"source":"model-proxy","status":200}\n' > "$T/t180a/m-pi/pods/m-pi-proxy.ab12cd34.model-proxy.r0.log"
+printf '{"source":"model-proxy","status":200}\n' > "$T/t180a/m-pi/pods/m-pi-proxy.ab12cd34.model-proxy.r1.log"
+printf 'fence-wait line\n' > "$T/t180a/m-pi/pods/m-pi-proxy.ab12cd34.fence-wait.r0.log"
+: > "$KSTUB_LOG"
+save_proxy_log m-pi "$T/t180a" > "$T/o"
+want "$T/o" "assembled from the streamed copy(ies)" "the streamed copies are the record"
+want "$T/t180a/m-pi/proxy.log" "usage endpoint listening" "the proxy start line is in the assembled log"
+[ "$(wc -l < "$T/t180a/m-pi/proxy.log")" = 4 ] || { cat "$T/t180a/m-pi/proxy.log"; fail "every streamed file's lines are assembled (model-proxy r0+r1 and the fence-wait container)"; }
+if [ -s "$KSTUB_LOG" ]; then cat "$KSTUB_LOG"; fail "with the streamed copies present, no kubectl call is made at all"; fi
+
+# 2. No copies and the pod is still up: the live read (the old path) is the
+#    fallback, and the run log says which path was taken.
+rm -rf "$T/t180b"; mkdir -p "$T/t180b/m-pi"
+: > "$KSTUB_LOG"; touch "$T5_ALIVE"; printf 'live log line\n' > "$T5_LIVELOG"
+save_proxy_log m-pi "$T/t180b" > "$T/o"
+want "$T/o" "read live from m-pi-proxy" "the live fallback says so"
+want "$T/t180b/m-pi/proxy.log" "live log line" "the live read's content is saved"
+want "$KSTUB_LOG" "kubectl --context kind-test -n samples get pod m-pi-proxy -o name" "positive control: the pod-alive probe"
+want "$KSTUB_LOG" "kubectl --context kind-test -n samples logs m-pi-proxy --all-containers" "positive control: the live read"
+
+# 3. No copies and the pod is gone: proxy.log is left empty, the gap is
+#    printed, and the verdict on it is never PASS (AC1).
+rm -rf "$T/t180c"; mkdir -p "$T/t180c/m-pi"
+: > "$KSTUB_LOG"; rm -f "$T5_ALIVE"
+save_proxy_log m-pi "$T/t180c" > "$T/o"
+want "$T/o" "NOT PROVEN" "the unread-log gap is printed"
+want "$T/o" "cannot PASS on a log it never read" "and the print says why"
+[ -f "$T/t180c/m-pi/proxy.log" ] || fail "proxy.log exists (empty) so the verdict reads a file, not a miss"
+[ ! -s "$T/t180c/m-pi/proxy.log" ] || fail "an unread log is left empty, never invented"
+make_reading "$TD/c-hermes.loop-end.json" "$T/t180.reading"
+t3_verdict "$TD/c-hermes.loop-end.json" "$T/t180c/m-pi/proxy.log" "$T/t180.reading" hermes > "$T/o"
+wantnot "$T/o" "PASS" "the verdict on an unread proxy log never PASSes"
+
+# 4. capture_usage_once: the first capture wins; a later miss (the teardown
+#    beat the reader pod) keeps the saved reading and reads nothing.
+rm -f "$T/t180.usage.json"; : > "$KSTUB_LOG"
+echo 10.10.10.10 > "$KSTUB_IP_FILE"; touch "$KSTUB_APPLY_OK"; echo Succeeded > "$KSTUB_PHASE_FILE"
+make_reading "$TD/c-hermes.loop-end.json" "$T/t180.reading"; cp "$T/t180.reading" "$KSTUB_BODY_FILE"
+capture_usage_once m-hermes "$T/t180.usage.json" > "$T/o"
+want "$T/o" "read via the one-shot reader pod" "the first capture saves the reading"
+[ -s "$T/t180.usage.json" ] || fail "the captured reading is on disk"
+rm -f "$KSTUB_IP_FILE" "$KSTUB_APPLY_OK" "$KSTUB_PHASE_FILE" "$KSTUB_BODY_FILE"; : > "$KSTUB_LOG"
+capture_usage_once m-hermes "$T/t180.usage.json" > "$T/o"
+want "$T/o" "already saved" "the saved reading is kept, not re-read"
+[ -s "$T/t180.usage.json" ] || fail "a kept reading is never deleted or emptied by a failed later attempt"
+if [ -s "$KSTUB_LOG" ]; then cat "$KSTUB_LOG"; fail "a kept reading makes no kubectl call"; fi
+
+# 5. watch_capture: only a T3 Loop (kind l) that just went terminal captures.
+rm -rf "$T/t180w" "$T/t180w2" "$T/t180w3"
+: > "$KSTUB_LOG"; echo 10.10.10.10 > "$KSTUB_IP_FILE"; touch "$KSTUB_APPLY_OK"; echo Succeeded > "$KSTUB_PHASE_FILE"; cp "$T/t180.reading" "$KSTUB_BODY_FILE"
+watch_capture l m-hermes Succeeded "$T/t180w" > "$T/o"
+[ -s "$T/t180w/m-hermes/usage.json" ] || fail "a terminal T3 Loop captures its reading at once (AC1)"
+watch_capture l m-hermes Implementing "$T/t180w2" > "$T/o"
+[ ! -e "$T/t180w2/m-hermes/usage.json" ] || fail "an in-progress Loop must not capture a non-final reading"
+[ ! -s "$T/o" ] || { cat "$T/o"; fail "a non-terminal phase is silent (the poll log owns the phase line)"; }
+watch_capture x mx-hermes Succeeded "$T/t180w3" > "$T/o"
+[ ! -e "$T/t180w3/mx-hermes/usage.json" ] || fail "the X step has no usage verdict"
+
+# 5b. The wiring: watch_loops calls watch_capture on the phase transition, so
+#     a terminal kind-l Loop's reading is captured before the operator's next
+#     reconcile deletes the pod (AC1). The stub's Loop phase flips to Succeeded
+#     on the second poll; sleep is stubbed to keep the poll fast.
+rm -rf "$T/t180wl"; mkdir -p "$T/t180wl"; rm -f "$T5_LOOPS_N"
+# shellcheck disable=SC2034  # used by the sourced stream_pod_logs, which shellcheck cannot see across the source boundary
+CAP_PIDS=""  # the run section declares it below the gate; stream_pod_logs appends to it
+: > "$KSTUB_LOG"; echo 10.10.10.10 > "$KSTUB_IP_FILE"; touch "$KSTUB_APPLY_OK"; echo Succeeded > "$KSTUB_PHASE_FILE"; cp "$T/t180.reading" "$KSTUB_BODY_FILE"
+( export EVID="$T/t180wl"; watch_loops 30 l m-wl ) > "$T/o"
+[ -s "$T/t180wl/m-wl/usage.json" ] || fail "watch_loops captures the reading at the Succeeded transition (AC1 wiring)"
+want "$T/t180wl/poll.log" "m-wl Succeeded" "the transition is in the poll log"
+
+# 6. AC2: AGENT_MATRIX_NS moves the Loop out of the sample's namespace; unset,
+#    nothing changes.
+( export AGENT_MATRIX_NS=t4ns; manifest t-pi pi l $S 10.0.0.1:8000 m1 sec ) > "$T/t180-ns.yaml"
+python3 -c 'import sys,yaml; l=yaml.safe_load(open(sys.argv[1])); assert l["metadata"]["namespace"]=="t4ns", l["metadata"]' "$T/t180-ns.yaml" || fail "T-180 AC2: AGENT_MATRIX_NS must move the Loop into that namespace"
+manifest t-pi pi l $S 10.0.0.1:8000 m1 sec > "$T/t180-nonns.yaml"
+python3 -c 'import sys,yaml; l=yaml.safe_load(open(sys.argv[1])); assert l["metadata"]["namespace"]=="samples", l["metadata"]' "$T/t180-nonns.yaml" || fail "T-180 AC2: without the variable nothing changes (the sample's own namespace)"
 
 # I286/T-1 b61200e8db: the REAL kind_load_images, with a stubbed docker and
 # kind on PATH. The docker stub emulates devbox's docker 20.10.24 (qa
@@ -865,5 +992,24 @@ set +e
 PATH="$T/bin:$PATH" HOME="$T/home" AGENT_MATRIX_CHILD=1 bash "$ROOT/hack/agent-matrix-lab.sh" abc tag1 > "$T/pre2.out" 2>&1; rc=$?
 set -e
 if [ $rc != 2 ] || ! grep -q 'FATAL need a 40-char sha' "$T/pre2.out"; then fail "a short sha must be refused"; fi
+
+# ---- T-180 finding 3: the operator's sidecar image flags name the LOCAL
+# images the run kind-loads, not a retagged ghcr name that does not exist ----
+# (kind-ref run 2026-12-31: the sandbox pods sat in ImagePullBackOff on
+# ghcr.io/papawattu/coxswain-model-proxy:<tag> while the run had loaded
+# local/coxswain/main-model-proxy:<tag> into the nodes.)
+T7_OLD='["--metrics-bind-address=:8443","--leader-elect","--memory-writer-image=ghcr.io/papawattu/coxswain-controller:v0.3.10","--dns-forwarder-image=ghcr.io/papawattu/coxswain-controller:v0.3.10","--runner-image=ghcr.io/papawattu/coxswain-runner:v0.3.10","--proxy-image=ghcr.io/papawattu/coxswain-model-proxy:v0.3.10","--tool-proxy-image=ghcr.io/papawattu/coxswain-tool-proxy:v0.3.10","--egress-proxy-image=ghcr.io/papawattu/coxswain-egress-proxy:v0.3.10","--agent-harness=pi=ghcr.io/papawattu/agent-pi:v0.3.10","--other-flag=x:v0.3.10"]'
+printf '%s' "$T7_OLD" | new_operator_args ae96d92 v0.3.10 "pi opencode" "opencode=1Gi hermes=1Gi" > "$T/args.out"
+want "$T/args.out" "--proxy-image=local/coxswain/main-model-proxy:ae96d92" "the model proxy flag names the local image"
+want "$T/args.out" "--tool-proxy-image=local/coxswain/main-tool-proxy:ae96d92" "the tool proxy flag names the local image"
+want "$T/args.out" "--egress-proxy-image=local/coxswain/main-egress-proxy:ae96d92" "the egress proxy flag names the local image"
+want "$T/args.out" "--runner-image=local/coxswain/runner:ae96d92" "the runner flag names the local image"
+want "$T/args.out" "--memory-writer-image=local/coxswain/main:ae96d92" "the memory-writer flag names the local main image"
+want "$T/args.out" "--dns-forwarder-image=local/coxswain/main:ae96d92" "the dns-forwarder flag names the local main image"
+want "$T/args.out" "--agent-harness=pi=local/coxswain/agent-pi:ae96d92" "the pi harness is the local agent image"
+want "$T/args.out" "--agent-harness=opencode=local/coxswain/agent-opencode:ae96d92,memory=1Gi" "the opencode harness keeps its memory"
+want "$T/args.out" "--other-flag=x:ae96d92" "an unrelated flag is retagged, not rewritten"
+want "$T/args.out" "--metrics-bind-address=:8443" "a flag with no tag is untouched"
+wantnot "$T/args.out" "ghcr.io" "no ghcr prefix survives"
 
 echo "agent-matrix-lab-test: OK"

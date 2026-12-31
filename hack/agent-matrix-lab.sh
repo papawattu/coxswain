@@ -56,7 +56,14 @@
 #     checkout is never detached (I282, R43 D91(a))
 #   AGENT_MATRIX_EVID       evidence dir (default ~/agent-matrix-evidence/<tag>)
 #   AGENT_MATRIX_LOG / AGENT_MATRIX_PIDFILE   (default ~/agent-matrix-<tag>.log / .pid)
-#   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default samples)
+#   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default
+#                           samples). T-180: the Loops are created in it (the
+#                           sample file's own namespace is overridden) and
+#                           every read, the RoleBinding and the Secret opt-in
+#                           follow it; unset, nothing changes. The namespace
+#                           must hold the Gitea seed and a samples-git-cred
+#                           Secret (secret_opt_in labels it and fails loudly
+#                           when it is missing).
 #   AGENT_MATRIX_ENDPOINT / AGENT_MATRIX_MODEL   (default 192.168.1.20:8000 / qwen4-35b-a3b-pool)
 #   AGENT_MATRIX_HARNESSES  (default "pi opencode codex claude-code hermes")
 #   AGENT_MATRIX_AGENTS     agents for L, X and T4 (default "runner" + the harnesses)
@@ -82,7 +89,7 @@ probe_payload() {
 # manifest <loop> <runner|harness> <l|x|t4p|t4t|learn|o3|root> <sample> <endpoint> <model> <secret> [probe-b64 needle1 needle2]
 manifest() {
   python3 - "$@" <<'PY'
-import sys, yaml
+import os, sys, yaml
 name, harness, kind, sample, endpoint, model, secret = sys.argv[1:8]
 extra = sys.argv[8:]
 docs = [d for d in yaml.safe_load_all(open(sample)) if d]
@@ -90,6 +97,15 @@ loop = docs[0]
 assert loop["kind"] == "Loop", loop["kind"]
 spec = loop["spec"]
 loop["metadata"]["name"] = name
+# T-180: AGENT_MATRIX_NS moves the Loop out of the sample's namespace. The
+# namespace's prerequisites (the Gitea seed, a labelled samples-git-cred, the
+# secret-reader RoleBinding) are the run's job — secret_opt_in "$NS" binds the
+# RoleBinding and labels the Secret there, and fails loudly when the Secret is
+# missing. Unset leaves the sample's own namespace, so the default run is
+# unchanged.
+ns = os.environ.get("AGENT_MATRIX_NS", "")
+if ns:
+    loop["metadata"]["namespace"] = ns
 base_goal = spec["goal"].strip()
 agent = {"endpointSecretRef": secret, "modelEndpoint": endpoint, "model": model}
 if harness != "runner":
@@ -595,6 +611,68 @@ usage_reading() {
   return 0
 }
 
+# T-180: the T3 evidence must not depend on the proxy pod after the Loop
+# ended. The operator deletes the finished Loop's proxy pod on its first
+# terminal reconcile (teardownTerminalPods, T-71), and wait_conditions can
+# hold save_end five minutes past that — the old save_end read proxy.log live
+# from the pod and got 'pods "..." not found' for a Loop that had actually
+# Succeeded. save_end therefore assembles proxy.log from the copies
+# stream_pod_logs streamed while the run was live, and the live read is the
+# fallback only while the pod still exists. When neither is available the
+# file is left EMPTY and the gap is printed: t3_verdict then reports FAIL /
+# NOT PROVEN on the evidence it does not have, never PASS (AC1).
+# save_proxy_log <loop> <evidence dir>
+save_proxy_log() {
+  local lp=$1 dir=$2 f="$2/$1/proxy.log" err
+  mkdir -p "$dir/$lp"
+  if compgen -G "$dir/$lp/pods/$lp-proxy.*.log" > /dev/null; then
+    cat "$dir/"$lp/pods/$lp-proxy.*.log > "$f"
+    echo "proxy.log for $lp: assembled from the streamed copy(ies) under $dir/$lp/pods (T-180: the operator deletes the finished Loop's proxy pod; the stream taken while it ran is the record)"
+    return 0
+  fi
+  if $K -n $NS get pod "$lp-proxy" -o name > /dev/null 2>&1; then
+    if err=$($K -n $NS logs "$lp-proxy" --all-containers 2>&1); then
+      printf '%s\n' "$err" > "$f"
+      echo "proxy.log for $lp: read live from $lp-proxy (T-180 fallback: the pod is still up and no streamed copy was taken)"
+    else
+      : > "$f"
+      echo "T3 $lp: NOT PROVEN — $lp-proxy is up but its logs could not be read ($err); proxy.log left empty so the verdict cannot PASS on a log it never read"
+    fi
+    return 0
+  fi
+  : > "$f"
+  echo "T3 $lp: NOT PROVEN — no streamed proxy log under $dir/$lp/pods and $lp-proxy is gone; proxy.log left empty so the verdict cannot PASS on a log it never read"
+}
+# capture_usage_once <loop> <usage.json>: T-180. The first capture wins.
+# The early capture (watch_capture, the moment the Loop goes terminal) is
+# best-effort: if the teardown deleted the proxy pod before the reader pod
+# could wget its 9090 endpoint, usage_reading saves nothing and a later call
+# may still catch the pod. A reading already on disk is never re-read,
+# overwritten or deleted by a failed later attempt (usage_reading's miss
+# paths rm their out file).
+capture_usage_once() {
+  local lp=$1 out=$2
+  if [ -s "$out" ]; then
+    echo "usage reading for $lp already saved ($out, captured while the Loop's pods were still up — T-180) — keeping it"
+    return 0
+  fi
+  usage_reading "$lp" "$lp-proxy" "$out"
+  return 0
+}
+# watch_capture <kind> <loop> <phase> <evidence dir>: T-180. Called by
+# watch_loops on every phase change; for a T3 Loop (kind l) that just went
+# terminal it captures the usage reading at once — before the operator's next
+# reconcile deletes the proxy pod (its 9090 usage endpoint goes with it).
+# Idempotent via capture_usage_once. Other kinds have no usage verdict, and
+# an in-progress phase is silent (the poll log owns the phase line).
+watch_capture() {
+  local kind=$1 lp=$2 ph=$3 dir=$4
+  case $kind:$ph in
+    l:Succeeded|l:Failed) mkdir -p "$dir/$lp"; capture_usage_once "$lp" "$dir/$lp/usage.json" ;;
+  esac
+  return 0
+}
+
 # kind_load_images: save each lab image and kind-load it into $KIND_NAME.
 # No --platform: every lab image is amd64-only, and docker 20.10 (devbox,
 # 20.10.24+dfsg1) rejects the flag with 'unknown flag' (rc 125) — T-1
@@ -684,6 +762,94 @@ record_image_revisions() { # $1 = evidence dir, $2 = tag, $3 = space-separated i
   if [ -n "$bad" ]; then
     echo "MISMATCH: revision label != $exp:$bad" | tee -a "$1/image-revisions.txt"
   fi
+}
+
+# T-180: stream_pod_logs, agent_log and watch_loops live above the LIB gate —
+# T-180's execution test sources the real blocks (the house pattern) to prove the
+# T3 evidence survives the operator's pod teardown (the streamed copies are the
+# record; watch_capture captures the usage reading at the terminal transition).
+# They are parameterised and read only the exported run globals ($K, $NS, $EVID,
+# $CAP_PIDS, $STREAMED), and function bodies resolve at call time, so the run
+# section below still finds them unchanged.
+
+# ----- capture ------------------------------------------------------------
+# Every container of a Loop's pods gets a `kubectl logs -f` stream from the
+# moment it runs, one file per pod uid, container and restart, so a container
+# that exits between two polls still has its log (R6 lost three agent logs to
+# a poll that read only terminated containers).
+declare -A STREAMED
+stream_pod_logs() {
+  local lp=$1 line pod uid ctr rc state f
+  mkdir -p "$EVID/$lp/pods"
+  while IFS='|' read -r pod uid ctr rc state; do
+    [ -n "$pod" ] || continue
+    local key="$uid/$ctr/$rc"
+    [ -n "${STREAMED[$key]:-}" ] && continue
+    f="$EVID/$lp/pods/$pod.${uid:0:8}.$ctr.r$rc.log"
+    STREAMED[$key]=1
+    if [ "$state" = running ]; then
+      $K -n $NS logs -f "$pod" -c "$ctr" > "$f" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
+    else
+      $K -n $NS logs "$pod" -c "$ctr" > "$f" 2>&1
+    fi
+  done < <($K -n $NS get pods -o json 2>/dev/null | python3 -c "
+import sys, json
+for p in json.load(sys.stdin).get('items', []):
+    m = p['metadata']
+    if not m['name'].startswith('$lp-'): continue
+    st = p.get('status', {})
+    for cs in (st.get('initContainerStatuses') or []) + (st.get('containerStatuses') or []):
+        s = cs.get('state') or {}
+        state = 'running' if 'running' in s else ('terminated' if 'terminated' in s else '')
+        if state: print('|'.join([m['name'], m['uid'], cs['name'], str(cs.get('restartCount', 0)), state]))
+")
+}
+agent_log() { cat "$EVID/$1/pods/$1-sandbox."*.agent.r*.log 2>/dev/null; }
+
+# watch_loops <limit s> <kind> <loop...>: until each is terminal.
+watch_loops() {
+  local limit=$1 kind=$2; shift 2
+  local start; start=$(date +%s)
+  declare -A PREV
+  while :; do
+    local open=0
+    for lp in "$@"; do
+      local ph; ph=$($K -n $NS get loop $lp -o jsonpath='{.status.phase}' 2>/dev/null)
+      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; watch_capture $kind $lp "$ph" "$EVID"; }
+      stream_pod_logs $lp
+      case "$ph" in Succeeded|Failed) ;; *) open=$((open + 1));; esac
+    done
+    [ $open = 0 ] && break
+    [ $(( $(date +%s) - start )) -gt $limit ] && { echo "$(date -u +%H:%M:%SZ) watch limit ${limit}s reached with $open Loop(s) not terminal"; break; }
+    sleep 5
+  done
+}
+
+# T-180 finding 3 (fix): the sidecar image flags name the LOCAL images the
+# run kind-loads (AGENT-HARNESSES.md:183), by role, whatever registry the
+# old args carried — the retagged ghcr name does not exist and the sandbox
+# pods sat in ImagePullBackOff on it (kind-ref run 2026-12-31, evidence
+# .samples/t180/kind-run-attempt1/). Unrelated flags keep the tag-only
+# rewrite; the agent-harness flags are rebuilt from HARNESSES below.
+new_operator_args() {
+  # stdin: the old args (JSON array); $1 new tag; $2 old tag; $3 harnesses;
+  # $4 the memory spec (the run's MEMORY).
+  python3 -c "
+import sys,json
+mem=dict(x.split('=',1) for x in '$4'.split())
+role={'--memory-writer-image':'main','--dns-forwarder-image':'main','--runner-image':'runner','--proxy-image':'main-model-proxy','--tool-proxy-image':'main-tool-proxy','--egress-proxy-image':'main-egress-proxy'}
+a=[]
+for x in json.load(sys.stdin):
+    if x.startswith('--agent-harness'): continue
+    for flag,local in role.items():
+        if x.startswith(flag+'='):
+            x=flag+'=local/coxswain/'+local+':$1'
+            break
+    else:
+        x=x.replace(':$2',':$1')
+    a.append(x)
+a+=['--agent-harness=%s=local/coxswain/agent-%s:$1%s' % (h,h,(',memory='+mem[h]) if h in mem else '') for h in '$3'.split()]
+print(json.dumps(a))"
 }
 
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
@@ -806,12 +972,7 @@ $K apply --server-side --force-conflicts -f "$EVID/admission.yaml" > "$EVID/admi
 for p in $($K -n kubearmor get pods -l kubearmor-app=kubearmor -o name); do
   $K -n kubearmor logs -f -c kubearmor $p --since=1s > "$EVID/ka-${p#pod/}.log" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
 done
-NEWARGS=$(echo "$OLDARGS" | python3 -c "
-import sys,json
-mem=dict(x.split('=',1) for x in '$MEMORY'.split())
-a=[x.replace(':$OLDTAG',':$TAG') for x in json.load(sys.stdin) if not x.startswith('--agent-harness')]
-a+=['--agent-harness=%s=local/coxswain/agent-%s:$TAG%s' % (h,h,(',memory='+mem[h]) if h in mem else '') for h in '$HARNESSES'.split()]
-print(json.dumps(a))")
+NEWARGS=$(echo "$OLDARGS" | new_operator_args "$TAG" "$OLDTAG" "$HARNESSES" "$MEMORY")
 echo "new args: $NEWARGS"
 $K -n $D patch $DEP --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":$NEWARGS}]" >/dev/null
 $K -n $D set image $DEP manager=local/coxswain/main:$TAG >/dev/null
@@ -846,73 +1007,25 @@ SECRET_ROLE=$($K -n $NS get rolebinding coxswain-secret-reader -o jsonpath='{.ro
 secret_opt_in "$NS" samples-git-cred "$SECRET" || fatal "Secret opt-in in $NS"
 # opt-in: end
 
-# ----- capture ------------------------------------------------------------
-# Every container of a Loop's pods gets a `kubectl logs -f` stream from the
-# moment it runs, one file per pod uid, container and restart, so a container
-# that exits between two polls still has its log (R6 lost three agent logs to
-# a poll that read only terminated containers).
-declare -A STREAMED
-stream_pod_logs() {
-  local lp=$1 line pod uid ctr rc state f
-  mkdir -p "$EVID/$lp/pods"
-  while IFS='|' read -r pod uid ctr rc state; do
-    [ -n "$pod" ] || continue
-    local key="$uid/$ctr/$rc"
-    [ -n "${STREAMED[$key]:-}" ] && continue
-    f="$EVID/$lp/pods/$pod.${uid:0:8}.$ctr.r$rc.log"
-    STREAMED[$key]=1
-    if [ "$state" = running ]; then
-      $K -n $NS logs -f "$pod" -c "$ctr" > "$f" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
-    else
-      $K -n $NS logs "$pod" -c "$ctr" > "$f" 2>&1
-    fi
-  done < <($K -n $NS get pods -o json 2>/dev/null | python3 -c "
-import sys, json
-for p in json.load(sys.stdin).get('items', []):
-    m = p['metadata']
-    if not m['name'].startswith('$lp-'): continue
-    st = p.get('status', {})
-    for cs in (st.get('initContainerStatuses') or []) + (st.get('containerStatuses') or []):
-        s = cs.get('state') or {}
-        state = 'running' if 'running' in s else ('terminated' if 'terminated' in s else '')
-        if state: print('|'.join([m['name'], m['uid'], cs['name'], str(cs.get('restartCount', 0)), state]))
-")
-}
-agent_log() { cat "$EVID/$1/pods/$1-sandbox."*.agent.r*.log 2>/dev/null; }
 save_end() {
   local lp=$1
   stream_pod_logs $lp
-  $K -n $NS logs $lp-proxy --all-containers > "$EVID/$lp/proxy.log" 2>&1
-  # I286: the proxy's own cumulative reading, saved while the proxy pod is
-  # still alive (the pod goes with the Loop; the T3 verdict needs the file
-  # beside proxy.log to prove the audit count, internal/proxy/meter.go).
-  # The reading comes from a one-shot reader pod admitted by the usage-port
-  # NetworkPolicy (a host curl is not an admitted peer), NOT PROVEN on a miss
-  # so an empty/invalid reading can never turn into PASS (AC1, AC7).
-  usage_reading "$lp" "$lp-proxy" "$EVID/$lp/usage.json"
+  # T-180: proxy.log comes from the copies streamed while the run was live —
+  # the operator deletes the finished Loop's proxy pod (teardownTerminalPods,
+  # T-71) and wait_conditions below can hold this function five minutes past
+  # that. save_proxy_log's live read is the fallback only while the pod still
+  # exists; an unread log is left empty and printed, never invented.
+  save_proxy_log $lp "$EVID"
+  # I286/T-180: the usage reading was captured as early as possible
+  # (watch_capture, the moment the Loop went terminal — the 9090 endpoint
+  # goes with the pod). This keeps the first saved reading and retries only
+  # when none was saved; usage_reading leaves no file on a miss.
+  capture_usage_once $lp "$EVID/$lp/usage.json"
   $K -n $NS logs -l coxswain.io/verify-for=$lp --all-containers --prefix --tail=-1 > "$EVID/$lp/verify.log" 2>&1
   $K -n $NS get loop $lp -o json > "$EVID/$lp/loop-end.json"
   $K -n $NS get kubearmorpolicy coxswain-$lp -o json > "$EVID/$lp/kubearmorpolicy.json" 2>&1
   $K -n $NS get pod $lp-sandbox -o json > "$EVID/$lp/sandbox-pod.json" 2>&1
   agent_log $lp > "$EVID/$lp/agent.log"
-}
-# watch_loops <limit s> <loop...>: until each is terminal.
-watch_loops() {
-  local limit=$1; shift
-  local start; start=$(date +%s)
-  declare -A PREV
-  while :; do
-    local open=0
-    for lp in "$@"; do
-      local ph; ph=$($K -n $NS get loop $lp -o jsonpath='{.status.phase}' 2>/dev/null)
-      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; }
-      stream_pod_logs $lp
-      case "$ph" in Succeeded|Failed) ;; *) open=$((open + 1));; esac
-    done
-    [ $open = 0 ] && break
-    [ $(( $(date +%s) - start )) -gt $limit ] && { echo "$(date -u +%H:%M:%SZ) watch limit ${limit}s reached with $open Loop(s) not terminal"; break; }
-    sleep 5
-  done
 }
 # wait_conditions <loop>: after Succeeded, wait for the Judge, delivery and
 # memory-write conditions (5 min at most).
@@ -948,7 +1061,7 @@ run_batches() {
     # The first Loop of the run shows it for all: they name the same Secrets.
     [ -n "${OPTED_IN:-}" ] || { secrets_usable "$NS" "$lp" || fatal "Loop $lp cannot start"; OPTED_IN=1; }
     # opt-in: end
-    watch_loops $limit "${batch[@]}"
+    watch_loops $limit $kind "${batch[@]}"
     for lp in "${batch[@]}"; do
       [ $kind = l ] && wait_conditions $lp
       save_end $lp

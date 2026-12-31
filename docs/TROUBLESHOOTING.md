@@ -1963,6 +1963,21 @@ with no alert line for them (T-206) — and learn mode records little or
 nothing. Keep cluster-wide visibility off, and annotate each namespace that runs
 Loops with `kubearmor-visibility=process,file,network` (QUICKSTART Step 3).
 
+**The operator says it: `VisibilityOff`** (T-213). When a Loop's namespace
+has no `kubearmor-visibility` annotation and the cluster's visibility is
+`none`, the Loop carries a `VisibilityOff` condition (`True`, reason
+`NamespaceNotAnnotated`) whose message names the namespace and the
+annotation to set, and one Warning Event (reason `VisibilityOff`) fires for
+the change. The Event fires once per change, not once per pass, and the
+condition clears when the annotation is set or the cluster's visibility is
+not `none`. In enforcing mode the same fact appears as a suffix on the
+`PolicyBlocked` message — "; KubeArmor visibility is off for this Loop's
+namespace (no kubearmor-visibility annotation), so blocked actions may be
+missing from this count" — instead of a second condition. Nothing is held
+or failed by it (Q5): it is a report, like a block. A Loop whose visibility
+cannot be read (the posture ConfigMap is absent) gets no `VisibilityOff`
+condition; the engine's own surfaces report that.
+
 The message also names how many alerts could not be attributed to **any** Loop:
 a sandbox pod without the operator's `coxswain.io/loop` label (hand-created, or
 an old pod) is a diagnostic, never a guessed attribution.

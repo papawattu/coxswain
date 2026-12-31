@@ -489,7 +489,23 @@ func (r *LoopReconciler) fenceDNS(ctx context.Context, loop *v1alpha1.Loop) erro
 		why = "the forwarder cannot be fully restored (a part of it is gone and its recreation is refused): " + ensureErr.Error()
 		passContinues = true
 	default:
-		return ensureErr
+		// T-246 (bug against T-210, ruling 7259584ef8 item (c)): the pod is
+		// ours and allow-listed and no part is GONE (dnsForwarderPartGone is
+		// false), yet ensureDNSForwarder still failed — a Service of the same
+		// name owned by another controller, or a NetworkPolicy that admission
+		// refuses to repair. The forwarder cannot be fully restored, but this
+		// error must not END the pass before the enforcement gate and the
+		// spec.suspend gate have run: T-204 (a policy that is gone stops no
+		// verify Job) and T-191 (the agent goes on) want the agent to keep
+		// running after such errors, and the gates only have to be looked at
+		// in the same pass. Return nil so the pass CONTINUES; the gates (D30's
+		// live enforcement read and the pause mechanics in ensureSandbox)
+		// decide whether the agent is stopped — every ensure error goes
+		// through the gates. The retry signal still reaches the caller —
+		// phaseBootstrap's ensureDNSForwarder fails again and ends the pass
+		// with the same error, DEFERRED until after ensureSandbox (T-246
+		// part 2), so the pause/suspend step runs first.
+		return nil
 	}
 	if err := r.stopAgentAndSurfaceDNSHold(ctx, loop, why); err != nil {
 		return cmp.Or(ensureErr, err)

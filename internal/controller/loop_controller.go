@@ -914,15 +914,40 @@ func (r *LoopReconciler) phaseBootstrap(ctx context.Context, loop *coxv1alpha1.L
 	// calling it here (before ensureSandbox) ensures the Service exists on
 	// the first reconcile, so the sandbox is created on the first reconcile
 	// (not held for an extra reconcile).
+	// T-246 (bug against T-210, ruling 7259584ef8 item (c)): a failing
+	// ensureDNSForwarder must not END the pass before the pause mechanics and
+	// the suspension gate inside ensureSandbox have run — spec.suspend and the
+	// D30 fail-closed cascade are gates, and every ensure error has to go
+	// through them in the same pass. The error is DEFERRED, not dropped:
+	// ensureSandbox runs first (it suspends a running sandbox when a gate is
+	// closed), then the same error ends the pass and requeues.
+	//
+	// The deferral applies ONLY to the T-246 residue class (the error is not
+	// "a part is GONE and its recreation refused"). The T-240 part-GONE class
+	// keeps ending the pass HERE, before ensureSandbox: fenceDNS's stop
+	// already suspended the sandbox, and dnsForwarderReadiness does not look
+	// at the NetworkPolicy, so a CreateOrUpdate here would RESUME the stopped
+	// sandbox before the forwarder is fully restored (the bnp control caught
+	// exactly that). The two classes are told apart by dnsForwarderPartGone,
+	// the same predicate fenceDNS used.
+	var dnsEnsureErr error
+	deferDNSEnsure := false
 	if !terminalQuiescent(loop) { // T-71: a finished Loop's forwarder is torn down
-		if err := r.ensureDNSForwarder(ctx, loop); err != nil {
-			return false, false, 0, err
+		dnsEnsureErr = r.ensureDNSForwarder(ctx, loop)
+		if dnsEnsureErr != nil && !r.dnsForwarderPartGone(ctx, loop) {
+			deferDNSEnsure = true
 		}
+	}
+	if dnsEnsureErr != nil && !deferDNSEnsure {
+		return false, false, 0, dnsEnsureErr
 	}
 
 	memoryRequeue, err := r.ensureSandbox(ctx, loop, pauseBlocked)
 	if err != nil {
 		return false, false, 0, err
+	}
+	if deferDNSEnsure {
+		return changed, resumeCleared, memoryRequeue, dnsEnsureErr
 	}
 	return changed, resumeCleared, memoryRequeue, nil
 }

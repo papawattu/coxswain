@@ -459,6 +459,7 @@ watch_capture x mx-hermes Succeeded "$T/t180w3" > "$T/o"
 #     reconcile deletes the pod (AC1). The stub's Loop phase flips to Succeeded
 #     on the second poll; sleep is stubbed to keep the poll fast.
 rm -rf "$T/t180wl"; mkdir -p "$T/t180wl"; rm -f "$T5_LOOPS_N"
+# shellcheck disable=SC2034  # used by the sourced stream_pod_logs, which shellcheck cannot see across the source boundary
 CAP_PIDS=""  # the run section declares it below the gate; stream_pod_logs appends to it
 : > "$KSTUB_LOG"; echo 10.10.10.10 > "$KSTUB_IP_FILE"; touch "$KSTUB_APPLY_OK"; echo Succeeded > "$KSTUB_PHASE_FILE"; cp "$T/t180.reading" "$KSTUB_BODY_FILE"
 ( export EVID="$T/t180wl"; watch_loops 30 l m-wl ) > "$T/o"

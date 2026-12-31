@@ -25,7 +25,7 @@ import (
 // pod-json outcome read, the log read, and the delete (recorded). A label
 // lookup (args contain "-l") is counted: the fixed reader must never do one
 // (T-197 AC5: a stale pod with the same label must never be read or deleted).
-func t197Reader(pvcOut string, pvcErr error, podJSON, logsOut string,
+func t197Reader(pvcOut string, pvcErr error, logsOut string,
 	deleted *[]string, labelLookups *int) *peekMemoryReader {
 	return &peekMemoryReader{
 		ns: "ns",
@@ -40,7 +40,7 @@ func t197Reader(pvcOut string, pvcErr error, podJSON, logsOut string,
 				}
 				return "peek-abc", nil
 			case strings.Contains(joined, "pod"):
-				return podJSON, nil
+				return peekPodSucceededJSON, nil
 			}
 			return "", fmt.Errorf("unexpected get: %s", joined)
 		},
@@ -66,7 +66,7 @@ const t197CreateOut = "pod/cox-memory-peek-abc123 created\n"
 // report cannot be trusted to mean anything.
 func TestT197ReadRequiresCountLine(t *testing.T) {
 	p := t197Reader(`{"kind":"PersistentVolumeClaim"}`, nil,
-		peekPodSucceededJSON, "-- abc123def456abcdef:\nlesson one\n", nil, nil)
+		"-- abc123def456abcdef:\nlesson one\n", nil, nil)
 	content, found, err := p.Read(context.Background(), "memory-pvc")
 	if err == nil {
 		t.Fatalf("a log without the file-count line must be an error, got found=%v content=%q", found, content)
@@ -81,7 +81,7 @@ func TestT197ReadRequiresCountLine(t *testing.T) {
 // verified empty read.
 func TestT197ReadEmptyOnlyWhenPodReportsZero(t *testing.T) {
 	p := t197Reader(`{"kind":"PersistentVolumeClaim"}`, nil,
-		peekPodSucceededJSON, "memory-files: 0\n", nil, nil)
+		"memory-files: 0\n", nil, nil)
 	content, found, err := p.Read(context.Background(), "memory-pvc")
 	if err != nil {
 		t.Fatalf("a verified-empty read must not be an error: %v", err)
@@ -98,7 +98,7 @@ func TestT197ReadEmptyOnlyWhenPodReportsZero(t *testing.T) {
 // stripped from what the CLI returns (the user must not see it as a lesson).
 func TestT197ReadCountLineNotReturnedAsContent(t *testing.T) {
 	p := t197Reader(`{"kind":"PersistentVolumeClaim"}`, nil,
-		peekPodSucceededJSON, "-- abc123def456abcdef:\nlesson one\n\nmemory-files: 1\n", nil, nil)
+		"-- abc123def456abcdef:\nlesson one\n\nmemory-files: 1\n", nil, nil)
 	content, found, err := p.Read(context.Background(), "memory-pvc")
 	if err != nil {
 		t.Fatalf("Read: %v", err)
@@ -118,7 +118,7 @@ func TestT197ReadCountLineNotReturnedAsContent(t *testing.T) {
 // NOT "no memory yet". Only NotFound means the memory does not exist.
 func TestT197PvcApiErrorIsNotNoMemory(t *testing.T) {
 	p := t197Reader("", errors.New(`Error from server (Forbidden): persistentvolumeclaims "memory-pvc" is forbidden: user cannot get`),
-		peekPodSucceededJSON, "memory-files: 0\n", nil, nil)
+		"memory-files: 0\n", nil, nil)
 	_, _, err := p.Read(context.Background(), "memory-pvc")
 	if err == nil {
 		t.Fatal("a forbidden PVC read must be an error, not a silent 'no memory'")
@@ -135,7 +135,7 @@ func TestT197PvcApiErrorIsNotNoMemory(t *testing.T) {
 // note, not an error). This passes before and after the fix.
 func TestT197PvcMissingIsNoMemory(t *testing.T) {
 	p := t197Reader("", errors.New(`Error from server (NotFound): persistentvolumeclaims "memory-pvc" not found`),
-		peekPodSucceededJSON, "memory-files: 0\n", nil, nil)
+		"memory-files: 0\n", nil, nil)
 	_, _, err := p.Read(context.Background(), "memory-pvc")
 	if !isNoMemoryErr(err) {
 		t.Fatalf("a NotFound PVC must be memoryNotFoundErr, got %v", err)
@@ -150,7 +150,7 @@ func TestT197DeletesOnlyThePodItCreated(t *testing.T) {
 	var deleted []string
 	labelLookups := 0
 	p := t197Reader(`{"kind":"PersistentVolumeClaim"}`, nil,
-		peekPodSucceededJSON, "memory-files: 0\n", &deleted, &labelLookups)
+		"memory-files: 0\n", &deleted, &labelLookups)
 	if _, _, err := p.Read(context.Background(), "memory-pvc"); err != nil {
 		t.Fatalf("Read: %v", err)
 	}

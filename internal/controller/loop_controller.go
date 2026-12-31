@@ -1336,6 +1336,14 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// snapshot above makes the condition-only change persist.
 	r.clearStalePhaseBlockSurface(ctx, &loop)
 
+	// T-197 AC4: the MemoryLoaded surface (what the memory volume held at the
+	// last copy-in, told apart from "we could not read it"). It runs here — after
+	// the condsBefore snapshot (a condition-only change persists through the
+	// trailing status write) and before the holds that can return early — and
+	// makes no decision while there is nothing to decide from (repo-less Loop,
+	// no sandbox pod yet, copy-in still running).
+	r.surfaceMemoryLoaded(ctx, &loop)
+
 	// C6a + D34: validate the referenced AgentPolicies and the
 	// endpointSecretRef + modelEndpoint pair (the validateStep helper keeps
 	// the Reconcile within the gocyclo budget).

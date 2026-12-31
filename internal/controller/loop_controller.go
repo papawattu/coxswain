@@ -3336,10 +3336,10 @@ func proxyHoldItemFor(loop *coxv1alpha1.Loop, subject string, pod *corev1.Pod, e
 // tool is named, not just the first). A read error yields one fail-closed item
 // naming the read itself, exactly as toolProxyGatesSuspended returned true on
 // any read error.
-func (r *LoopReconciler) toolProxyHoldItems(ctx context.Context, loop *coxv1alpha1.Loop) ([]proxyHoldItem, error) {
+func (r *LoopReconciler) toolProxyHoldItems(ctx context.Context, loop *coxv1alpha1.Loop) ([]proxyHoldItem, int, error) {
 	tools, err := r.effectivePolicyTools(ctx, loop)
 	if err != nil {
-		return []proxyHoldItem{proxyHoldItemFor(loop, "the effective tool list read", nil, err)}, err
+		return []proxyHoldItem{proxyHoldItemFor(loop, "the effective tool list read", nil, err)}, 0, err
 	}
 	var items []proxyHoldItem
 	for _, tool := range tools {
@@ -3353,7 +3353,7 @@ func (r *LoopReconciler) toolProxyHoldItems(ctx context.Context, loop *coxv1alph
 			items = append(items, proxyHoldItemFor(loop, "the tool proxy pod "+name, pod, nil))
 		}
 	}
-	return items, nil
+	return items, len(tools), nil
 }
 
 // sandboxProxyHold (T-233) is the I42b + D41c gate pair with its hold
@@ -3390,12 +3390,16 @@ func (r *LoopReconciler) sandboxProxyHold(ctx context.Context, loop *coxv1alpha1
 	// effective policy has ≥1 tool (the owned+Ready gate, D35a pattern;
 	// order-independent like the I42b/I42c-review gates — it reads the live
 	// objects). Fails closed on a transient read error, never skips.
-	toolItems, terr := r.toolProxyHoldItems(ctx, loop)
+	toolItems, toolCount, terr := r.toolProxyHoldItems(ctx, loop)
 	items = append(items, toolItems...)
 	held := len(items) > 0
 	// required is only read when items is empty: the gate still applies (a
 	// Ready proxy) vs the Loop no longer needing either proxy at all.
-	r.surfaceProxyNotReady(loop, items, egressApplies || terr != nil || len(toolItems) > 0)
+	// Review P2: required is true whenever the tool gate APPLIES (tools exist),
+	// not only when a not-Ready tool item is listed — a tool-only Loop whose
+	// proxies are all Ready clears to Ready, not NotRequired: it has NOT stopped
+	// requiring its tool proxies, and the gate re-holds if one dies again.
+	r.surfaceProxyNotReady(loop, items, egressApplies || terr != nil || toolCount > 0)
 	return held
 }
 
@@ -5365,8 +5369,8 @@ func (r *LoopReconciler) cleanupStaleToolProxies(ctx context.Context, loop *coxv
 // this is the boolean the D41c specs pin, delegated to it — one enumeration,
 // no drift between the surfaced message and the gate.
 func (r *LoopReconciler) toolProxyGatesSuspended(ctx context.Context, loop *coxv1alpha1.Loop) bool {
-	items, err := r.toolProxyHoldItems(ctx, loop)
-	if err != nil {
+	items, _, terr := r.toolProxyHoldItems(ctx, loop)
+	if terr != nil {
 		return true // read error → fail closed
 	}
 	return len(items) > 0 // no tools → no items → no gate

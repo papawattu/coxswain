@@ -358,6 +358,35 @@ var _ = Describe("T-233: the egress and tool proxy gates surface their hold", fu
 		Expect(cond.Reason).To(Equal("NotRequired"))
 	})
 
+	It("clears to Ready — not NotRequired — for a tool-only Loop whose tool proxy is Ready (review P2)", func() {
+		r.Enforcer = &fakeEnforcer{enforcing: true, reason: "Enforcing"}
+		name := "t233-toolonly"
+		// No network allows: the egress gate does not apply. One tool: the D41c
+		// gate applies for as long as the tool exists, even when its pod is
+		// Ready — the clear must then say Ready, not NotRequired, because the
+		// Loop has NOT stopped requiring its tool proxies (the gate re-holds if
+		// one dies again).
+		Expect(k8sClient.Create(ctx, buildPolicy("t233-pol-toolonly", t233NS, nil,
+			[]coxv1alpha1.ToolSpec{t233Tool}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, buildLoop(name, t233NS, []string{"t233-pol-toolonly"}))).To(Succeed())
+		seedLoopBaseCommit(ctx, k8sClient, name, t233NS)
+
+		reconcileLoop(name, t233NS)
+		Expect(proxyCondition(name).Reason).To(Equal("Starting"))
+
+		markPodReady(getPod(toolProxyPodName(name, "gh")))
+		reconcileLoop(name, t233NS)
+
+		cond := proxyCondition(name)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("Ready"),
+			"the Loop still requires its tool proxy — the clear is Ready, not NotRequired")
+		Expect(cond.Message).To(ContainSubstring("every required proxy is Ready"))
+		Expect(sandboxMode(name, t233NS)).To(Equal(sandboxv1beta1.SandboxOperatingModeRunning),
+			"a Ready tool proxy is not a hold — the sandbox must run")
+		Expect(warningProxyEvents()).To(BeEmpty())
+	})
+
 	It("shows ProxyNotReady beside DNSForwarderNotReady when both gates fail during the DNS hold (T-210 amended criterion 4)", func() {
 		r.Enforcer = &fakeEnforcer{enforcing: true, reason: "Enforcing"}
 		name := "t233-dns-hold"

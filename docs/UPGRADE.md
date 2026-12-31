@@ -67,9 +67,10 @@ operator keeps the gap until it starts again (the next phase or a restart). Only
 containers started after the upgrade run the proof.
 
 **Keep the operator and the runner images on the same release.** An older runner
-may not know the proof flags; it exits with code 2 and the operator logs that the
-image "can be older than the operator". Use an image of the same release as the
-operator.
+may not know the proof flags; it exits with code 2. The Loop surfaces this, not
+only the operator log: it ends as Failed, and the failure message names the
+image - "the image <image> can be older than the operator: its runner may not
+know the flag". Use an image of the same release as the operator.
 
 Every release up to and including v0.3.11 has the gap; the proof ships in
 v0.3.12.
@@ -100,7 +101,11 @@ kubectl -n kubearmor get cm kubearmor-config -o jsonpath='{.data.defaultFilePost
 Look also at the namespaces of your Loops: the annotation `kubearmor-file-posture`
 or `kubearmor-network-posture` replaces the cluster setting. If the check prints
 anything else or an error, pause your Loops, set both values to `block`, check again,
-and resume them. Do not only remove the annotations: KubeArmor can keep the old value
+and resume them. If a namespace has one of the two posture annotations, set BOTH
+to block, not only the annotated one: the unannotated posture is the one
+KubeArmor can keep stale after a cluster change, so a Loop resumed there can say
+Enforcing while a list does not hold (T-259, a known P2 defect of this release).
+Do not only remove the annotations: KubeArmor can keep the old value
 until its agent restarts, so set them to `block`.
 
 ```bash

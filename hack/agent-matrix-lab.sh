@@ -56,7 +56,14 @@
 #     checkout is never detached (I282, R43 D91(a))
 #   AGENT_MATRIX_EVID       evidence dir (default ~/agent-matrix-evidence/<tag>)
 #   AGENT_MATRIX_LOG / AGENT_MATRIX_PIDFILE   (default ~/agent-matrix-<tag>.log / .pid)
-#   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default samples)
+#   AGENT_MATRIX_NS         Loop namespace with the Gitea seed (default
+#                           samples). T-180: the Loops are created in it (the
+#                           sample file's own namespace is overridden) and
+#                           every read, the RoleBinding and the Secret opt-in
+#                           follow it; unset, nothing changes. The namespace
+#                           must hold the Gitea seed and a samples-git-cred
+#                           Secret (secret_opt_in labels it and fails loudly
+#                           when it is missing).
 #   AGENT_MATRIX_ENDPOINT / AGENT_MATRIX_MODEL   (default 192.168.1.20:8000 / qwen4-35b-a3b-pool)
 #   AGENT_MATRIX_HARNESSES  (default "pi opencode codex claude-code hermes")
 #   AGENT_MATRIX_AGENTS     agents for L, X and T4 (default "runner" + the harnesses)
@@ -82,7 +89,7 @@ probe_payload() {
 # manifest <loop> <runner|harness> <l|x|t4p|t4t|learn|o3|root> <sample> <endpoint> <model> <secret> [probe-b64 needle1 needle2]
 manifest() {
   python3 - "$@" <<'PY'
-import sys, yaml
+import os, sys, yaml
 name, harness, kind, sample, endpoint, model, secret = sys.argv[1:8]
 extra = sys.argv[8:]
 docs = [d for d in yaml.safe_load_all(open(sample)) if d]
@@ -90,6 +97,15 @@ loop = docs[0]
 assert loop["kind"] == "Loop", loop["kind"]
 spec = loop["spec"]
 loop["metadata"]["name"] = name
+# T-180: AGENT_MATRIX_NS moves the Loop out of the sample's namespace. The
+# namespace's prerequisites (the Gitea seed, a labelled samples-git-cred, the
+# secret-reader RoleBinding) are the run's job — secret_opt_in "$NS" binds the
+# RoleBinding and labels the Secret there, and fails loudly when the Secret is
+# missing. Unset leaves the sample's own namespace, so the default run is
+# unchanged.
+ns = os.environ.get("AGENT_MATRIX_NS", "")
+if ns:
+    loop["metadata"]["namespace"] = ns
 base_goal = spec["goal"].strip()
 agent = {"endpointSecretRef": secret, "modelEndpoint": endpoint, "model": model}
 if harness != "runner":

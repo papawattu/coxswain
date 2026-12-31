@@ -24,6 +24,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -178,7 +179,8 @@ func memoryExport(ctx context.Context, store MemoryStore, repoURL string, w io.W
 		return 0, fmt.Errorf("read memory PVC %s: %w", name, err)
 	}
 	if len(files) == 0 {
-		return 0, fmt.Errorf("no memory to export: the memory PVC %s is empty", name)
+		// T-197 AC2: only a pod-reported zero count reaches here — say that.
+		return 0, fmt.Errorf("no memory to export: the memory pod reported zero lesson files in the memory PVC %s", name)
 	}
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -335,14 +337,23 @@ type kubectlMemoryStore struct {
 	storageClass string // "" = the cluster default
 }
 
-const memoryListScript = `for f in /memory/*.txt; do [ -f "$f" ] || continue; printf '%s ' "${f#/memory/}"; base64 "$f" | tr -d '\n'; echo; done`
+// memoryListScript lists the memory directory's *.txt lessons for the export.
+// T-197 AC3: the directory check is explicit — a missing or unreadable
+// /memory fails loudly (exit 1 with a message on stderr); exit 0 with empty
+// output would read as "no lessons", which is how a failed read masqueraded
+// as an empty memory. The last line is the pod's report of how many files it
+// listed ("memory-files: <n>"); the CLI verifies it (AC2).
+const memoryListScript = `if [ ! -d /memory ] || [ ! -r /memory ]; then echo "memory-list-failed: /memory is not a readable directory" >&2; exit 1; fi; count=0; for f in /memory/*.txt; do [ -f "$f" ] || continue; [ -r "$f" ] || { echo "memory-list-failed: cannot read $f" >&2; exit 1; }; printf '%s ' "${f#/memory/}"; base64 "$f" | tr -d '\n'; echo; count=$((count+1)); done; echo "memory-files: $count"`
 
 // memoryWriteScript decodes <name> <base64> argument pairs into /memory,
 // never overwriting an existing file (no-clobber via a temp file + mv). The temp
 // file has a memkey.TempPrefix name with the pod's host name in it, so two
-// imports at the same time do not share one, and the trap removes it after an
-// error (T-198).
-const memoryWriteScript = `set -e; t=; trap 'rm -f "$t"' EXIT; while [ $# -gt 0 ]; do t="/memory/.tmp-$1-$(hostname)-$$"; printf '%s' "$2" | base64 -d > "$t"; if [ -e "/memory/$1" ]; then rm -f "$t"; else mv "$t" "/memory/$1"; fi; shift 2; done`
+// writers importing at the same time do not share one, and the trap removes it
+// after an error (T-198). The last line is the pod's report of how many files
+// it wrote ("memory-files: <n>"): the CLI verifies the report the same way it
+// verifies a read (T-197 AC2/AC4) — a write pod that does not report is an
+// error, never a silent success.
+const memoryWriteScript = `set -e; t=; trap 'rm -f "$t"' EXIT; n=0; while [ $# -gt 0 ]; do t="/memory/.tmp-$1-$(hostname)-$$"; printf '%s' "$2" | base64 -d > "$t"; if [ -e "/memory/$1" ]; then rm -f "$t"; else mv "$t" "/memory/$1"; n=$((n+1)); fi; shift 2; done; echo "memory-files: $n"`
 
 func (k *kubectlMemoryStore) ListFiles(ctx context.Context, pvcName string) (map[string][]byte, error) {
 	out, _, err := k.pod.runPod(ctx, pvcName, true, []string{memShell, "-c", memoryListScript})
@@ -352,13 +363,31 @@ func (k *kubectlMemoryStore) ListFiles(ctx context.Context, pvcName string) (map
 	return parseMemoryList(out)
 }
 
-// parseMemoryList parses the list script's "<name> <base64>" lines.
+// parseMemoryList parses the list script's "<name> <base64>" lines. The pod's
+// report ("memory-files: <n>") must be the last line, and its count must match
+// the lines read (T-197 AC2): a list without the report, or with a count that
+// does not match, is an error — never a silent partial read.
 func parseMemoryList(out string) (map[string][]byte, error) {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return nil, errors.New("cli: the memory pod returned no output (no file-count line)")
+	}
+	lines := strings.Split(trimmed, "\n")
+	reported, ok := strings.CutPrefix(lines[len(lines)-1], "memory-files: ")
+	if !ok {
+		return nil, fmt.Errorf("cli: the memory pod did not report its file count (last line %q)", lines[len(lines)-1])
+	}
+	count, cerr := strconv.Atoi(reported)
+	if cerr != nil || count < 0 {
+		return nil, fmt.Errorf("cli: the memory pod's file-count line %q is not a count", lines[len(lines)-1])
+	}
 	files := map[string][]byte{}
-	for line := range strings.SplitSeq(out, "\n") {
+	data := 0
+	for _, line := range lines[:len(lines)-1] {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		data++
 		name, b64, ok := strings.Cut(line, " ")
 		if !ok || lessonNameRe.FindString(name) == "" {
 			continue // not a lesson file (the writer only creates <sha256>.txt)
@@ -368,6 +397,9 @@ func parseMemoryList(out string) (map[string][]byte, error) {
 			return nil, fmt.Errorf("decode memory file %s: %w", name, derr)
 		}
 		files[name] = body
+	}
+	if count != data {
+		return nil, fmt.Errorf("cli: the memory pod reported %d file(s) but %d line(s) were read: the read is not trusted", count, data)
 	}
 	return files, nil
 }
@@ -408,7 +440,7 @@ func (k *kubectlMemoryStore) WriteFiles(ctx context.Context, pvcName string, fil
 		return err
 	}
 	if _, err := k.pod.peekKubectlGet(ctx, "get", "pvc", pvcName, "-o", "json"); err != nil {
-		if cerr := k.pod.peekKubectlCreate(ctx, memoryPVCManifest(pvcName, k.ns, k.storageClass), "create", "-f", "-"); cerr != nil {
+		if _, cerr := k.pod.peekKubectlCreate(ctx, memoryPVCManifest(pvcName, k.ns, k.storageClass), "create", "-f", "-"); cerr != nil {
 			// Another importer (or the operator) may have created it between
 			// our get and create: that is fine, the PVC exists.
 			if _, gerr := k.pod.peekKubectlGet(ctx, "get", "pvc", pvcName, "-o", "json"); gerr != nil {

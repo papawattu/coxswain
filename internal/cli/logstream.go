@@ -43,6 +43,16 @@ func (k *kubectlLogStreamer) Stream(ctx context.Context, loop, component string)
 // coxswain.io/verify-for label and streams each check-N container.
 func (k *kubectlLogStreamer) streamVerifyContainers(ctx context.Context, loop string) error {
 	nsArgs := kubeFlagArgs(k.ns)
+	// T-197 AC6 ruling (review 6571327658): this label lookup is NOT the
+	// memory-reader defect the task fixes, so it is not changed. The memory
+	// defect was a READ that failed reporting itself as "no lessons"; here
+	// (a) nothing is deleted — the pod is only streamed, so no other command's
+	// pod is ever removed; (b) the label is scoped to THIS Loop
+	// (verify-for=<loop>), and one Loop has one verify Job, so the lookup can
+	// only find this Loop's own pod; (c) the verify check output is not a file
+	// count, so there is no "empty" verdict to false — an absent pod is the
+	// documented no-verify case below. The name-only read/delete pattern the
+	// task adds lives in the memory reader and the workspace peek pod.
 	// Find the verify pod (the verify-for label is on the Job's pod).
 	podName, err := kubectlOutput(ctx, append(nsArgs, "get", "pod", "-l", verifyForLabel+"="+loop,
 		"-o", "jsonpath={.items[0].metadata.name}"))

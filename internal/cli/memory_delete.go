@@ -43,7 +43,10 @@ func newMemoryDeleteCommand() *cobra.Command {
 			"from scratch. It refuses while a Loop on the repo that is not Succeeded or\n" +
 			"Failed exists in the namespace, or one that is Succeeded or Failed:Stalled\n" +
 			"but whose memory write (MemoryWriteDone) has not been recorded yet. Export\n" +
-			"first (`cox memory export`) to keep a copy.",
+			"first (`cox memory export`) and check the lesson count it displays before\n" +
+			"you delete: the export fails loudly when the memory cannot be read, so an\n" +
+			"export that reports empty is a verified empty (the read pod reported zero\n" +
+			"files), never a failed read.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return memoryDelete(cmd.Context(), currentDeps, namespaceOf(), args[0], cmd.OutOrStdout())

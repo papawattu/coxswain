@@ -71,7 +71,9 @@ func memoryRepo(ctx context.Context, dc Deps, ns, repoURL string, out io.Writer)
 		return fmt.Errorf("read memory PVC %s in namespace %s: %w", name, ns, err)
 	}
 	if !found {
-		_, werr := io.WriteString(out, "No memory yet: the memory PVC "+name+" is empty in namespace "+ns+".\n")
+		// T-197 AC2: found=false only on a pod-reported zero count — say that,
+		// so "empty" never means "a read we could not verify".
+		_, werr := io.WriteString(out, "No memory yet: the memory pod reported reading the memory PVC "+name+" in namespace "+ns+" and finding no lesson files.\n")
 		return werr
 	}
 	_, werr := io.WriteString(out, content)

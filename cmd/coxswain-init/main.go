@@ -101,9 +101,39 @@ func memoryCopyIn(args []string) error {
 	if *src == "" || *dest == "" {
 		return fmt.Errorf("--src and --dest are required")
 	}
-	if err := initcmds.ApplyMemoryCopyIn(*src, *dest); err != nil {
+	count, err := initcmds.ApplyMemoryCopyIn(*src, *dest)
+	if err != nil {
+		// T-197: a failed read reports NO count (the operator reads the
+		// absence as unverified, never as zero).
 		return err
 	}
-	fmt.Println("memory-copy-in: done")
+	// T-197 AC4: report the verified lesson count on the pod's termination
+	// log so the operator can tell "the memory volume holds nothing"
+	// (memory-files: 0, a pod-verified zero) from "we could not read it"
+	// (no count). The kubelet surfaces it as the init container's
+	// state.terminated.message; the same line is the CLI read protocol's
+	// count line.
+	writeTerminationCount(count)
+	fmt.Printf("memory-copy-in: done (memory-files: %d)\n", count)
 	return nil
+}
+
+// terminationLogPath is the kubelet's per-container termination log. A unit
+// test overrides it to a temp file.
+var terminationLogPath = "/dev/termination-log"
+
+// writeTerminationCount writes the count line to the termination log. A
+// failure is not fatal: the count on stdout is still there, and the operator
+// treats a missing count as unverified (fail-loud), never as zero.
+func writeTerminationCount(n int) {
+	// O_CREATE so a unit test (or a pod whose runtime did not pre-create the
+	// log) gets the count line too; the kubelet pre-creates
+	// /dev/termination-log in every pod, and the operator treats a MISSING
+	// count as unverified (fail-loud), never as zero.
+	f, err := os.OpenFile(terminationLogPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = fmt.Fprintf(f, "memory-files: %d", n)
 }

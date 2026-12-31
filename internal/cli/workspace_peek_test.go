@@ -52,8 +52,9 @@ const peekPodRunningJSON = `{
 }`
 
 // newPeekTestReader builds a peekWorkspaceReader with the kubectl seams stubbed:
-// the pod-name lookup returns podName, the pod-json lookup returns podJSON, and
-// `logs` returns logsOut. This isolates the outcome parsing from a cluster.
+// the create stdout carries the pod's name, the pod-json lookup returns
+// podJSON, and `logs` returns logsOut. This isolates the outcome parsing from
+// a cluster.
 func newPeekTestReader(podJSON, logsOut string) *peekWorkspaceReader {
 	return &peekWorkspaceReader{
 		ns: "ns",
@@ -67,7 +68,9 @@ func newPeekTestReader(podJSON, logsOut string) *peekWorkspaceReader {
 		kubectlLogsFn: func(ctx context.Context, args ...string) (string, error) {
 			return logsOut, nil
 		},
-		kubectlCreate: func(ctx context.Context, stdin string, args ...string) error { return nil },
+		kubectlCreate: func(ctx context.Context, stdin string, args ...string) (string, error) {
+			return "pod/cox-plan-peek-test123 created\n", nil
+		},
 		kubectlDelete: func(ctx context.Context, args ...string) error { return nil },
 	}
 }
@@ -155,9 +158,9 @@ func TestPeekPodManifest_NoServiceAccountToken(t *testing.T) {
 	var manifest string
 	r := newPeekTestReader(peekPodSucceededJSON, "ok")
 	r.runnerImage = "example.test/runner:x"
-	r.kubectlCreate = func(ctx context.Context, stdin string, args ...string) error {
+	r.kubectlCreate = func(ctx context.Context, stdin string, args ...string) (string, error) {
 		manifest = stdin
-		return nil
+		return "pod/cox-plan-peek-man1 created\n", nil
 	}
 	if _, err := r.Read(context.Background(), "loop", "/workspace/.coxswain/PLAN.md"); err != nil {
 		t.Fatal(err)

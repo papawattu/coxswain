@@ -20,9 +20,9 @@ func peekManifests(t *testing.T) map[string]string {
 	p := &peekWorkspaceReader{
 		ns: "ns1", runnerImage: "runner:t129",
 		kubectlGetFn: func(context.Context, ...string) (string, error) { return "", errors.New("no pod") },
-		kubectlCreate: func(_ context.Context, stdin string, _ ...string) error {
+		kubectlCreate: func(_ context.Context, stdin string, _ ...string) (string, error) {
 			out["plan peek"] = stdin
-			return stop
+			return "", stop
 		},
 	}
 	if _, err := p.Read(context.Background(), "loop1", ".coxswain/PLAN.md"); !errors.Is(err, stop) {

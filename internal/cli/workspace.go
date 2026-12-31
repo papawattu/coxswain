@@ -29,8 +29,10 @@ type peekWorkspaceReader struct {
 
 	// kubectlCreate / kubectlGet / kubectlLogs / kubectlDelete are the kubectl
 	// exec seams (the test fakes return canned output). They default to the
-	// real kubectl when nil.
-	kubectlCreate func(ctx context.Context, stdin string, args ...string) error
+	// real kubectl when nil. kubectlCreate returns the create stdout (the pod's
+	// real name — T-197 AC6: the only name that exists before a lookup could
+	// answer).
+	kubectlCreate func(ctx context.Context, stdin string, args ...string) (string, error)
 	kubectlGetFn  func(ctx context.Context, args ...string) (string, error)
 	kubectlLogsFn func(ctx context.Context, args ...string) (string, error)
 	kubectlDelete func(ctx context.Context, args ...string) error
@@ -112,23 +114,23 @@ spec:
 `, loop, p.ns, loop, placement, image, peekPodResources, path, loop)
 
 	// Create from stdin (generateName requires create, not apply). The pod is
-	// created fresh with a unique name each time and cleaned up by label delete.
-	if err := p.peekKubectlCreate(ctx, manifest, "create", "-f", "-"); err != nil {
+	// created fresh with a unique name each time.
+	created, err := p.peekKubectlCreate(ctx, manifest, "create", "-f", "-")
+	if err != nil {
 		return "", fmt.Errorf("create peek pod: %w", err)
 	}
-	// Best-effort cleanup: delete the peek pod when we're done (ignore the
-	// error — the pod is short-lived; the delete is by label so the random
-	// generateName suffix is irrelevant).
-	defer func() {
-		_ = p.peekKubectlDelete(ctx, "delete", "pod", "-l", "coxswain.io/plan-peek="+loop, "--wait=false", "--ignore-not-found")
-	}()
-
-	// Find the peek pod's name (generateName appends a random suffix).
-	podName, err := p.peekKubectlGet(ctx, "get", "pod", "-l", "coxswain.io/plan-peek="+loop,
-		"-o", "jsonpath={.items[0].metadata.name}")
-	if err != nil || podName == "" {
-		return "", fmt.Errorf("cli: plan peek pod not found for loop %q", loop)
+	// T-197 AC6: the pod this command created — its name from create's output —
+	// is the only pod read or deleted. A label lookup or a label delete could
+	// take out another concurrent command's peek pod.
+	podName, ok := parseCreatedPodName(created)
+	if !ok {
+		return "", fmt.Errorf("cli: create peek pod: no pod name in the output %q", created)
 	}
+	// Best-effort cleanup: delete the peek pod when we're done (ignore the
+	// error — the pod is short-lived).
+	defer func() {
+		_ = p.peekKubectlDelete(ctx, "delete", "pod", podName, "--wait=false", "--ignore-not-found")
+	}()
 
 	// Wait for the peek pod to reach a terminal phase and read its outcome. The
 	// `cat` command exits immediately, so the pod goes Succeeded once the file
@@ -402,11 +404,25 @@ func (p *peekWorkspaceReader) sandboxAgentImage(ctx context.Context, loop string
 // (the p.kubectl* methods) when the injectable field is nil (production); a
 // test sets the field to return canned output (F7: the outcome parsing must be
 // testable without a cluster).
-func (p *peekWorkspaceReader) peekKubectlCreate(ctx context.Context, stdin string, args ...string) error {
+func (p *peekWorkspaceReader) peekKubectlCreate(ctx context.Context, stdin string, args ...string) (string, error) {
 	if p.kubectlCreate != nil {
 		return p.kubectlCreate(ctx, stdin, args...)
 	}
-	return p.kubectl(ctx, stdin, args...)
+	full := append(append([]string{}, p.kubeArg()...), args...)
+	cmd := exec.CommandContext(ctx, "kubectl", full...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	// The create stdout ("pod/<name> created") is the pod's real name
+	// (T-197 AC6); errors keep kubectl's stderr detail.
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return string(out), err
+	}
+	return string(out), nil
 }
 
 func (p *peekWorkspaceReader) peekKubectlGet(ctx context.Context, args ...string) (string, error) {

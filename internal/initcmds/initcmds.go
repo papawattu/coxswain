@@ -174,29 +174,32 @@ func writeOrRemove(dir, name, value string) error {
 //   - a re-copy preserves the source's mtime (Chtimes) so the agent's file
 //     watchers and the P5b dedup-by-content are not churned; symlinks are
 //     copied as symlinks.
-func ApplyMemoryCopyIn(src, dest string) error {
+func ApplyMemoryCopyIn(src, dest string) (int, error) {
 	entries, err := os.ReadDir(src)
 	if err != nil {
-		return fmt.Errorf("memory-copy-in: read %s: %w", src, err)
+		return 0, fmt.Errorf("memory-copy-in: read %s: %w", src, err)
 	}
 	// T-198: a temporary file of a writer is not a lesson, and it can go away
 	// during the copy.
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return memkey.IsTempFile(e.Name()) })
 	if len(entries) == 0 {
 		// A fresh repo: no lessons yet. Leave NO dest dir at all.
-		return nil
+		// T-197: the count is the verified lesson count the caller reports on
+		// the termination log ("memory-files: 0" is a pod-verified zero, the
+		// only thing that may read as "empty").
+		return 0, nil
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fmt.Errorf("memory-copy-in: create %s: %w", dest, err)
+		return 0, fmt.Errorf("memory-copy-in: create %s: %w", dest, err)
 	}
 	for _, e := range entries {
 		from := filepath.Join(src, e.Name())
 		to := filepath.Join(dest, e.Name())
 		if err := copyEntry(from, to); err != nil {
-			return fmt.Errorf("memory-copy-in: copy %s: %w", e.Name(), err)
+			return 0, fmt.Errorf("memory-copy-in: copy %s: %w", e.Name(), err)
 		}
 	}
-	return nil
+	return len(entries), nil
 }
 
 // copyEntry copies one top-level entry (file, directory tree, or symlink)

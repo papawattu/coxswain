@@ -277,7 +277,7 @@ func TestPeekKubectlCreatePassesArgs(t *testing.T) {
 	Namespace = "ns1"
 	defer func() { Namespace = old }()
 	p := &peekMemoryReader{ns: "ns1"}
-	if err := p.peekKubectlCreate(context.Background(), "kind: Pod\n", "create", "-f", "-"); err != nil {
+	if _, err := p.peekKubectlCreate(context.Background(), "kind: Pod\n", "create", "-f", "-"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	got, _ := os.ReadFile(log)

@@ -1334,3 +1334,33 @@ func TestD73RunAuditsRescreen(t *testing.T) {
 		t.Errorf("summary lacks %q:\n%s", want, summary)
 	}
 }
+
+// T-197 AC4: the writer's re-screen fails loud on an unreadable memory dir —
+// it must not treat "cannot read" as "no lessons". A missing dir is a fresh
+// memory (no lessons, no error); an unreadable one is an error. Skipped as
+// root: root bypasses DAC permissions, so the dir stays readable.
+func TestRescreenExistingUnreadableDirIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses DAC permissions; cannot make a directory unreadable")
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rescreenExisting(dir); err == nil {
+		t.Fatal("an unreadable memory dir must be an error, not 'no lessons'")
+	}
+}
+
+// The positive control for the spec above: a MISSING dir is a fresh memory
+// (no lessons, no error) — the unreadable case must not collapse into it.
+func TestRescreenExistingMissingDirIsNoLessons(t *testing.T) {
+	got, err := rescreenExisting(filepath.Join(t.TempDir(), "absent"))
+	if err != nil {
+		t.Fatalf("a missing memory dir is a fresh memory, got err=%v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("want no audit lines, got %v", got)
+	}
+}

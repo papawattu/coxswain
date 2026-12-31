@@ -46,8 +46,8 @@ func (e t213Enforcer) Enforcing(context.Context, *coxv1alpha1.Loop) (bool, strin
 	return true, "Enforcing"
 }
 func (e t213Enforcer) KaptSpecHash(*coxv1alpha1.Loop, policy.EffectivePolicy) string { return "" }
-func (e t213Enforcer) BPFNodeAffinity() *corev1.Affinity                            { return nil }
-func (e t213Enforcer) AgentPods() (string, string)                                  { return e.ns, "kubearmor-app=kubearmor" }
+func (e t213Enforcer) BPFNodeAffinity() *corev1.Affinity                             { return nil }
+func (e t213Enforcer) AgentPods() (string, string)                                   { return e.ns, "kubearmor-app=kubearmor" }
 
 var _ engine.Enforcer = t213Enforcer{}
 

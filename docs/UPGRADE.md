@@ -22,30 +22,44 @@ this release a harness could run its first command inside that gap, so a program
 the lists forbid could succeed once.
 
 Now the runner proves enforcement before it starts the harness. When the agent
-container starts, the runner starts a program the lists forbid
-(`/coxswain-proof/exec`) and waits for KubeArmor to refuse it. Only that refusal
-lets the harness start. If the refusal does not come within the proof window, the
-runner exits with code 75 and the operator holds the sandbox: the Loop shows
-`SandboxEnforcementNotProven=True` (reason `NoRefusal`, or `ProofPathAllowed` if
-a list allows the proof path) and a Warning event `EnforcementNotProven`, and no
-harness runs. The proof window is the operator flag
+container starts, the runner starts programs the lists forbid
+(`/coxswain-proof/exec`, and when the policy carries a `files` list also
+`/coxswain-proof/file`) and waits for KubeArmor to refuse them. Only that refusal
+lets the harness start. The proof window is the operator flag
 `--enforcement-proof-timeout` (default 120 s).
 
-**A harness that ran before the upgrade can now be held.** This is the expected
-behaviour, not a regression: the Loop was running a model command inside the gap
-where the lists did not hold. To find the record, read the condition and the
-event:
+If the refusal does not come, the runner exits with code 75: the Loop shows
+`SandboxEnforcementNotProven=True` with a Warning event `EnforcementNotProven`,
+and no harness runs. This is the expected behaviour, not a regression, and no
+program you added caused it. The reason on the condition names the repair, and
+neither repair is "add the program":
+
+- `NoRefusal` - KubeArmor did not refuse the proof program: the node is not
+  enforcing (KubeArmor down, or the BPF-LSM label missing), or the policy has not
+  reached the node yet. The sandbox is not suspended for this reason - the pod
+  stays, the kubelet starts the runner again, and it tries again. The Loop is
+  held Suspended only when the D30 gate closes too (`PolicyEnforced=False
+  reason=NodeNotEnforcing`). Bring the node back to enforcing.
+- `ProofPathAllowed` - an exec or files list allows the proof path itself, so no
+  refusal can ever come. The proof-path hold suspends the sandbox and the pod is
+  absent. REMOVE the list entry that allows the proof path: KubeArmor never
+  refuses an allowed path, so the proof can never succeed. Do not add
+  `/coxswain-proof/` (or a prefix of it) to any list.
+
+**A program the harness always started can now be refused instead.** This is the
+upgrade's real risk, and its record is different: the proof succeeded and the
+Loop runs, but a program the lists forbid - one the harness ran inside the old
+gap where the lists did not hold - is now refused. The Loop does not get
+`SandboxEnforcementNotProven` here. The record is the refusal itself:
+`Permission denied` in the agent log, the `PolicyBlocked` condition, and the
+KubeArmor record. A `blockedCount` of 0 does not show that nothing was refused
+(T-206: the count is a lower bound, and 0 reads as no signal). Here, and only
+here, adding the program is the repair - add it to the `exec` (or `files`) list
+of the AgentPolicy the Loop references.
 
 ```bash
-kubectl -n <ns> describe loop <loop>          # SandboxEnforcementNotProven + the EnforcementNotProven event
-kubectl -n <ns> get events --field-selector reason=EnforcementNotProven
+kubectl -n <ns> describe loop <loop>          # SandboxEnforcementNotProven (proof failed) or PolicyBlocked (program refused)
 ```
-
-To let the program run, add it to the `exec` (or `files`) list of the AgentPolicy
-the Loop references. If the node is not enforcing, bring KubeArmor back: the D30
-gate also holds a Loop whose node reports `NodeNotEnforcing`. Do not add
-`/coxswain-proof/` to a list - KubeArmor never refuses an allowed path, so the
-proof can never succeed and the Loop is held with `ProofPathAllowed`.
 
 **A pod that was already running keeps the old behaviour until its next phase.**
 The proof runs in the agent container, so a container that started under the old

@@ -42,8 +42,11 @@ type peekMemoryReader struct {
 
 	// kubectlCreate / kubectlGet / kubectlLogs / kubectlDelete are the
 	// kubectl exec seams (the same as peekWorkspaceReader; nil = the real
-	// kubectl). They default to the real kubectl when nil.
-	kubectlCreate func(ctx context.Context, stdin string, args ...string) error
+	// kubectl). They default to the real kubectl when nil. The create seam
+	// returns the command's stdout as well: `kubectl create` prints
+	// "pod/<name> created", the only place the pod's real name exists before
+	// the label lookup could answer (T-197 AC5).
+	kubectlCreate func(ctx context.Context, stdin string, args ...string) (string, error)
 	kubectlGetFn  func(ctx context.Context, args ...string) (string, error)
 	kubectlLogsFn func(ctx context.Context, args ...string) (string, error)
 	kubectlDelete func(ctx context.Context, args ...string) error
@@ -147,7 +150,7 @@ func (p *peekMemoryReader) runPod(ctx context.Context, pvcName string, readOnly 
 	}
 
 	// Create from stdin (generateName requires create, not apply).
-	if err := p.peekKubectlCreate(ctx, manifest, "create", "-f", "-"); err != nil {
+	if _, err := p.peekKubectlCreate(ctx, manifest, "create", "-f", "-"); err != nil {
 		return "", false, fmt.Errorf("create memory peek pod: %w", err)
 	}
 	// Best-effort cleanup: delete the peek pod when we're done (by label).
@@ -185,7 +188,7 @@ func (p *peekMemoryReader) runPod(ctx context.Context, pvcName string, readOnly 
 // peekKubectlCreate / peekKubectlGet / peekKubectlLogs / peekKubectlDelete are
 // the kubectl exec seams (the same as peekWorkspaceReader; nil = the real
 // kubectl, built from the CLI's --kubeconfig/--context/--namespace globals).
-func (p *peekMemoryReader) peekKubectlCreate(ctx context.Context, stdin string, args ...string) error {
+func (p *peekMemoryReader) peekKubectlCreate(ctx context.Context, stdin string, args ...string) (string, error) {
 	if p.kubectlCreate != nil {
 		return p.kubectlCreate(ctx, stdin, args...)
 	}
@@ -197,8 +200,14 @@ func (p *peekMemoryReader) peekKubectlCreate(ctx context.Context, stdin string, 
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return string(out), err
+	}
+	return string(out), nil
 }
 
 func (p *peekMemoryReader) peekKubectlGet(ctx context.Context, args ...string) (string, error) {
@@ -207,7 +216,16 @@ func (p *peekMemoryReader) peekKubectlGet(ctx context.Context, args ...string) (
 	}
 	full := append(append([]string{}, memoryKubeArgs()...), args...)
 	out, err := exec.CommandContext(ctx, "kubectl", full...).Output()
-	return string(out), err
+	// kubectl's error detail (e.g. "Error from server (NotFound): ...");
+	// runPod classifies it (T-197 AC3: only NotFound means "no memory yet"),
+	// so the stderr must reach the error, not die in the ExitError.
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return string(out), err
+	}
+	return string(out), nil
 }
 
 func (p *peekMemoryReader) peekKubectlLogs(ctx context.Context, args ...string) (string, error) {
@@ -252,7 +270,7 @@ func memoryKubeArgs() []string {
 func (p *peekMemoryReader) pollPeekPodOutcome(ctx context.Context, podName string) (peekPodOutcome, error) {
 	var last peekPodOutcome
 	for range 30 {
-		last = memoryPeekPodOutcome(ctx, podName)
+		last = p.peekPodOutcome(ctx, podName)
 		if last.phase == peekPodPhaseSucceeded || last.phase == peekPodPhaseFailed || last.error {
 			return last, nil
 		}
@@ -264,21 +282,13 @@ func (p *peekMemoryReader) pollPeekPodOutcome(ctx context.Context, podName strin
 	return last, nil
 }
 
-// memoryPeekPodOutcome reads a peek pod's phase + container termination (the
-// same as peekWorkspaceReader's peekPodOutcome; a read of the pod via
-// kubectl get -o json).
-func memoryPeekPodOutcome(ctx context.Context, podName string) peekPodOutcome {
-	out, err := peekKubectlGetRaw(ctx, "get", "pod", podName, "-o", "json")
+// peekPodOutcome reads the pod's phase + container termination through the
+// reader's get seam (T-197: every read of the pod goes through a stubbable
+// seam, so the reader's decisions are unit-testable without a cluster).
+func (p *peekMemoryReader) peekPodOutcome(ctx context.Context, podName string) peekPodOutcome {
+	out, err := p.peekKubectlGet(ctx, "get", "pod", podName, "-o", "json")
 	if err != nil {
 		return peekPodOutcome{error: true, terminationMsg: err.Error()}
 	}
 	return parsePeekPodOutcome(out)
-}
-
-// peekKubectlGetRaw is the raw kubectl get (the memory peek reader's seam;
-// testable without a cluster).
-func peekKubectlGetRaw(ctx context.Context, args ...string) (string, error) {
-	full := append(append([]string{}, memoryKubeArgs()...), args...)
-	out, err := exec.CommandContext(ctx, "kubectl", full...).Output()
-	return string(out), err
 }

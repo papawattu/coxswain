@@ -408,7 +408,7 @@ func (k *kubectlMemoryStore) WriteFiles(ctx context.Context, pvcName string, fil
 		return err
 	}
 	if _, err := k.pod.peekKubectlGet(ctx, "get", "pvc", pvcName, "-o", "json"); err != nil {
-		if cerr := k.pod.peekKubectlCreate(ctx, memoryPVCManifest(pvcName, k.ns, k.storageClass), "create", "-f", "-"); cerr != nil {
+		if _, cerr := k.pod.peekKubectlCreate(ctx, memoryPVCManifest(pvcName, k.ns, k.storageClass), "create", "-f", "-"); cerr != nil {
 			// Another importer (or the operator) may have created it between
 			// our get and create: that is fine, the PVC exists.
 			if _, gerr := k.pod.peekKubectlGet(ctx, "get", "pvc", pvcName, "-o", "json"); gerr != nil {

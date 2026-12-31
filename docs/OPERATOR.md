@@ -1651,11 +1651,9 @@ changes how to read `status.policy.blockedCount` and `PolicyBlocked`:
   (the same burst of 300 refused reads of a blocked file wrote 500 Block
   records with throttling off — KubeArmor writes more than one record per
   refusal — and 242 with it on, 258 records' worth of extra stdout lines on
-  a busy cluster). The same measurement for a Loop's refused DNS lookups was
-  not made (T-243): T-241's off run recorded 35 refused lookups and 74 Block
-  records, but 39 of those records predate the run's capture window, so the
-  run does not show that every refusal wrote one. KubeArmor's own memory did
-  not grow measurably at the measured DNS rate: during a ~1-minute burst the
+  a busy cluster). A Loop's refused DNS lookups were not measured with
+  throttling off. KubeArmor's own memory did not
+  grow measurably at the measured DNS rate: during a ~1-minute burst the
   bpf pods' cgroup `memory.current` moved by at most ~20 MB per pod. That was
   measured at 4 lookups per second, where throttling removed nothing, so it
   does not show what throttling off costs — that cost was not measured
@@ -1666,26 +1664,11 @@ changes how to read `status.policy.blockedCount` and `PolicyBlocked`:
   (T-173). Under a policy that blocks one name, each refused lookup had a
   Block record, with throttling on (39) and off (35), at 4 lookups per
   second (T-241). A Loop's refused lookups were not measured with throttling
-  off. So a count of 0 does not show that no lookup was refused.
-  Measured (kind, KubeArmor v1.7.5, T-241, recounted by qa from the raw
-  logs): the burst pod made 39 refused lookups with `alertThrottling: true`
-  and 35 with `false`; its first 1 (on) and first 5 (off) lookups were
-  answered, and after the first refusal none was answered
-  (`.samples/t241/qa/recount.txt`). The KubeArmor logs hold 39 Block records
-  for the pod with throttling on and 74 with it off
-  (`.samples/t241/qa/recount.py`; the off run's own count in `run-off.txt`
-  says 35 because 39 of its records predate the capture window). T-173's
-  control pod — not a Loop — did have Block records for refused lookups
-  (`.samples/t173/5-on`, recounted by `.samples/t241/qa/t173.py`), but the
-  two T-173 Loops had none (`.samples/t173/5-dns1`, `5-dns2`). At the T-241
-  rate (4 lookups per second, below `maxAlertPerSec`'s 10 per second)
-  throttling removed no DNS records in either mode and wrote no
-  AlertThreshold records; each T-173 Loop wrote one. A few lookups were
-  recorded as Passed rather than Block; why they passed is not established.
-  An earlier revision of this page said refused lookups "never appear as
-  Block records"; that claim came from a T-206 burst that refused nothing —
-  every one of its 882/885 Network records was `Passed` — and it is withdrawn
-  (T-241).
+  off. So a count of 0 does not show that no lookup was refused. A third
+  Loop of T-173 had Block records for 5 of its refused lookups. The cause of
+  the missing records is not known. Evidence: `.samples/t173/5-dns1`,
+  `5-dns2` and `5-on` (counts: `.samples/t241/qa/t173.txt`), and
+  `.samples/t241/qa/recount2.txt`.
 
 Evidence: `.samples/t206/throttle/` (`run-on.txt`, `run-off.txt`,
 `SUMMARY.txt`). See also TROUBLESHOOTING.md, the blocked-action count table.

@@ -3257,6 +3257,216 @@ func clearModelProxyNotReady(loop *coxv1alpha1.Loop) {
 	}
 }
 
+// T-233: the egress proxy (I42b) and the tool proxies (D41c) hold the sandbox
+// Suspended exactly as they always did, but the hold is now SURFACED: ONE
+// ProxyNotReady condition names every proxy that is not Ready and the stable
+// phrase for why, and ONE Warning Event rides the escalation into a fault
+// shape. Before T-233 both gates were silent — the same class F84 fixed for
+// the model proxy: a Loop whose egress image could not pull was
+// indistinguishable from a healthy one in `kubectl get loop` and `cox
+// describe`. The condition's Reason encodes the shape because the Event rule
+// needs it (see ProxyNotReadyCondition in the API types for the full
+// contract: "Starting" is not a fault; the Event fires on the escalation into
+// "ProxyNotReady" and does not re-fire while the shape persists).
+
+// proxyHoldItem is one proxy that keeps the sandbox Suspended (T-233): the
+// subject names it, why is the stable condition-safe phrase, detail is the
+// raw error or kubelet message (Event only, never the condition), and fault
+// marks the shapes that are defects — "starting" is not one (item 2).
+type proxyHoldItem struct {
+	subject string
+	why     string
+	detail  string
+	fault   bool
+}
+
+// proxyNotReadyWhy mirrors modelProxyNotReady's shapes for one proxy pod: the
+// stable condition phrase, the raw detail the Event may carry, and whether the
+// shape is a fault. err is the pod read's error (nil when the pod was read);
+// pod is nil when the read failed, so no pod was returned.
+func proxyNotReadyWhy(loop *coxv1alpha1.Loop, pod *corev1.Pod, err error) (why, detail string, fault bool) {
+	switch {
+	case err != nil:
+		if apierrors.IsNotFound(err) {
+			// The normal first-create shape: the ensure step creates the pod in
+			// the same reconcile, so "does not exist yet" is starting, not a defect.
+			return "it does not exist yet", "", false
+		}
+		return "it could not be read", truncate(300, err.Error()), true
+	case !metav1.IsControlledBy(pod, loop):
+		return "it is not owned by this Loop", "", true
+	case isPodReady(pod):
+		return "", "", false // not called for a Ready pod
+	}
+	if reason, message := podWaitingShape(pod); reason != "" {
+		switch reason {
+		case "ImagePullBackOff", "ErrImagePull":
+			return "it cannot pull its image", message, true
+		case "CrashLoopBackOff":
+			return "its container is crashing", message, true
+		case "CreateContainerConfigError":
+			return "its container configuration is rejected", message, true
+		}
+	}
+	// No failure recorded: the kubelet has not reported one yet
+	// (ContainerCreating, or Running but not Ready — the readiness probe has
+	// not passed yet). Starting.
+	return "it is starting", "", false
+}
+
+// podWaitingShape returns the first container's Waiting reason and message,
+// when one is recorded.
+func podWaitingShape(pod *corev1.Pod) (reason, message string) {
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason, cs.State.Waiting.Message
+		}
+	}
+	return "", ""
+}
+
+// proxyHoldItemFor builds one item from the shapes above.
+func proxyHoldItemFor(loop *coxv1alpha1.Loop, subject string, pod *corev1.Pod, err error) proxyHoldItem {
+	why, detail, fault := proxyNotReadyWhy(loop, pod, err)
+	return proxyHoldItem{subject: subject, why: why, detail: detail, fault: fault}
+}
+
+// toolProxyHoldItems lists the tool proxies that are not owned+Ready — the
+// D41c gate's decision, itemized for T-233's condition message (every not-Ready
+// tool is named, not just the first). A read error yields one fail-closed item
+// naming the read itself, exactly as toolProxyGatesSuspended returned true on
+// any read error.
+func (r *LoopReconciler) toolProxyHoldItems(ctx context.Context, loop *coxv1alpha1.Loop) ([]proxyHoldItem, int, error) {
+	tools, err := r.effectivePolicyTools(ctx, loop)
+	if err != nil {
+		return []proxyHoldItem{proxyHoldItemFor(loop, "the effective tool list read", nil, err)}, 0, err
+	}
+	var items []proxyHoldItem
+	for _, tool := range tools {
+		name := toolProxyPodName(loop.Name, tool.Name)
+		pod := &corev1.Pod{}
+		if gerr := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: name}, pod); gerr != nil {
+			items = append(items, proxyHoldItemFor(loop, "the tool proxy pod "+name, nil, gerr))
+			continue
+		}
+		if !metav1.IsControlledBy(pod, loop) || !isPodReady(pod) {
+			items = append(items, proxyHoldItemFor(loop, "the tool proxy pod "+name, pod, nil))
+		}
+	}
+	return items, len(tools), nil
+}
+
+// sandboxProxyHold (T-233) is the I42b + D41c gate pair with its hold
+// SURFACED: true while the egress proxy (when its gate applies) or any tool
+// proxy is not owned+Ready — the same decision the inline egress check and
+// toolProxyGatesSuspended made — and, the T-233 change, the reason is recorded
+// as ONE ProxyNotReady condition naming every not-Ready proxy.
+func (r *LoopReconciler) sandboxProxyHold(ctx context.Context, loop *coxv1alpha1.Loop) bool {
+	var items []proxyHoldItem
+	// I42b: the egress proxy pod must be Ready and owned by the Loop when the
+	// effective policy has network allows. Fails closed: a transient error
+	// reading the AgentPolicies holds the sandbox Suspended (reconcile
+	// requeues), never skips the gate.
+	// F55 (1): the first clone of an EXTERNAL repo (I284: the <loop>-clone
+	// Job's pod) traverses the egress proxy even with no network allows
+	// (F42), and ensureEgressProxy creates the proxy for that shape, so the
+	// gate waits for the proxy while the clone is pending (baseCommit empty
+	// — once pinned, the init-clone term drops). F70: only when a clone will
+	// actually run — a completed fork's workspace already carries the init
+	// marker (see egressProxyGateApplies).
+	egressApplies := r.egressProxyGateApplies(ctx, loop)
+	if egressApplies {
+		name := egressProxyPodName(loop.Name)
+		egPod := &corev1.Pod{}
+		errE := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: name}, egPod)
+		// Only a not-owned or not-Ready pod is an item (the same filter the
+		// tool-proxy path below applies): a Ready, owned pod contributes no
+		// item, so the hold clears once the proxy is up (criterion 3).
+		if errE != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
+			items = append(items, proxyHoldItemFor(loop, "the egress proxy pod "+name, egPod, errE))
+		}
+	}
+	// D41c: the tool proxies must all be Ready and owned by the Loop when the
+	// effective policy has ≥1 tool (the owned+Ready gate, D35a pattern;
+	// order-independent like the I42b/I42c-review gates — it reads the live
+	// objects). Fails closed on a transient read error, never skips.
+	toolItems, toolCount, terr := r.toolProxyHoldItems(ctx, loop)
+	items = append(items, toolItems...)
+	held := len(items) > 0
+	// required is only read when items is empty: the gate still applies (a
+	// Ready proxy) vs the Loop no longer needing either proxy at all.
+	// Review P2: required is true whenever the tool gate APPLIES (tools exist),
+	// not only when a not-Ready tool item is listed — a tool-only Loop whose
+	// proxies are all Ready clears to Ready, not NotRequired: it has NOT stopped
+	// requiring its tool proxies, and the gate re-holds if one dies again.
+	r.surfaceProxyNotReady(loop, items, egressApplies || terr != nil || toolCount > 0)
+	return held
+}
+
+// surfaceProxyNotReady records the T-233 hold as ONE condition (see
+// ProxyNotReadyCondition for the contract). items empty means every required
+// proxy is Ready — or, when required is false, the Loop no longer needs an
+// egress or tool proxy at all. A terminal Loop clears (F84c). The Event fires
+// only for a fault shape, on the escalation into it (item 2).
+func (r *LoopReconciler) surfaceProxyNotReady(loop *coxv1alpha1.Loop, items []proxyHoldItem, required bool) {
+	if isTerminalPhase(loop.Status.Phase) {
+		if conditionTruePresent(loop, coxv1alpha1.ProxyNotReadyCondition) {
+			setCondition(loop, coxv1alpha1.ProxyNotReadyCondition, metav1.ConditionFalse,
+				modelProxyTerminalReason,
+				fmt.Sprintf("the Loop is %s, so the egress/tool proxy hold no longer applies", loop.Status.Phase))
+		}
+		return
+	}
+	if len(items) == 0 {
+		if conditionTruePresent(loop, coxv1alpha1.ProxyNotReadyCondition) {
+			reason, msg := "Ready", "every required proxy is Ready; the sandbox is not held for the egress or tool proxies"
+			if !required {
+				reason, msg = "NotRequired", "the Loop no longer requires an egress or tool proxy; the sandbox is not held for them"
+			}
+			setCondition(loop, coxv1alpha1.ProxyNotReadyCondition, metav1.ConditionFalse, reason, msg)
+		}
+		return
+	}
+	fault := false
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.fault {
+			fault = true
+		}
+		parts = append(parts, it.subject+" is not Ready: "+it.why)
+	}
+	reason := "Starting"
+	if fault {
+		reason = "ProxyNotReady"
+	}
+	msg := fmt.Sprintf("the sandbox is held Suspended until every required proxy is Ready: %s", strings.Join(parts, "; "))
+	// The Event rule needs the previous shape (the Reason is the persisted
+	// record of it): fire on a first read that is already fault, and on the
+	// escalation Starting -> fault; do not re-fire while the shape persists.
+	var prevReason string
+	prevTrue := false
+	for i := range loop.Status.Conditions {
+		if loop.Status.Conditions[i].Type == coxv1alpha1.ProxyNotReadyCondition {
+			prevTrue = loop.Status.Conditions[i].Status == metav1.ConditionTrue
+			prevReason = loop.Status.Conditions[i].Reason
+		}
+	}
+	setCondition(loop, coxv1alpha1.ProxyNotReadyCondition, metav1.ConditionTrue, reason, msg)
+	if fault && r.Recorder != nil && (!prevTrue || prevReason != "ProxyNotReady") {
+		evMsg := msg
+		var details []string
+		for _, it := range items {
+			if it.detail != "" {
+				details = append(details, it.subject+" ("+it.detail+")")
+			}
+		}
+		if len(details) > 0 {
+			evMsg += " (the detail was: " + strings.Join(details, "; ") + ")"
+		}
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, "ProxyNotReady", "%s", evMsg)
+	}
+}
+
 // sandboxSuspendedByGate reports whether any of the sandbox's suspension
 // gates holds (the sandbox must be Suspended, fail-closed): the B2 restore
 // hold (R-B2 design point (b)) runs FIRST — while the workspace restore is
@@ -3322,30 +3532,15 @@ func (r *LoopReconciler) sandboxSuspendedByGate(ctx context.Context, loop *coxv1
 	if r.modelProxyHold(ctx, loop) || proofPathHeld {
 		suspended = true
 	}
-	// I42b: the egress proxy pod must be Ready and owned by the Loop when the
-	// effective policy has network allows. Same gate pattern as D35a. Fails
-	// closed: a transient error reading the AgentPolicies holds the sandbox
-	// Suspended (reconcile requeues), never skips the gate.
-	// F55 (1): the first clone of an EXTERNAL repo (I284: the <loop>-clone
-	// Job's pod) traverses the egress proxy even with no network allows
-	// (F42), and ensureEgressProxy creates the proxy for that shape, so the
-	// gate waits for the proxy while the clone is pending (baseCommit empty
-	// — once pinned, the init-clone term drops). F70: only when a clone will
-	// actually run — a completed fork's workspace already carries the init
-	// marker (see egressProxyGateApplies).
-	if r.egressProxyGateApplies(ctx, loop) {
-		egPod := &corev1.Pod{}
-		errE := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: egressProxyPodName(loop.Name)}, egPod)
-		if errE != nil || !metav1.IsControlledBy(egPod, loop) || !isPodReady(egPod) {
-			suspended = true
-		}
-	}
-	// D41c: the tool proxies must all be Ready and owned by the Loop when the
-	// effective policy has ≥1 tool (the owned+Ready gate, D35a pattern;
-	// order-independent like the I42b/I42c-review gates — it reads the live
-	// objects). Fails closed on a transient read error
-	// (toolProxyGatesSuspended returns true), never skips.
-	if r.toolProxyGatesSuspended(ctx, loop) {
+	// I42b + D41c, surfaced (T-233): the egress proxy pod (when its gate
+	// applies) and the tool proxies must be Ready and owned by the Loop. The
+	// hold's semantics are unchanged — the same reads, the same fail-closed
+	// direction — but the reason is now recorded as ONE ProxyNotReady condition
+	// naming every not-Ready proxy, with one Warning Event on the escalation
+	// into a fault shape (a merely-starting proxy is the normal first start,
+	// not a fault). sandboxProxyHold replaces the inline egress check and
+	// toolProxyGatesSuspended; the gate comments live with it.
+	if r.sandboxProxyHold(ctx, loop) {
 		suspended = true
 	}
 	// I42c review P2 (round 3): the NetworkPolicy gate must be
@@ -5168,22 +5363,17 @@ func (r *LoopReconciler) cleanupStaleToolProxies(ctx context.Context, loop *coxv
 // whether the sandbox must be held Suspended because a tool proxy is
 // expected but not (owned + Ready). Transient read errors fail CLOSED (the
 // gate holds; the reconcile requeues) — they never skip the gate.
+//
+// T-233: the decision now lives in toolProxyHoldItems (the same enumeration,
+// itemized so the ProxyNotReady condition can name every not-Ready tool);
+// this is the boolean the D41c specs pin, delegated to it — one enumeration,
+// no drift between the surfaced message and the gate.
 func (r *LoopReconciler) toolProxyGatesSuspended(ctx context.Context, loop *coxv1alpha1.Loop) bool {
-	tools, err := r.effectivePolicyTools(ctx, loop)
-	if err != nil || len(tools) == 0 {
-		return err != nil // read error → fail closed; no tools → no gate
+	items, _, terr := r.toolProxyHoldItems(ctx, loop)
+	if terr != nil {
+		return true // read error → fail closed
 	}
-	for _, tool := range tools {
-		pod := &corev1.Pod{}
-		if gerr := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: toolProxyPodName(loop.Name, tool.Name)}, pod); gerr != nil {
-			// Absent or unreadable: not Ready → the gate holds.
-			return true
-		}
-		if !metav1.IsControlledBy(pod, loop) || !isPodReady(pod) {
-			return true
-		}
-	}
-	return false
+	return len(items) > 0 // no tools → no items → no gate
 }
 
 func (r *LoopReconciler) cleanupEgressProxy(ctx context.Context, loop *coxv1alpha1.Loop) error {

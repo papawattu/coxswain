@@ -2114,6 +2114,28 @@ const (
 	// (False/Ready) once the pod is Ready, and (False/NoEndpoint) when the Loop
 	// has no model endpoint. Surfacing only: the hold itself is unchanged.
 	ModelProxyNotReadyCondition = "ModelProxyNotReady"
+	// ProxyNotReadyCondition (T-233) is True while the egress proxy (I42b) or
+	// any tool proxy (D41c) is not owned+Ready and the sandbox is held
+	// Suspended for it. Before T-233 those two gates were silent: the sandbox
+	// was suspended with no condition and no Event naming the proxy, so a Loop
+	// whose egress image could not pull looked exactly like a healthy one in
+	// `kubectl get loop` and `cox describe`. ONE condition covers both gate
+	// pairs; its message names every not-Ready proxy with a stable reason
+	// phrase, and the Reason encodes the shape: "Starting" while every
+	// not-Ready proxy is merely starting (the normal first start is NOT a
+	// fault: no Event, no fault language), "ProxyNotReady" once at least one
+	// proxy is in a fault shape (cannot pull its image, crashing, rejected
+	// configuration, not owned, unreadable). ONE Warning Event rides the
+	// escalation into the fault shape; the raw kubelet/error detail rides on
+	// the Event only, never on the condition message (F84c). Cleared
+	// (False/Ready) once every required proxy is Ready, (False/NotRequired)
+	// when the Loop no longer requires an egress or tool proxy, and
+	// (False/LoopTerminal) when the Loop is terminal (F84c). A Loop with no
+	// network allows and no tools never gets the condition at all. The model
+	// proxy keeps its own condition (ModelProxyNotReady). Surfacing only: the
+	// hold itself — the same reads, the same fail-closed direction — is
+	// unchanged.
+	ProxyNotReadyCondition = "ProxyNotReady"
 	// BudgetHoldCondition (D77, R30: owner chose (b) for maxCost / (a) for
 	// maxTokens) is True while a maxCost Loop's usage reading is stale
 	// (BudgetReadingStale == True, F44): the cost cap cannot be enforced

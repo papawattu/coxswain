@@ -14,6 +14,19 @@
 
 package controller
 
+import (
+	"context"
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	coxv1alpha1 "github.com/papawattu/coxswain/api/v1alpha1"
+	"github.com/papawattu/coxswain/internal/engine"
+)
+
 // T-213: PR 786 set the cluster's KubeArmor visibility to "none"
 // (config/kubearmor/kubearmorconfig.yaml) because cluster-wide visibility
 // OOM-killed the agent in T-203. A namespace then needs the
@@ -89,4 +102,119 @@ type visibilityState struct {
 	// off is true when the cluster's visibility is "none" AND the Loop's
 	// namespace has no kubearmor-visibility annotation.
 	off bool
+}
+
+// readVisibilityState reads the Loop's KubeArmor visibility state: the
+// cluster's "visibility" key in the posture ConfigMap the KubeArmor operator
+// syncs (the KubeArmorConfig CR's defaultVisibility, PR 786), plus the Loop's
+// namespace annotation (QUICKSTART Step 3). No new RBAC (criterion 4):
+// configmaps get, namespaces get and events create are all already in
+// role.yaml — the T-216 posture code already reads the same ConfigMap.
+func (r *LoopReconciler) readVisibilityState(ctx context.Context, loop *coxv1alpha1.Loop) visibilityState {
+	// The Loop's own namespace first: the annotation is what the operator
+	// sets to turn visibility on.
+	loopNS := &corev1.Namespace{}
+	if err := r.visibilityReader().Get(ctx, types.NamespacedName{Name: loop.Namespace}, loopNS); err != nil {
+		return visibilityState{}
+	}
+	_, annotated := loopNS.Annotations[kubearmorVisibilityAnnotation]
+
+	cm := &corev1.ConfigMap{}
+	if err := r.visibilityReader().Get(ctx, types.NamespacedName{Name: engine.KubearmorConfigName, Namespace: r.kubeArmorAgentNamespace()}, cm); err != nil {
+		// No posture ConfigMap: KubeArmor is not configured (or not
+		// installed). The engine's own surfaces report that; this one says
+		// nothing rather than guess.
+		return visibilityState{}
+	}
+	v, hasKey := cm.Data["visibility"]
+	// An absent key is NOT off (KubeArmor's built-in default is
+	// process,file,network); an empty value is off (an empty visibility list
+	// records nothing).
+	off := !annotated && hasKey && (v == kubearmorVisibilityOff || v == "")
+	return visibilityState{known: true, off: off}
+}
+
+// kubeArmorAgentNamespace is the namespace the KubeArmor agent lives in, and
+// where its posture ConfigMap is read from. The Enforcer knows it (AgentPods,
+// engine.Enforcer); a fake or absent Enforcer does not report it, and the
+// production default is "kubearmor" (the engine's own default, see
+// kubearmor_enforcer.go agentNamespace).
+func (r *LoopReconciler) kubeArmorAgentNamespace() string {
+	if r.Enforcer != nil {
+		if rep, ok := r.Enforcer.(interface{ AgentPods() (string, string) }); ok {
+			if ns, _ := rep.AgentPods(); ns != "" {
+				return ns
+			}
+		}
+	}
+	return "kubearmor"
+}
+
+// visibilityReader returns the reader the visibility reads go through: the
+// APIReader when wired (SetupWithManager), else the cached client (a bare
+// test reconciler) — the same fallback the baseCommit read uses.
+func (r *LoopReconciler) visibilityReader() client.Reader {
+	if r.apiReader != nil {
+		return r.apiReader
+	}
+	return r.Client
+}
+
+// checkVisibility surfaces or clears the VisibilityOff condition from the
+// state read this pass. Learn mode only (criterion 1): learn mode is the mode
+// that records, so a silent recorder is the gap that hurts. In enforcing mode
+// the PolicyBlocked message names the same fact (criterion 2), and a second
+// condition would double-surface it. It never holds or fails the Loop (Q5).
+func (r *LoopReconciler) checkVisibility(loop *coxv1alpha1.Loop, vis visibilityState) {
+	if !vis.known {
+		return // a failed read is the engine's posture surface to report, not this one's
+	}
+	if vis.off && loopInLearnMode(loop) && !isTerminalPhase(loop.Status.Phase) {
+		r.surfaceVisibilityOff(loop)
+		return
+	}
+	r.clearVisibilityOff(loop)
+}
+
+// loopInLearnMode reports whether the Loop's PolicyEnforced condition says
+// learn mode (P6b). applyEffectivePolicyAndConditions set it earlier in the
+// same pass, so the reason is current.
+func loopInLearnMode(loop *coxv1alpha1.Loop) bool {
+	c := loopCondition(loop, PolicyEnforcedCondition)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == engine.ReasonAuditOnly
+}
+
+// surfaceVisibilityOff sets the condition and emits one Warning Event when it
+// turns True (criterion 3: one Event for the change, not one for each pass —
+// the DNSForwarderNotReady pattern).
+func (r *LoopReconciler) surfaceVisibilityOff(loop *coxv1alpha1.Loop) {
+	msg := visibilityOffMessage(loop.Namespace)
+	was := conditionTruePresent(loop, VisibilityOffCondition)
+	setCondition(loop, VisibilityOffCondition, metav1.ConditionTrue, ReasonNamespaceNotAnnotated, msg)
+	if !was && r.Recorder != nil {
+		r.Recorder.Eventf(loop, corev1.EventTypeWarning, visibilityOffEventReason, "%s", msg)
+	}
+}
+
+// clearVisibilityOff clears the condition once the gap is gone (the
+// annotation is set, or the cluster's visibility is not "none").
+func (r *LoopReconciler) clearVisibilityOff(loop *coxv1alpha1.Loop) {
+	if conditionTruePresent(loop, VisibilityOffCondition) {
+		setCondition(loop, VisibilityOffCondition, metav1.ConditionFalse, ReasonVisibilityOn,
+			visibilityOnMessage(loop.Namespace))
+	}
+}
+
+// visibilityOffMessage names the gap and the fix command. It says only what
+// the read shows (I76): the cluster's visibility value and the absent
+// annotation — no claim about what the Loop would have recorded.
+func visibilityOffMessage(ns string) string {
+	return fmt.Sprintf("KubeArmor visibility is off for this Loop's namespace %s: the cluster's KubeArmor visibility is %q and the namespace has no %s annotation, so learn mode records little or nothing for this Loop. Annotate the namespace to turn visibility on: kubectl annotate namespace %s kubearmor-visibility=process,file,network --overwrite",
+		ns, kubearmorVisibilityOff, kubearmorVisibilityAnnotation, ns)
+}
+
+// visibilityOnMessage is the cleared-condition message.
+func visibilityOnMessage(ns string) string {
+	return fmt.Sprintf("KubeArmor visibility is on for this Loop's namespace %s (the namespace carries the %s annotation, or the cluster's visibility is not %q)",
+		ns, kubearmorVisibilityAnnotation, kubearmorVisibilityOff)
 }

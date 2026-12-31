@@ -1481,7 +1481,17 @@ func (r *LoopReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// flag so Reconcile gains no branch (it sits at its gocyclo budget). A
 	// relay outage writes UNKNOWN and clears the count — never 0 (I32) — and a
 	// block never fails or pauses the Loop (Q5).
-	r.recordBlockedActions(&loop, &changed)
+	//
+	// T-213: the KubeArmor visibility state for this pass, read ONCE and
+	// shared by the two surfaces that name it: the VisibilityOff condition
+	// (criterion 1, learn mode) and the PolicyBlocked message (criterion 2,
+	// enforcing mode). No new RBAC (criterion 4): the posture ConfigMap and
+	// the namespace annotation are both already readable (the T-216 posture
+	// code reads the same ConfigMap). No branch here — the reads and the
+	// surface are the helpers' business.
+	vis := r.readVisibilityState(ctx, &loop)
+	r.checkVisibility(&loop, vis)
+	r.recordBlockedActions(&loop, &changed, vis)
 
 	// S3a (GAP 1): record status.baseCommit from the workspace clone. The init
 	// container's termination message (read via the operator's own APIReader

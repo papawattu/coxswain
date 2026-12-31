@@ -825,23 +825,29 @@ watch_loops() {
   done
 }
 
-# T-180 finding 3: the run section built the operator's new args with an
-# inline python block that rewrote only the TAG of the old args, leaving the
-# ghcr.io/papawattu/ registry prefix on the sidecar image flags. The run
-# builds and kind-loads local/coxswain/{main,runner,main-model-proxy,
-# main-tool-proxy,main-egress-proxy}:$TAG (AGENT-HARNESSES.md:183: "the
-# operator and its proxies (as local/...)"), so the sidecar flags must name
-# those local images: the retagged ghcr name does not exist, and the sandbox
+# T-180 finding 3 (fix): the sidecar image flags name the LOCAL images the
+# run kind-loads (AGENT-HARNESSES.md:183), by role, whatever registry the
+# old args carried — the retagged ghcr name does not exist and the sandbox
 # pods sat in ImagePullBackOff on it (kind-ref run 2026-12-31, evidence
-# .samples/t180/kind-run-attempt1/). Extracted verbatim first (the RED
-# commit); the mapping lands in the fix commit with the execution test.
+# .samples/t180/kind-run-attempt1/). Unrelated flags keep the tag-only
+# rewrite; the agent-harness flags are rebuilt from HARNESSES below.
 new_operator_args() {
   # stdin: the old args (JSON array); $1 new tag; $2 old tag; $3 harnesses;
   # $4 the memory spec (the run's MEMORY).
   python3 -c "
 import sys,json
 mem=dict(x.split('=',1) for x in '$4'.split())
-a=[x.replace(':$2',':$1') for x in json.load(sys.stdin) if not x.startswith('--agent-harness')]
+role={'--memory-writer-image':'main','--dns-forwarder-image':'main','--runner-image':'runner','--proxy-image':'main-model-proxy','--tool-proxy-image':'main-tool-proxy','--egress-proxy-image':'main-egress-proxy'}
+a=[]
+for x in json.load(sys.stdin):
+    if x.startswith('--agent-harness'): continue
+    for flag,local in role.items():
+        if x.startswith(flag+'='):
+            x=flag+'=local/coxswain/'+local+':$1'
+            break
+    else:
+        x=x.replace(':$2',':$1')
+    a.append(x)
 a+=['--agent-harness=%s=local/coxswain/agent-%s:$1%s' % (h,h,(',memory='+mem[h]) if h in mem else '') for h in '$3'.split()]
 print(json.dumps(a))"
 }

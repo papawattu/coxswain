@@ -413,7 +413,7 @@ rm -rf "$T/t180c"; mkdir -p "$T/t180c/m-pi"
 : > "$KSTUB_LOG"; rm -f "$T5_ALIVE"
 save_proxy_log m-pi "$T/t180c" > "$T/o"
 want "$T/o" "NOT PROVEN" "the unread-log gap is printed"
-want "$T/o" "never PASS on a log it never read" "and the print says why"
+want "$T/o" "cannot PASS on a log it never read" "and the print says why"
 [ -f "$T/t180c/m-pi/proxy.log" ] || fail "proxy.log exists (empty) so the verdict reads a file, not a miss"
 [ ! -s "$T/t180c/m-pi/proxy.log" ] || fail "an unread log is left empty, never invented"
 make_reading "$TD/c-hermes.loop-end.json" "$T/t180.reading"
@@ -447,7 +447,7 @@ watch_capture x mx-hermes Succeeded "$T/t180w3" > "$T/o"
 
 # 6. AC2: AGENT_MATRIX_NS moves the Loop out of the sample's namespace; unset,
 #    nothing changes.
-env AGENT_MATRIX_NS=t4ns manifest t-pi pi l $S 10.0.0.1:8000 m1 sec > "$T/t180-ns.yaml"
+( export AGENT_MATRIX_NS=t4ns; manifest t-pi pi l $S 10.0.0.1:8000 m1 sec ) > "$T/t180-ns.yaml"
 python3 -c 'import sys,yaml; l=yaml.safe_load(open(sys.argv[1])); assert l["metadata"]["namespace"]=="t4ns", l["metadata"]' "$T/t180-ns.yaml" || fail "T-180 AC2: AGENT_MATRIX_NS must move the Loop into that namespace"
 manifest t-pi pi l $S 10.0.0.1:8000 m1 sec > "$T/t180-nonns.yaml"
 python3 -c 'import sys,yaml; l=yaml.safe_load(open(sys.argv[1])); assert l["metadata"]["namespace"]=="samples", l["metadata"]' "$T/t180-nonns.yaml" || fail "T-180 AC2: without the variable nothing changes (the sample's own namespace)"

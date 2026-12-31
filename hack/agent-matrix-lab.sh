@@ -595,6 +595,68 @@ usage_reading() {
   return 0
 }
 
+# T-180: the T3 evidence must not depend on the proxy pod after the Loop
+# ended. The operator deletes the finished Loop's proxy pod on its first
+# terminal reconcile (teardownTerminalPods, T-71), and wait_conditions can
+# hold save_end five minutes past that — the old save_end read proxy.log live
+# from the pod and got 'pods "..." not found' for a Loop that had actually
+# Succeeded. save_end therefore assembles proxy.log from the copies
+# stream_pod_logs streamed while the run was live, and the live read is the
+# fallback only while the pod still exists. When neither is available the
+# file is left EMPTY and the gap is printed: t3_verdict then reports FAIL /
+# NOT PROVEN on the evidence it does not have, never PASS (AC1).
+# save_proxy_log <loop> <evidence dir>
+save_proxy_log() {
+  local lp=$1 dir=$2 f="$2/$1/proxy.log" err
+  mkdir -p "$dir/$lp"
+  if compgen -G "$dir/$lp/pods/$lp-proxy.*.log" > /dev/null; then
+    cat "$dir/"$lp/pods/$lp-proxy.*.log > "$f"
+    echo "proxy.log for $lp: assembled from the streamed copy(ies) under $dir/$lp/pods (T-180: the operator deletes the finished Loop's proxy pod; the stream taken while it ran is the record)"
+    return 0
+  fi
+  if $K -n $NS get pod "$lp-proxy" -o name > /dev/null 2>&1; then
+    if err=$($K -n $NS logs "$lp-proxy" --all-containers 2>&1); then
+      printf '%s\n' "$err" > "$f"
+      echo "proxy.log for $lp: read live from $lp-proxy (T-180 fallback: the pod is still up and no streamed copy was taken)"
+    else
+      : > "$f"
+      echo "T3 $lp: NOT PROVEN — $lp-proxy is up but its logs could not be read ($err); proxy.log left empty so the verdict cannot PASS on a log it never read"
+    fi
+    return 0
+  fi
+  : > "$f"
+  echo "T3 $lp: NOT PROVEN — no streamed proxy log under $dir/$lp/pods and $lp-proxy is gone; proxy.log left empty so the verdict cannot PASS on a log it never read"
+}
+# capture_usage_once <loop> <usage.json>: T-180. The first capture wins.
+# The early capture (watch_capture, the moment the Loop goes terminal) is
+# best-effort: if the teardown deleted the proxy pod before the reader pod
+# could wget its 9090 endpoint, usage_reading saves nothing and a later call
+# may still catch the pod. A reading already on disk is never re-read,
+# overwritten or deleted by a failed later attempt (usage_reading's miss
+# paths rm their out file).
+capture_usage_once() {
+  local lp=$1 out=$2
+  if [ -s "$out" ]; then
+    echo "usage reading for $lp already saved ($out, captured while the Loop's pods were still up — T-180) — keeping it"
+    return 0
+  fi
+  usage_reading "$lp" "$lp-proxy" "$out"
+  return 0
+}
+# watch_capture <kind> <loop> <phase> <evidence dir>: T-180. Called by
+# watch_loops on every phase change; for a T3 Loop (kind l) that just went
+# terminal it captures the usage reading at once — before the operator's next
+# reconcile deletes the proxy pod (its 9090 usage endpoint goes with it).
+# Idempotent via capture_usage_once. Other kinds have no usage verdict, and
+# an in-progress phase is silent (the poll log owns the phase line).
+watch_capture() {
+  local kind=$1 lp=$2 ph=$3 dir=$4
+  case $kind:$ph in
+    l:Succeeded|l:Failed) mkdir -p "$dir/$lp"; capture_usage_once "$lp" "$dir/$lp/usage.json" ;;
+  esac
+  return 0
+}
+
 # kind_load_images: save each lab image and kind-load it into $KIND_NAME.
 # No --platform: every lab image is amd64-only, and docker 20.10 (devbox,
 # 20.10.24+dfsg1) rejects the flag with 'unknown flag' (rc 125) — T-1
@@ -882,30 +944,33 @@ agent_log() { cat "$EVID/$1/pods/$1-sandbox."*.agent.r*.log 2>/dev/null; }
 save_end() {
   local lp=$1
   stream_pod_logs $lp
-  $K -n $NS logs $lp-proxy --all-containers > "$EVID/$lp/proxy.log" 2>&1
-  # I286: the proxy's own cumulative reading, saved while the proxy pod is
-  # still alive (the pod goes with the Loop; the T3 verdict needs the file
-  # beside proxy.log to prove the audit count, internal/proxy/meter.go).
-  # The reading comes from a one-shot reader pod admitted by the usage-port
-  # NetworkPolicy (a host curl is not an admitted peer), NOT PROVEN on a miss
-  # so an empty/invalid reading can never turn into PASS (AC1, AC7).
-  usage_reading "$lp" "$lp-proxy" "$EVID/$lp/usage.json"
+  # T-180: proxy.log comes from the copies streamed while the run was live —
+  # the operator deletes the finished Loop's proxy pod (teardownTerminalPods,
+  # T-71) and wait_conditions below can hold this function five minutes past
+  # that. save_proxy_log's live read is the fallback only while the pod still
+  # exists; an unread log is left empty and printed, never invented.
+  save_proxy_log $lp "$EVID"
+  # I286/T-180: the usage reading was captured as early as possible
+  # (watch_capture, the moment the Loop went terminal — the 9090 endpoint
+  # goes with the pod). This keeps the first saved reading and retries only
+  # when none was saved; usage_reading leaves no file on a miss.
+  capture_usage_once $lp "$EVID/$lp/usage.json"
   $K -n $NS logs -l coxswain.io/verify-for=$lp --all-containers --prefix --tail=-1 > "$EVID/$lp/verify.log" 2>&1
   $K -n $NS get loop $lp -o json > "$EVID/$lp/loop-end.json"
   $K -n $NS get kubearmorpolicy coxswain-$lp -o json > "$EVID/$lp/kubearmorpolicy.json" 2>&1
   $K -n $NS get pod $lp-sandbox -o json > "$EVID/$lp/sandbox-pod.json" 2>&1
   agent_log $lp > "$EVID/$lp/agent.log"
 }
-# watch_loops <limit s> <loop...>: until each is terminal.
+# watch_loops <limit s> <kind> <loop...>: until each is terminal.
 watch_loops() {
-  local limit=$1; shift
+  local limit=$1 kind=$2; shift 2
   local start; start=$(date +%s)
   declare -A PREV
   while :; do
     local open=0
     for lp in "$@"; do
       local ph; ph=$($K -n $NS get loop $lp -o jsonpath='{.status.phase}' 2>/dev/null)
-      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; }
+      [ "$ph" != "${PREV[$lp]:-}" ] && { echo "$(date -u +%H:%M:%SZ) $lp ${ph:-<none>}" | tee -a "$EVID/poll.log"; PREV[$lp]=$ph; watch_capture $kind $lp "$ph" "$EVID"; }
       stream_pod_logs $lp
       case "$ph" in Succeeded|Failed) ;; *) open=$((open + 1));; esac
     done
@@ -948,7 +1013,7 @@ run_batches() {
     # The first Loop of the run shows it for all: they name the same Secrets.
     [ -n "${OPTED_IN:-}" ] || { secrets_usable "$NS" "$lp" || fatal "Loop $lp cannot start"; OPTED_IN=1; }
     # opt-in: end
-    watch_loops $limit "${batch[@]}"
+    watch_loops $limit $kind "${batch[@]}"
     for lp in "${batch[@]}"; do
       [ $kind = l ] && wait_conditions $lp
       save_end $lp

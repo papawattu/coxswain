@@ -370,6 +370,42 @@ starting policy", **Trust**).
 <loop>-learn-summary -n <ns>`) so the operator can create its own, or pass an
 operator log instead: `kubectl cox policy suggest <loop> -n <ns> -f <file|->`.
 
+## The memory report says "empty" — was the read verified? (T-197)
+
+**What you see:** `cox memory list` or a Loop export says there are no
+lessons, and the Loop shows `MemoryLoaded=False reason=EmptyExistingMemory`
+with a `MemoryStartedEmpty` Event — or `MemoryLoaded=Unknown
+reason=MemoryCountUnavailable`. Or (before this fix) the same commands said
+"empty" for a memory volume that was never empty.
+
+**What it means:** before T-197, a read that FAILED — a missing directory, a
+directory without read permission, a storage backend that went unreachable —
+printed no output, and "no output" was reported as "no lessons". The two
+states were indistinguishable. The fix makes every read report a verified
+count: the memory pod's last line is `memory-files: <n>`, and a pod that does
+not report it is an error, never a silent zero. Now:
+
+- `MemoryLoaded=True reason=MemoryLoaded` — the copy-in pod verified a
+  non-zero lesson count. The message names the count.
+- `False reason=EmptyNewRepo` — this Loop created the memory PVC and the pod
+  verified zero lessons. A fresh repo has no memory yet; this is expected and
+  sends no Event.
+- `False reason=EmptyExistingMemory` — the PVC already existed and the pod
+  verified zero lessons. Suspect: the volume was here and holds nothing now.
+  One Warning Event (`MemoryStartedEmpty`) names the PVC.
+- `Unknown reason=MemoryCountUnavailable` — the count could not be verified:
+  the copy-in failed, its termination message carries no `memory-files: <n>`
+  line, or the sandbox pod could not be read. Unverified is never zero.
+
+**What to do:** for `EmptyExistingMemory`, check the memory PVC
+(`kubectl get pvc <repo-hash>` — the name `memkey.PVCName` prints) and the
+memory-writer Job's outcome (`MemoryWriteDone` on the Loop, above). For
+`MemoryCountUnavailable`, read the copy-in init container's termination
+message (`kubectl get pod <loop>-sandbox -o jsonpath='{.status.initContainerStatuses[?(@.name=="memory-copy-in")].state.terminated.message}'`):
+a failed copy-in names the failed read, and the Loop's next reconcile retries.
+A CLI read that errors names the PVC and the failing step; only a PVC that the
+API server says does not exist means "no memory yet".
+
 ## Reading the memory write outcome
 
 Source: the memory-writer changes F31 (#229), F32 (#233), F33 (#234),

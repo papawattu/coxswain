@@ -766,15 +766,23 @@ file paths rather than line numbers, which change as main moves on.
 
 ### `SandboxEnforcementNotProven=True` / Event `EnforcementNotProven` — the harness would not start without a proof (ADR-0017, v0.3.12)
 
-**What you see:** the Loop is held Suspended and never reaches `Running`; the
-sandbox pod is absent or stopped and there is no model traffic. The Loop carries
-`SandboxEnforcementNotProven=True` and a Warning `EnforcementNotProven` Event
-names the reason. With reason `NoRefusal` the agent container also exited with
-code 75 (visible in the pod's `lastState.terminated.exitCode`).
+**What you see:** the Loop carries `SandboxEnforcementNotProven=True` and a
+Warning `EnforcementNotProven` Event names the reason; the harness never runs and
+there is no model traffic. What the sandbox does depends on the reason:
+
+- `NoRefusal` - the sandbox is NOT suspended. The agent container exits with
+  code 75 (the previous exit is visible in the container's
+  `lastState.terminated.exitCode`), the kubelet starts the runner again, and it
+  tries again in the same pod. The Loop is held Suspended only when the
+  `PolicyEnforced=False reason=NodeNotEnforcing` gate closes too.
+- `ProofPathAllowed` - the proof-path hold suspends the sandbox: the Loop never
+  reaches `Running` and the pod is absent while the list entry that allows the
+  proof path is there.
 
 **What it means:** since v0.3.12 the runner proves that KubeArmor enforces the
-policy before it starts the harness: it starts a program the `exec`/`files` lists
-forbid (`/coxswain-proof/exec`) and waits for KubeArmor to refuse it. Only that
+policy before it starts the harness: it starts programs the `exec`/`files` lists
+forbid (`/coxswain-proof/exec`, and `/coxswain-proof/file` when the policy
+carries a `files` list) and waits for KubeArmor to refuse them. Only that
 refusal lets the harness run, so a container that was never shown to be fenced
 never runs a model command. No refusal within the proof window
 (`--enforcement-proof-timeout`, default 120 s) means the proof did not succeed.
@@ -788,12 +796,14 @@ The reason on the condition says which:
   the program is permitted and no refusal can ever come.
 
 **Fix:** for `NoRefusal`, bring the node back to enforcing (check the KubeArmor
-pods and the node label); the Loop resumes on its own. For `ProofPathAllowed`,
-remove `/coxswain-proof/` (or any prefix of it) from the AgentPolicy's `exec` and
-`files` lists; no policy needs it. To let a program the lists forbid run, add it
-to the list rather than lowering the proof. A harness that ran before v0.3.12 can
-be held now: it was running its first command inside the window where the lists
-did not yet hold, which is the gap the proof closes. See `docs/UPGRADE.md`.
+pods and the node label); the runner tries again in the same pod and the Loop
+resumes on its own. For `ProofPathAllowed`, remove `/coxswain-proof/` (or any
+prefix of it) from the AgentPolicy's `exec` and `files` lists; no policy needs
+it. A program the lists forbid that you need to run is a different record, not
+this condition: the proof succeeded and the program is refused (`Permission
+denied` in the agent log, the `PolicyBlocked` condition). That is the case where
+adding the program to the list is the repair - see the enforcement-proof section
+of `docs/UPGRADE.md`.
 
 ### `RunnerAvailable=False` — the sandbox runs `sleep infinity`, not the runner (F56)
 

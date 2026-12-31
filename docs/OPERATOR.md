@@ -1298,8 +1298,9 @@ try.
 
 A Loop does not start its harness until KubeArmor has been shown to enforce the
 lists. When the agent container starts, the runner first runs the *enforcement
-proof*: it starts a program that the lists forbid (`/coxswain-proof/exec`) and
-waits for KubeArmor to refuse it. Only that refusal - evidence that the eBPF
+proof*: it starts programs that the lists forbid (`/coxswain-proof/exec`, and
+`/coxswain-proof/file` when the policy carries a `files` list) and waits for
+KubeArmor to refuse them. Only that refusal - evidence that the eBPF
 policy is live on the node and applied to this pod - lets the harness start and
 the first model command run. A container that was never shown to be fenced never
 runs a model command, so the delay above cannot reach a real Loop. The proof runs
@@ -1307,19 +1308,26 @@ for every agent container, so a restart inside a running pod is fenced the same
 way.
 
 If the refusal does not come within the proof window, the runner exits with code
-75 and the controller holds the sandbox: the Loop gets
-`SandboxEnforcementNotProven=True` and a Warning event `EnforcementNotProven`,
-and no harness runs. The window is the operator flag `--enforcement-proof-timeout`
-(default 120 s); the controller allows a further 30 s for the runner to start and
-exit before it acts. Two reasons appear on the condition:
+75 and the Loop gets `SandboxEnforcementNotProven=True` and a Warning event
+`EnforcementNotProven`, and no harness runs. An exit 75 is acted on at once: the
+condition and Event are set on the pass that sees it. The 30 s margin is the
+other direction - a container still running after the window plus 30 s counts as
+proven, because its runner had time to prove. The window is the operator flag
+`--enforcement-proof-timeout` (default 120 s). Two reasons appear on the
+condition:
 
 - `reason=NoRefusal` - KubeArmor did not refuse the proof program. The node is
   not enforcing (KubeArmor down, or the BPF-LSM label missing), or the policy has
-  not reached the node yet.
+  not reached the node yet. The sandbox is not suspended for this reason: the pod
+  stays, the kubelet starts the runner again, and it tries again. The Loop is
+  held Suspended only when the D30 gate closes too (`PolicyEnforced=False
+  reason=NodeNotEnforcing`).
 - `reason=ProofPathAllowed` - an exec or files list allows the proof path itself,
   so the proof program is permitted and the proof cannot be shown. KubeArmor
-  never refuses an allowed path. Do not put `/coxswain-proof/` (or a prefix of
-  it) in any list. The operator finds this with a prefix match, which has a
+  never refuses an allowed path. The proof-path hold suspends the sandbox and the
+  pod is absent; remove the list entry that allows the proof path - adding a
+  program does not repair this reason. Do not put `/coxswain-proof/` (or a prefix
+  of it) in any list. The operator finds this with a prefix match, which has a
   known edge case (T-248): avoid the whole subtree, not just the exact path.
 
 The table above was measured on runs before this fix (operator v0.3.10 and
@@ -1359,7 +1367,7 @@ For a Loop, a node that stops enforcing also trips the D30 gate: the sandbox is
 held Suspended while `PolicyEnforced=False reason=NodeNotEnforcing`, so the agent
 stops with KubeArmor. A container that starts while the node is not enforcing
 cannot complete the proof and is held with `SandboxEnforcementNotProven`
-(see [How the harness waits for the proof](#how-the-harness-waits-for-the-proof)).
+(see [How the harness waits for the proof](#how-the-harness-waits-for-the-proof-adr-0017)).
 
 ### Learn mode: auditOnly policies (P6b)
 

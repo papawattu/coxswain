@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -126,6 +127,83 @@ func TestMemoryCopyInEndToEnd(t *testing.T) {
 	if e != nil || string(b) != "body" {
 		t.Errorf("lesson not copied (err=%v, body=%q)", e, b)
 	}
+	// T-197: the real binary reports the verified count on stdout (the
+	// termination-log write is a no-op outside a pod — no /dev/termination-log
+	// — and the stdout line is the fallback the operator can still read).
+	if !strings.Contains(out, "memory-files: 1") {
+		t.Errorf("stdout must carry the count line, got %q", out)
+	}
+}
+
+// T-197 AC4: the copy-in init container reports the verified lesson count on
+// the pod's termination log ("memory-files: <n>"), the channel the operator
+// reads for the MemoryLoaded condition (Q2 experiment .samples/t197/q2-run.txt:
+// an init container exiting 0 has state.terminated.message populated).
+func TestMemoryCopyInWritesTerminationCount(t *testing.T) {
+	old := terminationLogPath
+	dir := t.TempDir()
+	terminationLogPath = filepath.Join(dir, "termination-log")
+	t.Cleanup(func() { terminationLogPath = old })
+
+	// Two lessons + one writer temp file (not a lesson): the count is 2.
+	src := t.TempDir()
+	for _, name := range []string{"aaa.txt", "bbb.txt", ".tmp-writer-1"} {
+		if e := os.WriteFile(filepath.Join(src, name), []byte("x"), 0o644); e != nil {
+			t.Fatal(e)
+		}
+	}
+	dest := filepath.Join(t.TempDir(), "memory")
+	if err := memoryCopyIn([]string{"--src=" + src, "--dest=" + dest}); err != nil {
+		t.Fatalf("memory-copy-in: %v", err)
+	}
+	b, e := os.ReadFile(terminationLogPath)
+	if e != nil {
+		t.Fatalf("termination log not written: %v", e)
+	}
+	if string(b) != "memory-files: 2" {
+		t.Errorf("termination log = %q, want %q", string(b), "memory-files: 2")
+	}
+
+	// A fresh repo: the count is a pod-verified ZERO (the only thing that may
+	// read as "empty"), written the same way.
+	terminationLogPath = filepath.Join(dir, "tl2")
+	emptySrc := t.TempDir()
+	if err := memoryCopyIn([]string{"--src=" + emptySrc, "--dest=" + filepath.Join(t.TempDir(), "memory")}); err != nil {
+		t.Fatalf("empty-src copy-in: %v", err)
+	}
+	b, e = os.ReadFile(terminationLogPath)
+	if e != nil || string(b) != "memory-files: 0" {
+		t.Errorf("zero-count log = %q (err=%v), want %q", string(b), e, "memory-files: 0")
+	}
+}
+
+// T-197 AC4 (fail-loud): a FAILED read reports NO count — never a zero that
+// would read as "the memory is empty". Skipped as root (root bypasses DAC).
+func TestMemoryCopyInFailedReadWritesNoCount(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("unreadable-dir simulation needs a non-root uid (root bypasses DAC)")
+	}
+	old := terminationLogPath
+	dir := t.TempDir()
+	terminationLogPath = filepath.Join(dir, "termination-log")
+	t.Cleanup(func() { terminationLogPath = old })
+
+	src := t.TempDir()
+	if e := os.WriteFile(filepath.Join(src, "lesson.txt"), []byte("x"), 0o644); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(src, 0o000); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = os.Chmod(src, 0o755) })
+
+	err := memoryCopyIn([]string{"--src=" + src, "--dest=" + filepath.Join(t.TempDir(), "memory")})
+	if err == nil {
+		t.Fatal("an unreadable memory dir must be an error, not a silent zero")
+	}
+	if _, e := os.ReadFile(terminationLogPath); e == nil {
+		t.Error("a failed read must not write a count (no zero, no stale line)")
+	}
 }
 
 func TestMemoryCopyInEmptySrcNoDest(t *testing.T) {
@@ -137,6 +215,10 @@ func TestMemoryCopyInEmptySrcNoDest(t *testing.T) {
 	}
 	if _, e := os.Stat(dest); !os.IsNotExist(e) {
 		t.Errorf("empty src must leave no dest dir (stat err=%v)", e)
+	}
+	// T-197: a fresh repo reports the pod-verified zero on stdout.
+	if !strings.Contains(out, "memory-files: 0") {
+		t.Errorf("stdout must carry the zero count line, got %q", out)
 	}
 }
 

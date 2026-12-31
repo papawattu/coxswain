@@ -1958,9 +1958,8 @@ Two notes here: before D118 (#426), the relay dropped out-of-order KubeArmor
 lines; and cluster-wide visibility makes the agent log a visibility event for
 every pod on the node, so keep it scoped to the Loop namespaces to limit the
 volume. With `defaultVisibility: none` and no annotation on the namespace, KubeArmor
-reports only a few of the blocked actions — T-173 measured 40 refused DNS lookups
-with no alert line for them (T-206) — and learn mode records little or
-nothing. Keep cluster-wide visibility off, and annotate each namespace that runs
+reports only a few of the blocked actions — in T-173 the Loop showed 6 of
+1,170 refused actions — and learn mode records little or nothing. Keep cluster-wide visibility off, and annotate each namespace that runs
 Loops with `kubearmor-visibility=process,file,network` (QUICKSTART Step 3).
 
 **The operator says it: `VisibilityOff`** (T-213). When a Loop's namespace

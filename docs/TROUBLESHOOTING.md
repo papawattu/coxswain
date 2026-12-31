@@ -764,6 +764,37 @@ describe` (its Conditions block); Events do not — show them with
 or `kubectl describe loop <name>`. Code references use function names and
 file paths rather than line numbers, which change as main moves on.
 
+### `SandboxEnforcementNotProven=True` / Event `EnforcementNotProven` — the harness would not start without a proof (ADR-0017, v0.3.12)
+
+**What you see:** the Loop is held Suspended and never reaches `Running`; the
+sandbox pod is absent or stopped and there is no model traffic. The Loop carries
+`SandboxEnforcementNotProven=True` and a Warning `EnforcementNotProven` Event
+names the reason. With reason `NoRefusal` the agent container also exited with
+code 75 (visible in the pod's `lastState.terminated.exitCode`).
+
+**What it means:** since v0.3.12 the runner proves that KubeArmor enforces the
+policy before it starts the harness: it starts a program the `exec`/`files` lists
+forbid (`/coxswain-proof/exec`) and waits for KubeArmor to refuse it. Only that
+refusal lets the harness run, so a container that was never shown to be fenced
+never runs a model command. No refusal within the proof window
+(`--enforcement-proof-timeout`, default 120 s) means the proof did not succeed.
+The reason on the condition says which:
+
+- `NoRefusal` — KubeArmor did not refuse the proof program. The node is not
+  enforcing (KubeArmor down, or its BPF-LSM node label missing - the
+  `PolicyEnforced=False reason=NodeNotEnforcing` case), or the policy had not
+  reached the node yet.
+- `ProofPathAllowed` — an `exec` or `files` list allows the proof path itself, so
+  the program is permitted and no refusal can ever come.
+
+**Fix:** for `NoRefusal`, bring the node back to enforcing (check the KubeArmor
+pods and the node label); the Loop resumes on its own. For `ProofPathAllowed`,
+remove `/coxswain-proof/` (or any prefix of it) from the AgentPolicy's `exec` and
+`files` lists; no policy needs it. To let a program the lists forbid run, add it
+to the list rather than lowering the proof. A harness that ran before v0.3.12 can
+be held now: it was running its first command inside the window where the lists
+did not yet hold, which is the gap the proof closes. See `docs/UPGRADE.md`.
+
 ### `RunnerAvailable=False` — the sandbox runs `sleep infinity`, not the runner (F56)
 
 **What you see:** the Loop reaches `Running`, the sandbox pod is up, and

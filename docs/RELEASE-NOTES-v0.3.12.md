@@ -1,0 +1,12 @@
+# Release notes: v0.3.12
+
+> DRAFT (builder-1, T-179): this file holds the release-notes text for the enforcement-proof change only. devops: add the other changes merged since v0.3.11, write the "Everything merged since …" summary paragraph, and remove this note before you release.
+
+## Security
+
+**A harness could run a model command before KubeArmor enforced the `exec` and `files` lists.** KubeArmor enforces the lists of an AgentPolicy on a new container only after a delay: 0.28 s to 30.96 s in measurement, and the gap returns each time the agent container restarts. Before this release the harness started at once, so a program the lists forbid could succeed once inside that window. Now the runner proves enforcement before it starts the harness: it starts a program the lists forbid (`/coxswain-proof/exec`) and waits for KubeArmor to refuse it (#789, b88c6d6; #782, 80df308; #781, 8e66946).
+
+- **What to do:** a Loop that ran before this upgrade can now be held with `SandboxEnforcementNotProven=True` and a Warning Event `EnforcementNotProven`. This is the expected behaviour, not a regression: the Loop was running a model command inside the gap where the lists did not hold. Read the enforcement-proof section of [UPGRADE.md](https://github.com/papawattu/coxswain/blob/main/docs/UPGRADE.md) and the `EnforcementNotProven` entry in [TROUBLESHOOTING.md](https://github.com/papawattu/coxswain/blob/main/docs/TROUBLESHOOTING.md). To let a program run, add it to the `exec` or `files` list of the AgentPolicy; do not add `/coxswain-proof/` to a list. Keep the operator and the runner images on the same release.
+- **The proof window is the operator flag `--enforcement-proof-timeout`** (default 120 s). A container that is not shown to be fenced inside that window exits with code 75 and the Loop is held.
+
+**The "Known limit" of v0.3.11 is closed for the start of a container.** The v0.3.11 notes say the `exec` and `files` lists do not always hold at the start of a container, and that a design to close the gap exists (ADR-0017) but is not in that release. This release is that design. The gap it leaves is a KubeArmor kill while an agent runs; in a kind run we killed KubeArmor 5 times on the node of a running Loop, the operator held the sandbox while the node was not enforcing (`PolicyEnforced=False` reason `NodeNotEnforcing`), and a forbidden program never succeeded in any of the 5 kills (0 successful runs; the positive controls ran every time). The DNS gap is separate and is not closed here.

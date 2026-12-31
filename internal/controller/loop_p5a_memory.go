@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/papawattu/coxswain/internal/policy"
 
@@ -101,6 +102,18 @@ const (
 	// notified", so an upgrade announces once and rewrites the marker as a
 	// time. The key is unchanged so an upgraded operator reads it.
 	memoryPVCUnboundNotifiedAnnotation = "coxswain.io/memory-pvc-unbound-notified"
+	// memoryPVCCreatedAnnotation is the operator-owned marker on the Loop: the
+	// RFC3339 time THIS Loop's reconcile created the memory PVC (T-197 AC4).
+	// A later zero-lesson read is told apart by it — "this Loop created the
+	// volume and it holds nothing" (EmptyNewRepo, expected, no Event) from
+	// "the volume was already here and holds nothing" (EmptyExistingMemory,
+	// suspect: one MemoryStartedEmpty Event). Set once (the create branch runs
+	// only on NotFound) and never re-stamped; a Loop that found the PVC already
+	// present never carries it. The cross-Loop false positive (another Loop
+	// created the PVC and wrote no lessons) is ACCEPTED (product-owner, T-197
+	// design 7220c0c06f): it still means "this repo's memory has been around
+	// and holds nothing now".
+	memoryPVCCreatedAnnotation = "coxswain.io/memory-pvc-created"
 	// memoryPVCUnboundQuiet is how long the marker mutes a repeat Event. It
 	// matches the sibling surfaces (F48b's events-unreadable, F83b's foreign
 	// verify Job) rather than being its own number.
@@ -178,6 +191,17 @@ func (r *LoopReconciler) ensureMemoryPVC(ctx context.Context, loop *coxv1alpha1.
 		// PVC is shared across Loops and must outlive any single Loop.
 		if cerr := r.Create(ctx, pvc); cerr != nil {
 			return fmt.Errorf("create memory PVC %s/%s: %w", loop.Namespace, name, cerr)
+		}
+		// T-197 AC4: mark the Loop with the time THIS reconcile created the
+		// PVC (the marker's meaning is in memoryPVCCreatedAnnotation). Set
+		// once; a failed marker patch never blocks the PVC creation — the
+		// worst case is a later zero-lesson read classifying as
+		// EmptyExistingMemory, the accepted false-positive shape.
+		if loop.Annotations[memoryPVCCreatedAnnotation] == "" {
+			if merr := r.markLoop(ctx, loop, memoryPVCCreatedAnnotation, r.operatorNow().UTC().Format(time.RFC3339)); merr != nil {
+				logf.FromContext(ctx).Error(merr, "mark memory PVC created on the Loop",
+					"loop", client.ObjectKeyFromObject(loop), "pvc", name)
+			}
 		}
 		return nil
 	}

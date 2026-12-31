@@ -886,10 +886,12 @@ kubectl -n kubearmor logs -l kubearmor-app=kubearmor -c kubearmor --tail=-1 | gr
 default, `maxAlertPerSec: 10`) writes one `AlertThreshold` record instead of a
 record per refusal once the rate is exceeded. After it, the Loop's block count
 reads as a lower bound ("at least N"), and a 0 after a threshold record reads
-as Unknown — not "nothing blocked". Turning it off records every refusal at
-the cost of agent log volume. Refused DNS lookups are Block records in both
-modes (measured: 39 of 40 with throttling on, 35 of 40 with it off, at 4
-lookups per second); at that rate throttling removed none of them.
+as Unknown — not "nothing blocked". Turning it off records every refused
+file read at the cost of agent log volume. Refused DNS lookups may be missing
+from the count: two T-173 Loops with 40 refused lookups each had no Block
+record for them, with throttling on, while under a policy that blocks one
+name each refused lookup had one (T-241); a count of 0 does not show that no
+lookup was refused.
 The full trade-off: [OPERATOR.md](OPERATOR.md#the-block-count-and-kubearmors-alert-throttling).
 
 ### Step 4: Install agent-sandbox

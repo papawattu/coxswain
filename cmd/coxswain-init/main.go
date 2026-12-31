@@ -134,6 +134,6 @@ func writeTerminationCount(n int) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	_, _ = fmt.Fprintf(f, "memory-files: %d", n)
 }

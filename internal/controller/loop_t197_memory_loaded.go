@@ -49,6 +49,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,8 +102,8 @@ var memoryCountLineRe = regexp.MustCompile(`^memory-files: ([0-9]+)$`)
 // unverified, never as zero.
 func parseMemoryCount(message string) (int, bool) {
 	lines := strings.Split(message, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
+	for _, line := range slices.Backward(lines) {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}

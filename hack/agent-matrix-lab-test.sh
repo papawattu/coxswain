@@ -993,4 +993,23 @@ PATH="$T/bin:$PATH" HOME="$T/home" AGENT_MATRIX_CHILD=1 bash "$ROOT/hack/agent-m
 set -e
 if [ $rc != 2 ] || ! grep -q 'FATAL need a 40-char sha' "$T/pre2.out"; then fail "a short sha must be refused"; fi
 
+# ---- T-180 finding 3: the operator's sidecar image flags name the LOCAL
+# images the run kind-loads, not a retagged ghcr name that does not exist ----
+# (kind-ref run 2026-12-31: the sandbox pods sat in ImagePullBackOff on
+# ghcr.io/papawattu/coxswain-model-proxy:<tag> while the run had loaded
+# local/coxswain/main-model-proxy:<tag> into the nodes.)
+T7_OLD='["--metrics-bind-address=:8443","--leader-elect","--memory-writer-image=ghcr.io/papawattu/coxswain-controller:v0.3.10","--dns-forwarder-image=ghcr.io/papawattu/coxswain-controller:v0.3.10","--runner-image=ghcr.io/papawattu/coxswain-runner:v0.3.10","--proxy-image=ghcr.io/papawattu/coxswain-model-proxy:v0.3.10","--tool-proxy-image=ghcr.io/papawattu/coxswain-tool-proxy:v0.3.10","--egress-proxy-image=ghcr.io/papawattu/coxswain-egress-proxy:v0.3.10","--agent-harness=pi=ghcr.io/papawattu/agent-pi:v0.3.10","--other-flag=x:v0.3.10"]'
+printf '%s' "$T7_OLD" | new_operator_args ae96d92 v0.3.10 "pi opencode" "opencode=1Gi hermes=1Gi" > "$T/args.out"
+want "$T/args.out" "--proxy-image=local/coxswain/main-model-proxy:ae96d92" "the model proxy flag names the local image"
+want "$T/args.out" "--tool-proxy-image=local/coxswain/main-tool-proxy:ae96d92" "the tool proxy flag names the local image"
+want "$T/args.out" "--egress-proxy-image=local/coxswain/main-egress-proxy:ae96d92" "the egress proxy flag names the local image"
+want "$T/args.out" "--runner-image=local/coxswain/runner:ae96d92" "the runner flag names the local image"
+want "$T/args.out" "--memory-writer-image=local/coxswain/main:ae96d92" "the memory-writer flag names the local main image"
+want "$T/args.out" "--dns-forwarder-image=local/coxswain/main:ae96d92" "the dns-forwarder flag names the local main image"
+want "$T/args.out" "--agent-harness=pi=local/coxswain/agent-pi:ae96d92" "the pi harness is the local agent image"
+want "$T/args.out" "--agent-harness=opencode=local/coxswain/agent-opencode:ae96d92,memory=1Gi" "the opencode harness keeps its memory"
+want "$T/args.out" "--other-flag=x:ae96d92" "an unrelated flag is retagged, not rewritten"
+want "$T/args.out" "--metrics-bind-address=:8443" "a flag with no tag is untouched"
+wantnot "$T/args.out" "ghcr.io" "no ghcr prefix survives"
+
 echo "agent-matrix-lab-test: OK"

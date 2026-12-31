@@ -825,6 +825,27 @@ watch_loops() {
   done
 }
 
+# T-180 finding 3: the run section built the operator's new args with an
+# inline python block that rewrote only the TAG of the old args, leaving the
+# ghcr.io/papawattu/ registry prefix on the sidecar image flags. The run
+# builds and kind-loads local/coxswain/{main,runner,main-model-proxy,
+# main-tool-proxy,main-egress-proxy}:$TAG (AGENT-HARNESSES.md:183: "the
+# operator and its proxies (as local/...)"), so the sidecar flags must name
+# those local images: the retagged ghcr name does not exist, and the sandbox
+# pods sat in ImagePullBackOff on it (kind-ref run 2026-12-31, evidence
+# .samples/t180/kind-run-attempt1/). Extracted verbatim first (the RED
+# commit); the mapping lands in the fix commit with the execution test.
+new_operator_args() {
+  # stdin: the old args (JSON array); $1 new tag; $2 old tag; $3 harnesses;
+  # $4 the memory spec (the run's MEMORY).
+  python3 -c "
+import sys,json
+mem=dict(x.split('=',1) for x in '$4'.split())
+a=[x.replace(':$2',':$1') for x in json.load(sys.stdin) if not x.startswith('--agent-harness')]
+a+=['--agent-harness=%s=local/coxswain/agent-%s:$1%s' % (h,h,(',memory='+mem[h]) if h in mem else '') for h in '$3'.split()]
+print(json.dumps(a))"
+}
+
 [ -n "${AGENT_MATRIX_LIB:-}" ] && return 0
 
 # ----- the run -------------------------------------------------------------
@@ -945,12 +966,7 @@ $K apply --server-side --force-conflicts -f "$EVID/admission.yaml" > "$EVID/admi
 for p in $($K -n kubearmor get pods -l kubearmor-app=kubearmor -o name); do
   $K -n kubearmor logs -f -c kubearmor $p --since=1s > "$EVID/ka-${p#pod/}.log" 2>&1 & CAP_PIDS="$CAP_PIDS $!"
 done
-NEWARGS=$(echo "$OLDARGS" | python3 -c "
-import sys,json
-mem=dict(x.split('=',1) for x in '$MEMORY'.split())
-a=[x.replace(':$OLDTAG',':$TAG') for x in json.load(sys.stdin) if not x.startswith('--agent-harness')]
-a+=['--agent-harness=%s=local/coxswain/agent-%s:$TAG%s' % (h,h,(',memory='+mem[h]) if h in mem else '') for h in '$HARNESSES'.split()]
-print(json.dumps(a))")
+NEWARGS=$(echo "$OLDARGS" | new_operator_args "$TAG" "$OLDTAG" "$HARNESSES" "$MEMORY")
 echo "new args: $NEWARGS"
 $K -n $D patch $DEP --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":$NEWARGS}]" >/dev/null
 $K -n $D set image $DEP manager=local/coxswain/main:$TAG >/dev/null

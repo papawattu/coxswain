@@ -64,11 +64,13 @@ func TestT198MemoryScriptsIgnoreTemporaryFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := run(memoryReadScript); err != nil || out != "" {
-		t.Errorf("read with only temporary files: %q, %v; want nothing", out, err)
+	// T-197 AC2: with only temporary files the scripts report a verified zero
+	// ("memory-files: 0"), never a silent empty that a failed read could mimic.
+	if out, err := run(memoryReadScript); err != nil || out != "memory-files: 0\n" {
+		t.Errorf("read with only temporary files: %q, %v; want the verified zero report", out, err)
 	}
-	if out, err := run(memoryListScript); err != nil || out != "" {
-		t.Errorf("list with only temporary files: %q, %v; want nothing", out, err)
+	if out, err := run(memoryListScript); err != nil || out != "memory-files: 0\n" {
+		t.Errorf("list with only temporary files: %q, %v; want the verified zero report", out, err)
 	}
 	if out, err := run(memoryWriteScript, name, base64.StdEncoding.EncodeToString(body)); err != nil {
 		t.Fatalf("write: %v\n%s", err, out)

@@ -344,7 +344,7 @@ case " $* " in
   if [ "` + missing + `" = 1 ] && ! ls "$d"/create.* >/dev/null 2>&1; then exit 1; fi
   echo '{}'; exit 0 ;;
 *" create -f - "*)
-  n=$(ls "$d" | grep -c '^create\.'); cat > "$d/create.$n"; exit 0 ;;
+  n=$(ls "$d" | grep -c '^create\.'); cat > "$d/create.$n"; echo "pod/podx created"; exit 0 ;;
 *" get pod -l "*) printf podx; exit 0 ;;
 *" get pod podx "*) echo '{"status":{"phase":"Succeeded"}}'; exit 0 ;;
 *" logs "*) cat "$d/podlog"; exit 0 ;;
@@ -372,7 +372,7 @@ func readCreate(t *testing.T, dir string, n int) string {
 // read-only for listing, read-write only for writing, tokenless and pinned.
 func TestKubectlMemoryStoreSubmitsHardenedPods(t *testing.T) {
 	n, b := lessonFile("fix internal/a.go build")
-	dir := fakeKubectlDir(t, false, n+" "+base64.StdEncoding.EncodeToString(b)+"\n")
+	dir := fakeKubectlDir(t, false, n+" "+base64.StdEncoding.EncodeToString(b)+"\nmemory-files: 1\n")
 	k := &kubectlMemoryStore{pod: &peekMemoryReader{ns: "ns1"}, ns: "ns1"}
 
 	got, err := k.ListFiles(context.Background(), "memory-abc")
@@ -407,7 +407,7 @@ func TestKubectlMemoryStoreSubmitsHardenedPods(t *testing.T) {
 // The PVC import creates when absent is what is submitted (RWX, 1Gi, the
 // requested class), then the write pod follows.
 func TestKubectlMemoryStoreCreatesMissingPVC(t *testing.T) {
-	dir := fakeKubectlDir(t, true, "")
+	dir := fakeKubectlDir(t, true, "memory-files: 1\n")
 	k := &kubectlMemoryStore{pod: &peekMemoryReader{ns: "ns1"}, ns: "ns1", storageClass: "local-shared"}
 	n, b := lessonFile("fix internal/a.go build")
 	if err := k.WriteFiles(context.Background(), "memory-abc", map[string][]byte{n: b}); err != nil {

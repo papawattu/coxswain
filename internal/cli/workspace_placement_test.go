@@ -45,7 +45,10 @@ func placementReader(proxyList, sandboxPod string, manifest *string) *peekWorksp
 			return peekPodSucceededJSON, nil
 		},
 		kubectlLogsFn: func(context.Context, ...string) (string, error) { return "the plan\n", nil },
-		kubectlCreate: func(_ context.Context, stdin string, _ ...string) error { *manifest = stdin; return nil },
+		kubectlCreate: func(_ context.Context, stdin string, _ ...string) (string, error) {
+			*manifest = stdin
+			return "pod/cox-plan-peek-place1 created\n", nil
+		},
 		kubectlDelete: func(context.Context, ...string) error { return nil },
 	}
 }

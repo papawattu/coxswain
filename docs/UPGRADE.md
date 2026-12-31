@@ -13,6 +13,53 @@ and DNS forwarder. If you keep such a namespace, replace its
 (`podSelector: {}`, no ingress or egress rules), or delete the namespace.
 The current sample ships the deny-all fence (T-218).
 
+## The harness starts only after KubeArmor is proven to enforce the lists (ADR-0017, v0.3.12)
+
+KubeArmor enforces the `exec` and `files` lists of an AgentPolicy on a new
+container only after a delay: the lists did not hold for 0.22 to 30.96 s in
+measurement, and the gap returns each time the agent container restarts. Before
+this release a harness could run its first command inside that gap, so a program
+the lists forbid could succeed once.
+
+Now the runner proves enforcement before it starts the harness. When the agent
+container starts, the runner starts a program the lists forbid
+(`/coxswain-proof/exec`) and waits for KubeArmor to refuse it. Only that refusal
+lets the harness start. If the refusal does not come within the proof window, the
+runner exits with code 75 and the operator holds the sandbox: the Loop shows
+`SandboxEnforcementNotProven=True` (reason `NoRefusal`, or `ProofPathAllowed` if
+a list allows the proof path) and a Warning event `EnforcementNotProven`, and no
+harness runs. The proof window is the operator flag
+`--enforcement-proof-timeout` (default 120 s).
+
+**A harness that ran before the upgrade can now be held.** This is the expected
+behaviour, not a regression: the Loop was running a model command inside the gap
+where the lists did not hold. To find the record, read the condition and the
+event:
+
+```bash
+kubectl -n <ns> describe loop <loop>          # SandboxEnforcementNotProven + the EnforcementNotProven event
+kubectl -n <ns> get events --field-selector reason=EnforcementNotProven
+```
+
+To let the program run, add it to the `exec` (or `files`) list of the AgentPolicy
+the Loop references. If the node is not enforcing, bring KubeArmor back: the D30
+gate also holds a Loop whose node reports `NodeNotEnforcing`. Do not add
+`/coxswain-proof/` to a list - KubeArmor never refuses an allowed path, so the
+proof can never succeed and the Loop is held with `ProofPathAllowed`.
+
+**A pod that was already running keeps the old behaviour until its next phase.**
+The proof runs in the agent container, so a container that started under the old
+operator keeps the gap until it starts again (the next phase or a restart). Only
+containers started after the upgrade run the proof.
+
+**Keep the operator and the runner images on the same release.** An older runner
+may not know the proof flags; it exits with code 2 and the operator logs that the
+image "can be older than the operator". Use an image of the same release as the
+operator.
+
+Every release up to and including v0.3.11 has the gap; the proof ships in
+v0.3.12.
+
 ## Loops are held when the KubeArmor posture does not enforce their lists (T-216)
 
 KubeArmor has a posture for files and one for the network. With `audit` it only

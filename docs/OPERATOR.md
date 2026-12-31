@@ -1294,6 +1294,42 @@ The network fence does not depend on this. In all 29 agent containers that we
 tested, connections to another pod and to the API server failed from the first
 try.
 
+### How the harness waits for the proof (ADR-0017)
+
+A Loop does not start its harness until KubeArmor has been shown to enforce the
+lists. When the agent container starts, the runner first runs the *enforcement
+proof*: it starts a program that the lists forbid (`/coxswain-proof/exec`) and
+waits for KubeArmor to refuse it. Only that refusal - evidence that the eBPF
+policy is live on the node and applied to this pod - lets the harness start and
+the first model command run. A container that was never shown to be fenced never
+runs a model command, so the delay above cannot reach a real Loop. The proof runs
+for every agent container, so a restart inside a running pod is fenced the same
+way.
+
+If the refusal does not come within the proof window, the runner exits with code
+75 and the controller holds the sandbox: the Loop gets
+`SandboxEnforcementNotProven=True` and a Warning event `EnforcementNotProven`,
+and no harness runs. The window is the operator flag `--enforcement-proof-timeout`
+(default 120 s); the controller allows a further 30 s for the runner to start and
+exit before it acts. Two reasons appear on the condition:
+
+- `reason=NoRefusal` - KubeArmor did not refuse the proof program. The node is
+  not enforcing (KubeArmor down, or the BPF-LSM label missing), or the policy has
+  not reached the node yet.
+- `reason=ProofPathAllowed` - an exec or files list allows the proof path itself,
+  so the proof program is permitted and the proof cannot be shown. KubeArmor
+  never refuses an allowed path. Do not put `/coxswain-proof/` (or a prefix of
+  it) in any list. The operator finds this with a prefix match, which has a
+  known edge case (T-248): avoid the whole subtree, not just the exact path.
+
+The table above was measured on runs before this fix (operator v0.3.10 and
+v0.3.11); it describes the gap the proof closes. The proof and the fix ship in
+the release after v0.3.11 - no tagged release up to and including v0.3.11 has
+them. A pod that was already running at upgrade keeps its old runner and keeps
+the gap until its agent container starts again (the next phase or a restart); only
+containers started by the new operator run the proof. See `docs/UPGRADE.md` and
+the `EnforcementNotProven` entry in `docs/TROUBLESHOOTING.md`.
+
 ### When KubeArmor stops while an agent runs
 
 The `exec`, `files` and DNS lists hold only while KubeArmor runs on the node. We
@@ -1318,6 +1354,12 @@ The operator then stopped the agents of all Loops, again and again. Turn
 visibility on only for the namespaces that run Loops, and pause such Loops.
 
 These numbers are measurements from one cluster, not upper limits.
+
+For a Loop, a node that stops enforcing also trips the D30 gate: the sandbox is
+held Suspended while `PolicyEnforced=False reason=NodeNotEnforcing`, so the agent
+stops with KubeArmor. A container that starts while the node is not enforcing
+cannot complete the proof and is held with `SandboxEnforcementNotProven`
+(see [How the harness waits for the proof](#how-the-harness-waits-for-the-proof)).
 
 ### Learn mode: auditOnly policies (P6b)
 
@@ -1395,6 +1437,18 @@ defaults to `<loop>-suggested`; the namespace is the CLI's `--namespace` (the
 `-n` flag). It prints a candidate `AgentPolicy`. Review it, apply it as a new
 policy with `auditOnly: true` added (the candidate is written without it) to
 confirm it covers what the agent needs, then drop `auditOnly` to enforce.
+
+**A suggested policy can be too short.** KubeArmor applies a policy to a new
+container after a delay - the enforcement side measured 0.22 to 30.96 s before
+the lists hold (above). In learn mode the harness starts at once, because
+`auditOnly` skips the enforcement proof, so the agent's first commands run
+before the Audit policy is necessarily on the container. A program that runs and
+exits inside that window may not be recorded, so it is absent from the learn
+summary and `cox policy suggest` cannot propose it. A T-179 learn run recorded
+every program that ran continuously (each with hundreds of records), but did not
+isolate a program that runs only in the first moments, so this is a stated risk,
+not a measured loss. Review a candidate and add the startup programs the agent
+needs by hand. A targeted check and a fix are proposed as a separate task.
 
 **Limits:** the operator collects the summary in memory, and the agent chooses the
 text in it. These limits keep one Loop from filling the operator's memory:
@@ -1631,6 +1685,12 @@ logs (0005-A1 row 8). What the agent receives depends on
 - Domain fronting through an allowlisted CDN hostname is a recorded limit of
   the tunnel-only egress proxy, not solved (ADR-0007, "Known limits of
   tunnel-only mode").
+- The operator's check for "a list allows the proof path" (`allowedProofPath`,
+  which sets `SandboxEnforcementNotProven reason=ProofPathAllowed`) is a prefix
+  match, `HasPrefix(entry, "/coxswain-proof/")`. It can miss an entry that
+  KubeArmor would still treat as allowing the proof path (T-248, open P2). Such a
+  Loop is held later, with `reason=NoRefusal`, instead of the clearer
+  `ProofPathAllowed`. Do not put any path under `/coxswain-proof/` in a list.
 
 ## The block count and KubeArmor's alert throttling
 
@@ -2149,3 +2209,10 @@ The operator is backward-compatible within the same API version
 (`v1alpha1`): existing Loops are reconciled by the new operator without a
 manual migration step (the status fields are additive; the new operator
 ignores fields it does not know).
+
+One upgrade changes behaviour, not just schema. Since ADR-0017 (the release
+after v0.3.11) a harness starts only after the enforcement proof succeeds, so a
+Loop that ran before the upgrade can now be held with
+`SandboxEnforcementNotProven` if KubeArmor does not enforce its lists. Read the
+enforcement-proof section of `docs/UPGRADE.md` before you upgrade, and keep the
+operator and the runner images on the same release.

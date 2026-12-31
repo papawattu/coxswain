@@ -89,7 +89,7 @@ func TestConditionHoldsNoSecretArg(t *testing.T) {
 	}
 
 	changed := false
-	(&LoopReconciler{Audit: holder}).recordBlockedActions(loop, &changed)
+	(&LoopReconciler{Audit: holder}).recordBlockedActions(loop, &changed, visibilityState{})
 	cond := meta.FindStatusCondition(loop.Status.Conditions, PolicyBlockedCondition)
 	if !changed || cond == nil {
 		t.Fatalf("no PolicyBlocked condition (changed=%v)", changed)

@@ -98,8 +98,10 @@ type AuditReader interface {
 // recordBlockedActions writes status.policy.blockedCount and the PolicyBlocked
 // condition from the relay's snapshot. It reports the change through *changed so
 // Reconcile gains no branch of its own (it is at its gocyclo budget: an `if` or
-// a new `||` there fails `make lint`).
-func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *bool) {
+// a new `||` there fails `make lint`). vis is the T-213 visibility state read
+// this pass; the healthy-path message carries a visibility note when the Loop's
+// namespace has none (criterion 2).
+func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *bool, vis visibilityState) {
 	if r.Audit == nil {
 		return
 	}
@@ -124,7 +126,7 @@ func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *b
 
 	switch snap.Health {
 	case alerts.HealthHealthy:
-		applyHealthyPolicySnapshot(loop, snap)
+		applyHealthyPolicySnapshot(loop, snap, vis)
 	case alerts.HealthGap, alerts.HealthUnavailable:
 		reason := snap.Reason
 		if reason == "" {
@@ -184,7 +186,10 @@ func (r *LoopReconciler) recordBlockedActions(loop *coxv1alpha1.Loop, changed *b
 // (criterion 4, the engine's own announcement that it dropped alerts) the
 // count is a proven LOWER BOUND: True "at least N" above 0, and Unknown with
 // the count CLEARED at 0 — the same treatment AuditStreamGap gives.
-func applyHealthyPolicySnapshot(loop *coxv1alpha1.Loop, snap alerts.Snapshot) {
+// vis is the T-213 visibility state (the exact-count message may carry a
+// visibility note; the lower-bound and threshold messages do not — they are
+// separate claims, and the note is about the exact count's completeness).
+func applyHealthyPolicySnapshot(loop *coxv1alpha1.Loop, snap alerts.Snapshot, vis visibilityState) {
 	if snap.AlertThreshold {
 		if snap.Count > 0 {
 			if loop.Status.Policy == nil {
@@ -216,7 +221,7 @@ func applyHealthyPolicySnapshot(loop *coxv1alpha1.Loop, snap alerts.Snapshot) {
 		// published, but PolicyBlocked=True would say a block happened.
 		status, reason = metav1.ConditionFalse, policyNoBlocksObservedReason
 	}
-	setCondition(loop, PolicyBlockedCondition, status, reason, blockedActionsMessage(snap))
+	setCondition(loop, PolicyBlockedCondition, status, reason, blockedActionsMessage(snap, vis))
 }
 
 const (
@@ -250,7 +255,14 @@ func shownTarget(target string) string {
 // was blocked: KubeArmor does not report every refusal, T-206 criterion 1),
 // the latest target (what was bounced, not only how often) and the
 // process-wide unattributed count when the relay has one.
-func blockedActionsMessage(snap alerts.Snapshot) string {
+//
+// T-213 (criterion 2): when the Loop's namespace has no visibility
+// annotation, the count runs low (PR 786 set the cluster's visibility to
+// "none" — T-203; T-173 measured 6 of about 1,170), so the message says the
+// count may be missing blocked actions. Only this path carries the note: the
+// lower-bound and threshold messages are separate claims (ADR-0016), and the
+// note is about the exact count's completeness, not their health.
+func blockedActionsMessage(snap alerts.Snapshot, vis visibilityState) string {
 	msg := fmt.Sprintf("%d action(s) blocked", snap.Count)
 	if snap.Count == 0 {
 		msg = "no blocked action has been reported for this Loop; the engine's audit stream is healthy, " +
@@ -261,6 +273,10 @@ func blockedActionsMessage(snap alerts.Snapshot) string {
 	}
 	if snap.Unattributed > 0 {
 		msg += fmt.Sprintf("; %d audit alert(s) in this operator could not be attributed to any Loop", snap.Unattributed)
+	}
+	if vis.known && vis.off {
+		msg += fmt.Sprintf("; KubeArmor visibility is off for this Loop's namespace (no %s annotation), so blocked actions may be missing from this count",
+			kubearmorVisibilityAnnotation)
 	}
 	return msg
 }

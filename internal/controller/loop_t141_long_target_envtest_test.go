@@ -124,7 +124,7 @@ var _ = Describe("T-141: a long target does not break the Loop's status", func()
 	It("shows a target of 512 bytes in full", func() {
 		target := strings.Repeat("a", maxShown)
 		snap := alerts.Snapshot{Count: 1, LatestTarget: target, LatestAt: time.Now().UTC()}
-		Expect(t141Shown(blockedActionsMessage(snap))).To(Equal(target))
+		Expect(t141Shown(blockedActionsMessage(snap, visibilityState{}))).To(Equal(target))
 		Expect(t141Shown(blockedLowerBoundMessage(snap, alerts.ReasonStreamGap))).To(Equal(target))
 	})
 })

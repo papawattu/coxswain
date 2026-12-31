@@ -175,11 +175,35 @@ func TestApplyMemoryCopyInEmptySrcLeavesNoDestDir(t *testing.T) {
 	// prompt is unchanged when the dir is absent).
 	src := t.TempDir()
 	dest := filepath.Join(t.TempDir(), ".coxswain", "memory")
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatalf("ApplyMemoryCopyIn: %v", err)
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Errorf("empty src must leave NO dest dir (stat err=%v)", err)
+	}
+}
+
+// T-197 AC4: an unreadable memory directory is an error, never "no lessons".
+// The false "empty" must not come from here: a read the process cannot
+// verify fails loud (the same rule as the CLI's memory pods). Skipped as
+// root — root bypasses DAC permissions, so the directory stays readable.
+func TestApplyMemoryCopyInUnreadableSrcIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses DAC permissions; cannot make a directory unreadable")
+	}
+	src := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(src, 0o755) })
+	plant(t, filepath.Join(src, strings.Repeat("ab", 32)+".txt"), "a lesson")
+	if err := os.Chmod(src, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "memory")
+	_, err := ApplyMemoryCopyIn(src, dest)
+	if err == nil {
+		t.Fatal("an unreadable memory dir must be an error, not 'no lessons'")
+	}
+	if !strings.Contains(err.Error(), "read") {
+		t.Errorf("the error must name the failed read: %v", err)
 	}
 }
 
@@ -193,14 +217,14 @@ func TestApplyMemoryCopyInSkipsTemporaryFiles(t *testing.T) {
 	for _, n := range temps {
 		plant(t, filepath.Join(src, n), "half a les")
 	}
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Errorf("only temporary files: want no dest dir (stat err=%v)", err)
 	}
 	plant(t, filepath.Join(src, name), "a lesson")
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(dest)
@@ -237,7 +261,7 @@ func TestApplyMemoryCopyInAdditiveAndPreservesTree(t *testing.T) {
 	}
 	plant(t, filepath.Join(dest, "workspace-extra.md"), "not from the PVC")
 
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatalf("ApplyMemoryCopyIn: %v", err)
 	}
 	// Copied.
@@ -273,11 +297,11 @@ func TestApplyMemoryCopyInIdempotent(t *testing.T) {
 	src := t.TempDir()
 	plant(t, filepath.Join(src, "l.md"), "x")
 	dest := filepath.Join(t.TempDir(), "memory")
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatal(err)
 	}
 	first := readFile(t, filepath.Join(dest, "l.md"))
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatal(err)
 	}
 	if second := readFile(t, filepath.Join(dest, "l.md")); second != first {
@@ -286,7 +310,7 @@ func TestApplyMemoryCopyInIdempotent(t *testing.T) {
 }
 
 func TestApplyMemoryCopyInMissingSrcErrors(t *testing.T) {
-	if err := ApplyMemoryCopyIn(filepath.Join(t.TempDir(), "nope"), t.TempDir()); err == nil {
+	if _, err := ApplyMemoryCopyIn(filepath.Join(t.TempDir(), "nope"), t.TempDir()); err == nil {
 		t.Fatal("missing src must error")
 	}
 }
@@ -316,7 +340,7 @@ func TestApplyMemoryCopyInReplacesConflictingDest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ApplyMemoryCopyIn(src, dest); err != nil {
+	if _, err := ApplyMemoryCopyIn(src, dest); err != nil {
 		t.Fatalf("ApplyMemoryCopyIn: %v (a read-only or symlinked dest must not wedge the copy)", err)
 	}
 	// M4: the read-only file was replaced with the source content.

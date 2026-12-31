@@ -904,20 +904,28 @@ act on its message. If it is missing and no condition is set, this reconciliatio
 netpol (an earlier gate returned first) — check the operator log; the next
 reconciliation creates it.
 
-### Sandbox Suspended while the `<loop>-egress-proxy` pod is not Ready (F55-a)
+### Sandbox Suspended while the `<loop>-egress-proxy` or a tool proxy pod is not Ready (F55-a, T-233)
 
-**What you see:** the sandbox stays Suspended; no condition names the egress
-proxy.
+**What you see:** the sandbox stays Suspended and the `ProxyNotReady` condition
+is `True`: `reason=Starting` while the proxy is merely starting up (the normal
+first start, no Event), or `reason=ProxyNotReady` once a proxy is in a fault
+shape — it cannot pull its image, is crashing, its configuration was rejected,
+it is not owned by this Loop, or it could not be read. One Warning Event
+(`ProxyNotReady`) names every not-Ready proxy and carries the raw detail (the
+kubelet message or the read error).
 
-**What it means:** the sandbox gate now also waits for the egress proxy when
-the workspace-init clone must traverse it (`workspaceInitProxyCreated` in
+**What it means:** the sandbox gate waits for the egress proxy when the
+workspace-init clone must traverse it (`workspaceInitProxyCreated` in
 `internal/controller/loop_controller.go`), not only when network allows exist.
 For an external repo with no network allows,
 the init clone goes through the egress proxy, so the sandbox cannot start until
-that pod is Ready.
+that pod is Ready. The tool proxies (D41c) gate the same way. Before T-233 this
+hold was silent — no condition, no Event — which is why the condition exists.
 
-**What to do:** `kubectl get pod <loop>-egress-proxy` and its logs. Once it is
-Ready the gate releases.
+**What to do:** `kubectl get pod <loop>-egress-proxy` (or the tool proxy pod
+named in the condition) and its logs; `kubectl cox describe` shows the same
+condition. Once every named proxy is Ready the gate releases and the condition
+clears to `False reason=Ready`.
 
 ### The message says `has not started (waiting: …)`
 
@@ -1666,7 +1674,9 @@ this entry; do not assume a hold is coming.
 The entries above cover the holds added on 2026-10-24. A sandbox can also be
 held by earlier gates: a tool proxy that the Loop does not own or that is
 not Ready (owned = carries the Loop as its controller owner;
-`toolProxyGatesSuspended` in `internal/controller/loop_controller.go`), the
+`toolProxyGatesSuspended` in `internal/controller/loop_controller.go`; since
+T-233 this hold is surfaced as `ProxyNotReady=True` — see
+[the egress/tool proxy entry](#sandbox-suspended-while-the-loop-egress-proxy-or-a-tool-proxy-pod-is-not-ready-f55-a-t-233)), the
 Manual-approval hold at `AwaitingApproval` (`approvalHoldPhase` in
 `internal/controller/loop_approval.go`), the restore-in-progress hold
 (`loop_restore.go`), a budget pause (token/cost cap reached), and the engine

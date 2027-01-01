@@ -116,6 +116,7 @@ var _ = Describe("T-197 MemoryLoaded on the production object graph", func() {
 
 		// The production ownership shape: the pod's controller owner is the
 		// Sandbox CR (agents.x-k8s.io/v1beta1, Kind Sandbox), never the Loop.
+		isController := true
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      sandboxName("t197-g1"),
@@ -125,7 +126,7 @@ var _ = Describe("T-197 MemoryLoaded on the production object graph", func() {
 					Kind:       "Sandbox",
 					Name:       sandboxName("t197-g1"),
 					UID:        types.UID("t197-guard-sandbox"),
-					Controller: boolPtr(true),
+					Controller: &isController,
 				}},
 			},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent", Image: "busybox:1.36"}}},
@@ -162,5 +163,3 @@ var _ = Describe("T-197 MemoryLoaded on the production object graph", func() {
 		Expect(c.Message).To(ContainSubstring("7"))
 	})
 })
-
-func boolPtr(b bool) *bool { return &b }

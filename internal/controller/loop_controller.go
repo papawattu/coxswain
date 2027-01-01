@@ -3673,11 +3673,50 @@ func (r *LoopReconciler) cniPreProbeRunning(ctx context.Context, loop *coxv1alph
 // A no-change re-reconcile leaves the Sandbox untouched (I43-friendly).
 const sandboxDesiredPhaseAnnotation = "coxswain.io/desired-phase"
 
+// sandboxPodSuffix is the suffix the Loop's Sandbox (and its pod) carry on
+// top of the Loop name. sandboxName builds it and sandboxPodToLoop strips it;
+// one constant so the two can never drift.
+const sandboxPodSuffix = "-sandbox"
+
 // sandboxName returns the Loop's Sandbox name: <loop>-sandbox. The Loop name
 // is CEL-validated to be a DNS-1035 label of at most 55 chars (D20), so this
 // is always a valid DNS-1035 label <= 63 chars and needs no truncation.
 func sandboxName(loopName string) string {
-	return loopName + "-sandbox"
+	return loopName + sandboxPodSuffix
+}
+
+// sandboxPodToLoop maps a sandbox pod to its Loop by the sandboxName
+// convention: a pod named <loop>-sandbox belongs to the Loop <loop> in the
+// same namespace.
+//
+// T-197 AC8 (kind runs 3 and 4): the sandbox pod is owned by the Sandbox CR
+// (sigs.k8s.io/agent-sandbox@v1.0.4 controllers/sandbox_controller.go:1391
+// sets the Sandbox as the pod's controller owner), NOT by the Loop, so
+// Owns(&corev1.Pod{}) never maps a sandbox-pod event to a Loop. The copy-in
+// init container's termination — the only moment the verified memory count is
+// observable — therefore never enqueued a Loop reconcile, and once the pod
+// was deleted the count was gone with no durable fallback. This watch makes
+// the pod's own events enqueue its Loop so the MemoryLoaded surface reads the
+// fresh terminated state.
+//
+// The handler enqueues on the name convention alone: whether the Loop exists
+// is the reconcile's decision (its first Get is IgnoreNotFound), so there is
+// no client call and no error path here. A pod whose name does not carry the
+// suffix maps to nothing; a pod named exactly "-sandbox" maps to nothing (an
+// empty Loop name cannot exist).
+func (r *LoopReconciler) sandboxPodToLoop(_ context.Context, obj client.Object) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return nil
+	}
+	loopName := strings.TrimSuffix(pod.GetName(), sandboxPodSuffix)
+	if loopName == "" || loopName == pod.GetName() {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: pod.GetNamespace(),
+		Name:      loopName,
+	}}}
 }
 
 // workspacePVCName returns the Loop's workspace PVC name: <loop>-workspace.
@@ -7245,6 +7284,15 @@ func (r *LoopReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// recorded hash).
 	b = b.Watches(&coxv1alpha1.ClusterAgentPolicy{}, handler.EnqueueRequestsFromMapFunc(
 		r.clusterAgentPolicyToLoopRequests))
+	// T-197 AC8: the sandbox pod is owned by the Sandbox CR (agent-sandbox
+	// sandbox_controller.go), NOT by the Loop, so the Owns(&corev1.Pod{}) above
+	// (the Loop-owned proxy pods, D33) never maps a sandbox-pod event. Watch
+	// sandbox pods by name convention so the copy-in termination — the only
+	// moment the verified memory count is observable — enqueues the Loop and
+	// the MemoryLoaded surface reads the fresh terminated state. Without it,
+	// nothing guarantees a reconcile inside the pod's lifetime (kind runs 3
+	// and 4: the condition never appeared on any post-fix Loop).
+	b = b.Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.sandboxPodToLoop))
 	// The operator owns the per-Loop KubeArmorPolicy (A1/D52 fact 3, name
 	// "coxswain-<loop>"). Watch it so a tamper (a spec change after the
 	// operator applied the canonical policy) re-reconciles the Loop at once

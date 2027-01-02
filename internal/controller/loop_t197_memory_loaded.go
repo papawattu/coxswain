@@ -129,8 +129,23 @@ func (r *LoopReconciler) surfaceMemoryLoaded(ctx context.Context, loop *coxv1alp
 		// A repo-less Loop has no memory PVC and no copy-in: nothing to say.
 		return
 	}
+	// The sandbox pod is owned by the Sandbox CR and is not a proxy component,
+	// so it never enters the manager's scoped Pod cache (cmd/main.go:472,
+	// policy.ProxyComponentSelector; I45 pins the cache proxies-only at
+	// internal/policy/effective.go:302-307). A Get through the manager's
+	// client is served from that cache: a miss is NotFound, which would make
+	// this hook silently decide nothing on every reconcile (kind run 5,
+	// .samples/t197/kind-run-20270102-123442.txt). Read through the
+	// non-cached reader instead — mgr.GetAPIReader(), wired by
+	// SetupWithManager's fallback (loop_controller.go:7217) and the same path
+	// as the Loop re-read in loop_clone_job.go:125. A bare reconciler (a test
+	// that wires only Client) has no apiReader: fall back to the wired client.
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.Client
+	}
 	pod := &corev1.Pod{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: loop.Namespace, Name: sandboxName(loop.Name)}, pod); err != nil {
 		if isNotFound(err) {
 			// The sandbox pod does not exist yet (or is gone): no decision.
 			return
